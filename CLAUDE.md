@@ -1,0 +1,43 @@
+# Asciidoc-RS
+
+## Goals
+
+The goals of this project are to:
+- build an asciidoc parser library in Rust, than can build a lossless AST.
+- build an asciidoctor-rs CLI that can ingest asciidoc document, and output HTML 5, DocBook 5, man(ual) pages, PDF, and EPUB 3 formats, leveraging the parser library above. Shiki.style should be usable as a code syntax highlighter.
+- build an asciidoc-format CLI that can format an asciidoc document, similar to how Prettier for JS, mdformat for markdown or Ruff for Python work.
+- build an asciidoc-lint CLI that can lint an asciidoc document, similar to how ESlint for JS, markdownlint for markdown, or Ruff (as a linter) for Python work.
+
+This projects stems from my frustration with the current Asciidoc toolchain, which has no formatter/linter. I also would like prettier code syntax highlighting, and I consider [Shiki](https://shiki.style/) the best alternative available for this.
+
+## Resources
+This `asciidoctor-rs` project is cloned in a repository that contains other clones of projects of interest:
+
+* `../asciidoc-lang` : cloned from `https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-lang`, it contains the formal asciidoc language specification (they built an Eclipse project for this). This specification should be used as the basis, and this project should host an annotated copy of it (that is, everytime we find a gap with the specification, either between the spec or the implementation, or the spec/implementation and what needs to be done to get a lossless AST, it should be annotated in our copy of the doc).
+* `../asciidoc-tck`: cloned from `https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck` (Asciidoc Test Compatibility Kit), it's the formal test harness. It seems to enable a test suite like `node harness/bin/asciidoc-tck.js cli --adapter-command /path/to/impl`
+* `../asciidoctor`: cloned from `https://github.com/asciidoctor/asciidoctor`, it's the official Ruby implementation of asciidoctor. I consider this the ultimate source of truth of how asciidoctor should be parsed, if anything disagrees with that implementation, we should annotate this in the doc.
+* `../asciidoctor.js`: cloned from `https://github.com/asciidoctor/asciidoctor.js`, it's the official Javascript implementation of asciidoctor. Since it was ported from the Ruby implementation, I consider this a derivation, but not the official source of truth. Still, it can be interesting to have a second implementation to see how things differ.
+* `../asciidoctor.org`: cloned from `https://github.com/asciidoctor/asciidoctor.org/tree/main`, the subdirectory `docs` is the official asciidoc documentation. It's also a large repository of .adoc files that probably exercise all the main aspects of the spec, and can be compared with how the doc is rendered online https://asciidoctor.org/docs/ .
+
+Those clones are fresh, do not fetch the data online, it will be easier to read it from the clones.
+
+## Tooling
+- the project can use >= Rust 1.99
+- Node.js (>= 25.8, for the TCK harness and Asciidoctor.js) and Ruby (for Asciidoctor) are installed system-wide (Arch: `nodejs`, `npm`, `ruby`). Installing system packages needs `sudo`, which asks for a password: ask the user to run it.
+
+## Running the TCK against the reference implementations
+
+`tck/` holds TCK adapters for Asciidoctor (Ruby) and Asciidoctor.js, which give a baseline of what the reference implementations do for any TCK test. Full details (prerequisites, tested revisions, design, limitations) are in `tck/README.adoc`; read it before changing the adapters.
+
+```sh
+tck/run-tck.sh ruby    # Asciidoctor (Ruby)
+tck/run-tck.sh js      # Asciidoctor.js
+tck/run-tck.sh all     # both; extra args go to the TCK, e.g. --tests ../asciidoc-tck/tests/block/paragraph
+```
+
+- No `npm ci` / `gem install` is needed: the TCK harness uses only Node built-ins, and the adapters load both implementations straight from the sibling clones (`../asciidoctor/lib`, `../asciidoctor.js/packages/core/src`).
+- An adapter reads `{"contents", "path", "type": "block"|"inline"}` as JSON on stdin and prints the ASG (schema: `../asciidoc-lang/asg/schema.json`) as JSON on stdout. Call one directly to debug a single case: `echo '{"contents":"*s*","path":"x.adoc","type":"inline"}' | node tck/adapters/asciidoctor-js/adapter.js`.
+- `adapter.rb` and `adapter.js` follow the same logic and must give identical ASGs; keep them in step. A disagreement between them is either a Ruby/JS behavioral difference or an adapter bug.
+- Neither implementation produces an ASG. The adapters walk the Asciidoctor AST, use a custom converter to turn inline substitutions into nodes, and recover what Asciidoctor discards (span form, header attribute entries, block delimiters) through small hooks. They don't emit `location`, because Asciidoctor doesn't track columns or end positions, so the TCK compares without locations. The reference runs therefore say nothing about locations, which asciidoctor-rs must still get right.
+- Pass the adapter to the TCK with `--adapter-command "<cmd>"`. With more than two positional arguments the TCK CLI runs nothing and still exits 0.
+- Baseline as of 2026-10-25: both pass 13/13 TCK tests, and give identical ASGs for all 423 `.adoc` files in `../asciidoc-lang` and `../asciidoctor/docs`.

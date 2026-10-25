@@ -1,0 +1,270 @@
+= Running the AsciiDoc TCK against the reference implementations
+:toc: macro
+
+This directory holds TCK adapters for the two reference implementations,
+Asciidoctor (Ruby) and Asciidoctor.js, plus a script that runs the
+https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck[AsciiDoc TCK] against them.
+The goal is a baseline: the expected ASG for any input can be checked against
+what the reference implementations actually do, before asciidoctor-rs is held to it.
+
+toc::[]
+
+== Layout
+
+----
+tck/
+├── run-tck.sh                          # runs the TCK against ruby, js, or all
+└── adapters/
+    ├── asciidoctor-ruby/adapter.rb     # TCK adapter for Asciidoctor (Ruby)
+    └── asciidoctor-js/adapter.js       # TCK adapter for Asciidoctor.js
+----
+
+The adapters load each implementation straight from its sibling checkout
+(`../asciidoctor`, `../asciidoctor.js`), so the TCK always runs against the
+exact revision in the workspace.
+No gem or npm package of either implementation is installed.
+
+== Prerequisites
+
+Checked on Arch Linux, 2026-10-25.
+
+[cols="1,1,3"]
+|===
+|Tool |Version used |Notes
+
+|Node.js
+|26.12.1
+|Runs the TCK harness and the Asciidoctor.js adapter.
+The TCK declares `node >= 25.8`; Asciidoctor.js 4.x wants `>= 20`.
+
+|npm
+|12.2.1
+|Not needed to run anything here (see <<npm>>).
+
+|Ruby
+|3.4.10
+|Runs the Asciidoctor adapter.
+Asciidoctor has no runtime gem dependencies, and `json` is part of Ruby's standard library.
+|===
+
+On Arch, Node.js and npm come from the `nodejs` and `npm` packages.
+Ruby is installed with:
+
+[source,sh]
+----
+sudo pacman -S --needed ruby   # also pulls in rubygems
+----
+
+Check the versions:
+
+[source,sh]
+----
+node --version && ruby --version
+----
+
+=== Source checkouts
+
+The workspace must contain these sibling clones (see `../CLAUDE.md`):
+
+[cols="1,2,1"]
+|===
+|Directory |Upstream |Revision tested
+
+|`../asciidoc-tck`
+|https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck
+|`cdfada9` (1.0.0-alpha.0)
+
+|`../asciidoctor`
+|https://github.com/asciidoctor/asciidoctor
+|`4be523ef` (2.1.0.alpha.0)
+
+|`../asciidoctor.js`
+|https://github.com/asciidoctor/asciidoctor.js
+|`a654d351` (@asciidoctor/core 4.1.1, the native JS port, not the old Opal build)
+|===
+
+To record the revisions you actually ran against:
+
+[source,sh]
+----
+for repo in asciidoc-tck asciidoctor asciidoctor.js; do
+  printf '%-16s %s\n' $repo "$(git -C ../$repo describe --tags --always)"
+done
+----
+
+[#npm]
+=== Is `npm ci` needed?
+
+No, not for running the tests.
+
+* The TCK harness (`harness/lib`) uses only Node.js built-ins.
+  Its `devDependencies` (eslint, rollup, c8, ...) are for linting the harness,
+  its own self-tests, and `npm run dist`, which builds a single-executable binary.
+  The TCK README's `npm ci && npm run dist` step builds that binary;
+  `node harness/bin/asciidoc-tck.js` runs the same code from source.
+* `@asciidoctor/core` has no runtime dependencies
+  (`highlight.js` is an optional peer dependency, unused here).
+  The adapter imports `packages/core/src/index.js` directly.
+
+== Running
+
+From the `asciidoctor-rs` directory:
+
+[source,sh]
+----
+tck/run-tck.sh ruby    # Asciidoctor (Ruby)
+tck/run-tck.sh js      # Asciidoctor.js
+tck/run-tck.sh all     # both, one after the other
+----
+
+Any further arguments are passed to the TCK.
+For example, to run only one directory of tests:
+
+[source,sh]
+----
+tck/run-tck.sh all --tests ../asciidoc-tck/tests/block/paragraph
+----
+
+The script exits with the TCK's status: the number of failed tests, or 0.
+Override the checkout locations with `ASCIIDOC_TCK_DIR`, `ASCIIDOCTOR_DIR`
+and `ASCIIDOCTOR_JS_DIR` if they're not siblings.
+
+The equivalent raw invocations, from `../asciidoc-tck`:
+
+[source,sh]
+----
+node harness/bin/asciidoc-tck.js cli --adapter-command "ruby $PWD/../asciidoctor-rs/tck/adapters/asciidoctor-ruby/adapter.rb"
+node harness/bin/asciidoc-tck.js cli --adapter-command "node $PWD/../asciidoctor-rs/tck/adapters/asciidoctor-js/adapter.js"
+----
+
+CAUTION: The TCK CLI accepts at most two positional arguments (`cli <command>`).
+If it gets more, it runs nothing and still exits 0.
+Pass the adapter with `--adapter-command`, quoted as a single argument.
+
+You can also call an adapter directly, which helps when debugging a single case:
+
+[source,sh]
+----
+echo '{"contents": "*s*", "path": "x.adoc", "type": "inline"}' | node tck/adapters/asciidoctor-js/adapter.js
+----
+
+=== Results
+
+As of the revisions above, both implementations pass every test in the TCK:
+
+----
+== AsciiDoc TCK: Asciidoctor (Ruby)
+ℹ tests 13
+ℹ pass 13
+ℹ fail 0
+== AsciiDoc TCK: Asciidoctor.js
+ℹ tests 13
+ℹ pass 13
+ℹ fail 0
+----
+
+The suite is still small: 13 tests covering document/header, header attribute
+entries, a section, paragraphs, a listing block, an unordered list, a sidebar,
+and a constrained strong span.
+A bogus adapter that always prints `{}` fails all 13, so these passes are real checks.
+
+The two adapters were also run over all 423 `.adoc` files in `../asciidoc-lang`
+and `../asciidoctor/docs`.
+Ruby and JS produced identical ASGs for all of them.
+
+== How the adapters work
+
+A TCK adapter reads a request on stdin:
+
+[source,json]
+----
+{ "contents": "<AsciiDoc source>", "path": "tests/block/…-input.adoc", "type": "block" }
+----
+
+It writes the ASG as JSON on stdout.
+For `"type": "block"` the ASG is a `document` node.
+For `"type": "inline"` it's an array of inline nodes.
+
+Neither Asciidoctor nor Asciidoctor.js produces an ASG.
+Each adapter therefore parses the document with the normal API
+(`load`, `safe` mode, `sourcemap` on) and walks the resulting AST to build one.
+Both adapters follow the same logic, so their output can be compared directly.
+Keep them in step when changing either.
+
+=== Blocks
+
+The walk maps Asciidoctor contexts to ASG node names
+(`ulist`/`olist`/`colist` -> `list` with variant `unordered`/`ordered`/`callout`,
+`floating_title` -> `heading`, `thematic_break`/`page_break` -> `break`, ...).
+Asciidoctor's `preamble` wrapper is flattened away, since the language has no preamble node.
+
+=== Inlines
+
+Asciidoctor has no inline AST.
+Inline markup is resolved by regex substitutions that call the converter for
+each inline node and splice the result into the text.
+The adapters register a converter backend, `tck-asg`, whose inline handlers emit
+a private-use marker (`U+E000 <index> U+E001 <children> U+E002`) instead of HTML.
+The index points into a table of ASG nodes kept by the converter.
+After substitution, the marked-up string is parsed back into a tree of ASG inlines.
+
+=== Information Asciidoctor discards
+
+Some ASG properties aren't kept on Asciidoctor's AST.
+The adapters recover them as follows:
+
+[cols="1,3"]
+|===
+|ASG property |How it's recovered
+
+|`location`
+|Not produced.
+Asciidoctor records only the start line of a block, not columns or end positions.
+When the actual ASG has no `location`, the TCK compares it against the expected ASG with locations stripped.
+This means the reference runs say nothing about locations.
+
+|span `form` (`constrained` / `unconstrained`)
+|Asciidoctor knows the scope only while substituting quoted text.
+`convertQuotedText` / `convert_quoted_text` is wrapped to tag the node it just created.
+
+|document `attributes`
+|The ASG lists the attribute entries written in the header.
+Asciidoctor only has the merged attribute table.
+`Parser.parseDocumentHeader` / `Parser.parse_document_header` and `storeAttribute` / `store_attribute` are wrapped to record each entry as it's stored.
+Derived attributes (`doctitle`, `author`, `email`, ...) are dropped.
+
+|block `form` and `delimiter`
+|Read from the source line at the block's `lineno`.
+
+|`dlist` marker
+|Read from the source line of the first term.
+
+|section `id`
+|Asciidoctor generates section IDs automatically.
+The adapters unset `sectids`, so only explicit IDs appear.
+
+|body attribute entries
+|Asciidoctor applies attribute entries in the body when it converts each block.
+The adapters call `playbackAttributes` / `playback_attributes` before reading a block,
+just as conversion would.
+|===
+
+=== Approximations
+
+These cases aren't exercised by the current TCK and have no settled ASG form yet,
+so treat the adapter output for them as best-effort:
+
+* Block `metadata`.
+  Positional attributes become `$1`, `$2`, ...
+  Internal attributes (`style`, `id`, `role`, ...) are dropped, `*-option` attributes go to `options`, and the rest go to `attributes`.
+* Paragraph-form admonitions (`NOTE: text`).
+  These are emitted as `form: "paragraph"` with a single paragraph child.
+  The schema currently only allows the `delimited` form.
+* Tables.
+  These have no ASG definition, so they're emitted as a bare node.
+* Text.
+  Only `&lt;`, `&gt;` and `&amp;`, which come from the special-characters substitution, are decoded.
+  Character references from replacements (for example `&#8217;` for an apostrophe) are left in the text as-is.
+* Inline nodes with no ASG definition are flattened to their text.
+  This covers anchors, footnotes, kbd, menu, button, inline images, superscript/subscript, and curved quotes.
+* Includes resolve relative to the current directory, since the request content is passed as a string.

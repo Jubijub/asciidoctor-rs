@@ -1,0 +1,385 @@
+#!/usr/bin/env node
+// AsciiDoc TCK adapter for Asciidoctor.js (the native JS port, @asciidoctor/core >= 4).
+//
+// Reads a TCK request ({ contents, path, type }) as JSON on stdin and writes the
+// ASG for it as JSON on stdout. See ../../README.adoc for how the AST is mapped.
+//
+// Asciidoctor.js is loaded from the source checkout given by ASCIIDOCTOR_JS_DIR
+// (default: ../../../../asciidoctor.js relative to this file), so no npm install
+// is required.
+
+import process from 'node:process'
+import ospath from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { text as readStream } from 'node:stream/consumers'
+
+const HERE = ospath.dirname(fileURLToPath(import.meta.url))
+const ASCIIDOCTOR_JS_DIR = ospath.resolve(process.env.ASCIIDOCTOR_JS_DIR ?? ospath.join(HERE, '../../../../asciidoctor.js'))
+const { load, ConverterBase, AbstractNode, Parser } = await importAsciidoctor()
+
+// Converted inline nodes are encoded in the substituted text as
+// OPEN <index> SEP <converted children> CLOSE, where <index> points into the
+// converter's table of inline nodes. A numeric index survives any substitution
+// that runs after the node is converted (replacements, post replacements).
+const OPEN = ''
+const SEP = ''
+const CLOSE = ''
+const MARKER_START_RX = new RegExp(`${OPEN}(\\d+)${SEP}`)
+
+const QUOTE_VARIANTS = { strong: 'strong', emphasis: 'emphasis', monospaced: 'code', mark: 'mark' }
+const DELIMITER_RX = /^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|\/{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$/
+const DLIST_TERM_RX = /^(?:.*?)(:{2,4}|;;)(?:[ \t]|$)/
+const HEADER_DERIVED_ATTRS =
+  /^(?:doctitle|authors|authorcount|(?:author|authorinitials|firstname|middlename|lastname|email)(?:_\d+)?|revnumber|revdate|revremark)$/
+const INTERNAL_BLOCK_ATTRS = new Set(['style', 'id', 'role', 'title', 'reftext', 'options', 'attribute_entries', 'cloaked-context', 'subs', 'tabsize', 'linenums', 'language', 'name', 'textlabel'])
+
+class AsgInlineConverter extends ConverterBase {
+  constructor (backend, opts) {
+    super(backend, opts)
+    this.nodes = []
+  }
+
+  encode (node, text) {
+    return `${OPEN}${this.nodes.push(node) - 1}${SEP}${text ?? ''}${CLOSE}`
+  }
+
+  convert_inline_quoted (node) {
+    const variant = QUOTE_VARIANTS[node.type]
+    if (!variant) return node.text // superscript, subscript, curved quotes, unquoted: not in the ASG yet
+    return this.encode({ name: 'span', type: 'inline', variant, form: 'constrained' }, node.text)
+  }
+
+  convert_inline_anchor (node) {
+    switch (node.type) {
+      case 'link':
+        return this.encode({ name: 'ref', type: 'inline', variant: 'link', target: node.target }, node.text)
+      case 'xref':
+        return this.encode(
+          { name: 'ref', type: 'inline', variant: 'xref', target: node.getAttribute('refid') ?? node.target },
+          node.text ?? ''
+        )
+      default: // inline anchors and bibliography anchors have no ASG node yet
+        return node.text ?? ''
+    }
+  }
+
+  convert_inline_break (node) {
+    return node.text
+  }
+
+  convert_inline_callout (node) {
+    return `&lt;${node.text}&gt;`
+  }
+
+  convert_inline_button (node) {
+    return node.text
+  }
+
+  convert_inline_kbd (node) {
+    return (node.getAttribute('keys') ?? []).join('+')
+  }
+
+  convert_inline_menu (node) {
+    return [node.getAttribute('menu'), ...(node.getAttribute('submenus') ?? []), node.getAttribute('menuitem')]
+      .filter((it) => it != null)
+      .join(' > ')
+  }
+
+  convert_inline_footnote (node) {
+    return node.text ?? ''
+  }
+
+  convert_inline_image (node) {
+    return node.getAttribute('alt') ?? ''
+  }
+
+  convert_inline_indexterm (node) {
+    return node.type === 'visible' ? node.text : ''
+  }
+}
+
+// Asciidoctor does not keep the constrained/unconstrained distinction on the
+// quoted Inline node, so record it from the scope passed to convertQuotedText.
+// The first marker in the returned string is the one this call created.
+const convertQuotedText = AbstractNode.prototype.convertQuotedText
+AbstractNode.prototype.convertQuotedText = async function (args, type, scope) {
+  const result = await convertQuotedText.call(this, args, type, scope)
+  const m = MARKER_START_RX.exec(result)
+  if (m) this.document.converter.nodes[Number(m[1])].form = scope
+  return result
+}
+
+// Record the attribute entries of the document header, in the order they're
+// processed; that's the information the ASG `attributes` property carries.
+const parseDocumentHeader = Parser.parseDocumentHeader
+const storeAttribute = Parser.storeAttribute
+let headerAttributes = null
+Parser.parseDocumentHeader = async function (reader, document, headerOnly) {
+  headerAttributes = document.headerAttributeEntries = {}
+  try {
+    return await parseDocumentHeader.call(this, reader, document, headerOnly)
+  } finally {
+    headerAttributes = null
+  }
+}
+Parser.storeAttribute = function (name, value, doc, attrs, opts) {
+  const result = storeAttribute.call(this, name, value, doc, attrs, opts)
+  if (headerAttributes && doc && Array.isArray(result)) headerAttributes[result[0]] = result[1] ?? null
+  return result
+}
+
+function decodeText (text) {
+  return text.replace(/&(lt|gt|amp);/g, (_, ref) => ({ lt: '<', gt: '>', amp: '&' })[ref])
+}
+
+// Turn a substituted string containing markers into an array of ASG inlines.
+function parseInlines (str, nodes) {
+  let pos = 0
+  const parseSeq = () => {
+    const result = []
+    let text = ''
+    const flush = () => {
+      if (text) result.push({ name: 'text', type: 'string', value: decodeText(text) })
+      text = ''
+    }
+    while (pos < str.length) {
+      const ch = str[pos]
+      if (ch === OPEN) {
+        flush()
+        const sep = str.indexOf(SEP, pos)
+        const node = { ...nodes[Number(str.slice(pos + 1, sep))] }
+        pos = sep + 1
+        node.inlines = parseSeq()
+        pos++ // skip CLOSE
+        result.push(node)
+      } else if (ch === CLOSE) {
+        break
+      } else {
+        text += ch
+        pos++
+      }
+    }
+    flush()
+    return result
+  }
+  return parseSeq()
+}
+
+class AsgBuilder {
+  constructor (doc) {
+    this.doc = doc
+    this.sourceLines = doc.getSourceLines() ?? []
+  }
+
+  inlines (str) {
+    return str == null || str === '' ? [] : parseInlines(str, this.doc.converter.nodes)
+  }
+
+  sourceLine (node) {
+    const lineno = node.lineno
+    return lineno == null ? undefined : this.sourceLines[lineno - 1]
+  }
+
+  // Asciidoctor does not keep the delimiter or the form of a block; recover
+  // them from the source line at which the block starts.
+  formOf (node) {
+    const line = this.sourceLine(node)
+    if (line != null) {
+      const m = DELIMITER_RX.exec(line.trimEnd())
+      if (m && !['simple', 'empty'].includes(node.contentModel)) return { form: 'delimited', delimiter: m[1] }
+      if (node.context === 'literal' && /^[ \t]/.test(line)) return { form: 'indented' }
+    }
+    return { form: 'paragraph' }
+  }
+
+  async document () {
+    const doc = this.doc
+    const asg = { name: 'document', type: 'block' }
+    const headerAttributes = doc.headerAttributeEntries ?? {}
+    const hasHeader = doc.hasHeader()
+    if (hasHeader || Object.keys(headerAttributes).length) {
+      asg.attributes = Object.fromEntries(
+        Object.entries(headerAttributes).filter(([name]) => !HEADER_DERIVED_ATTRS.test(name))
+      )
+    }
+    if (hasHeader) {
+      await doc.header.precomputeTitle?.()
+      const header = { title: this.inlines(doc.header.title) }
+      const authors = doc.getAuthors().map((author) =>
+        Object.fromEntries(
+          Object.entries({
+            fullname: author.getName(),
+            initials: author.getInitials(),
+            firstname: author.getFirstName(),
+            middlename: author.getMiddleName(),
+            lastname: author.getLastName(),
+            address: author.getEmail(),
+          }).filter(([, val]) => val != null)
+        )
+      )
+      if (authors.length) header.authors = authors
+      asg.header = header
+    }
+    asg.blocks = await this.blocks(doc.getBlocks())
+    return asg
+  }
+
+  async blocks (blocks) {
+    const result = []
+    for (const block of blocks) {
+      // the preamble is a construct of Asciidoctor, not of the language
+      if (block.context === 'preamble') result.push(...(await this.blocks(block.getBlocks())))
+      else result.push(await this.block(block))
+    }
+    return result
+  }
+
+  async common (node, asg) {
+    if (node.id != null) asg.id = node.id
+    await node.precomputeTitle?.()
+    if (node.context !== 'section' && node.context !== 'floating_title' && node.hasTitle?.()) {
+      asg.title = this.inlines(node.title)
+    }
+    const metadata = this.metadata(node)
+    if (metadata) asg.metadata = metadata
+    return asg
+  }
+
+  metadata (node) {
+    const attributes = {}
+    const options = []
+    for (const [key, val] of Object.entries(node.getAttributes())) {
+      if (val == null) continue
+      if (key.endsWith('-option')) options.push(key.slice(0, -7))
+      else if (/^\d+$/.test(key)) attributes[`$${key}`] = String(val)
+      else if (!INTERNAL_BLOCK_ATTRS.has(key) && typeof val === 'string') attributes[key] = val
+    }
+    const roles = node.getRoles()
+    if (!Object.keys(attributes).length && !options.length && !roles.length) return
+    return { attributes, options, roles }
+  }
+
+  async block (node) {
+    // attribute entries in the body take effect when the block is converted
+    this.doc.playbackAttributes(node.attributes)
+    const asg = { name: node.context, type: 'block' }
+    switch (node.context) {
+      case 'section':
+        Object.assign(asg, { name: 'section', title: this.inlines(node.title), level: node.level })
+        await this.common(node, asg)
+        asg.blocks = await this.blocks(node.getBlocks())
+        return asg
+      case 'floating_title':
+        Object.assign(asg, { name: 'heading', title: this.inlines(node.title), level: node.level })
+        return this.common(node, asg)
+      case 'paragraph':
+        await this.common(node, asg)
+        asg.inlines = this.inlines(await node.content())
+        return asg
+      case 'listing':
+      case 'literal':
+      case 'pass':
+      case 'stem':
+      case 'verse':
+        Object.assign(asg, this.formOf(node))
+        await this.common(node, asg)
+        asg.inlines = this.inlines(await node.content())
+        return asg
+      case 'admonition': {
+        const form = this.formOf(node)
+        Object.assign(asg, form, { variant: node.getAttribute('name') })
+        await this.common(node, asg)
+        asg.blocks =
+          form.form === 'delimited'
+            ? await this.blocks(node.getBlocks())
+            : [{ name: 'paragraph', type: 'block', inlines: this.inlines(await node.content()) }]
+        return asg
+      }
+      case 'example':
+      case 'sidebar':
+      case 'open':
+      case 'quote':
+        Object.assign(asg, this.formOf(node))
+        await this.common(node, asg)
+        asg.blocks = await this.blocks(node.getBlocks())
+        return asg
+      case 'ulist':
+      case 'olist':
+      case 'colist': {
+        const items = node.getItems()
+        asg.name = 'list'
+        asg.variant = { ulist: 'unordered', olist: 'ordered', colist: 'callout' }[node.context]
+        asg.marker = items[0]?.getMarker()
+        await this.common(node, asg)
+        asg.items = []
+        for (const item of items) {
+          const itemAsg = { name: 'listItem', type: 'block', marker: item.getMarker(), principal: this.inlines(item.getText()) }
+          await this.common(item, itemAsg)
+          const blocks = await this.blocks(item.getBlocks())
+          if (blocks.length) itemAsg.blocks = blocks
+          asg.items.push(itemAsg)
+        }
+        return asg
+      }
+      case 'dlist': {
+        asg.items = []
+        for (const [terms, desc] of node.getItems()) {
+          const itemAsg = { name: 'dlistItem', type: 'block', marker: DLIST_TERM_RX.exec(this.sourceLine(terms[0]) ?? '')?.[1] }
+          itemAsg.terms = terms.map((term) => this.inlines(term.getText()))
+          if (desc) {
+            if (desc.getText()) itemAsg.principal = this.inlines(desc.getText())
+            const blocks = await this.blocks(desc.getBlocks())
+            if (blocks.length) itemAsg.blocks = blocks
+          }
+          asg.items.push(itemAsg)
+        }
+        asg.marker = asg.items[0]?.marker
+        return this.common(node, asg)
+      }
+      case 'thematic_break':
+      case 'page_break':
+        Object.assign(asg, { name: 'break', variant: node.context === 'page_break' ? 'page' : 'thematic' })
+        return this.common(node, asg)
+      case 'image':
+      case 'video':
+      case 'audio':
+        Object.assign(asg, { form: 'macro', target: node.getAttribute('target') })
+        return this.common(node, asg)
+      case 'toc':
+        asg.form = 'macro'
+        return this.common(node, asg)
+      default: // e.g. table, which the ASG schema does not define yet
+        Object.assign(asg, this.formOf(node))
+        return this.common(node, asg)
+    }
+  }
+}
+
+async function importAsciidoctor () {
+  const mod = await import(pathToFileURL(ospath.join(ASCIIDOCTOR_JS_DIR, 'packages/core/src/index.js')).href)
+  const { Parser } = await import(pathToFileURL(ospath.join(ASCIIDOCTOR_JS_DIR, 'packages/core/src/parser.js')).href)
+  return { ...mod, Parser }
+}
+
+async function main () {
+  const request = JSON.parse(await readStream(process.stdin))
+  const options = {
+    safe: 'safe',
+    sourcemap: true,
+    backend: 'tck-asg',
+    converter: AsgInlineConverter,
+    // section ids are only part of the ASG when given explicitly
+    attributes: { sectids: null },
+  }
+  let asg
+  if (request.type === 'inline') {
+    const doc = await load('', options)
+    asg = parseInlines(await doc.applySubs(request.contents), doc.converter.nodes)
+  } else {
+    const doc = await load(request.contents, options)
+    asg = await new AsgBuilder(doc).document()
+  }
+  process.stdout.write(JSON.stringify(asg))
+}
+
+await main()

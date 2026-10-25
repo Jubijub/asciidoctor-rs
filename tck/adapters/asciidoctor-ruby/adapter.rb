@@ -1,0 +1,358 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# AsciiDoc TCK adapter for Asciidoctor (Ruby).
+#
+# Reads a TCK request ({ contents, path, type }) as JSON on stdin and writes the
+# ASG for it as JSON on stdout. See ../../README.adoc for how the AST is mapped.
+# This is a port of ../asciidoctor-js/adapter.js; keep the two in step.
+#
+# Asciidoctor is loaded from the source checkout given by ASCIIDOCTOR_DIR
+# (default: ../../../../asciidoctor relative to this file), so no gem install
+# is required.
+
+require 'json'
+
+asciidoctor_dir = File.expand_path ENV.fetch('ASCIIDOCTOR_DIR', File.join(__dir__, '../../../../asciidoctor'))
+$LOAD_PATH.unshift File.join(asciidoctor_dir, 'lib')
+require 'asciidoctor'
+
+module AsciidocTck
+  # Converted inline nodes are encoded in the substituted text as
+  # OPEN <index> SEP <converted children> CLOSE, where <index> points into the
+  # converter's table of inline nodes. A numeric index survives any substitution
+  # that runs after the node is converted (replacements, post replacements).
+  OPEN = ""
+  SEP = ""
+  CLOSE = ""
+  MARKER_START_RX = /#{OPEN}(\d+)#{SEP}/
+
+  QUOTE_VARIANTS = { strong: 'strong', emphasis: 'emphasis', monospaced: 'code', mark: 'mark' }
+  DELIMITER_RX = %r{^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|/{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$}
+  DLIST_TERM_RX = /^(?:.*?)(:{2,4}|;;)(?:[ \t]|$)/
+  HEADER_DERIVED_ATTRS = /^(?:doctitle|authors|authorcount|(?:author|authorinitials|firstname|middlename|lastname|email)(?:_\d+)?|revnumber|revdate|revremark)$/
+  INTERNAL_BLOCK_ATTRS = %w(style id role title reftext options attribute_entries cloaked-context subs tabsize linenums language name textlabel)
+  ENTITIES = { 'lt' => '<', 'gt' => '>', 'amp' => '&' }
+
+  class InlineConverter < Asciidoctor::Converter::Base
+    register_for 'tck-asg'
+
+    attr_reader :nodes
+
+    def initialize backend, opts = {}
+      super
+      @nodes = []
+    end
+
+    def encode node, text
+      @nodes << node
+      %(#{OPEN}#{@nodes.size - 1}#{SEP}#{text}#{CLOSE})
+    end
+
+    def convert_inline_quoted node
+      # superscript, subscript, curved quotes, unquoted: not in the ASG yet
+      return node.text unless (variant = QUOTE_VARIANTS[node.type])
+      encode({ 'name' => 'span', 'type' => 'inline', 'variant' => variant, 'form' => 'constrained' }, node.text)
+    end
+
+    def convert_inline_anchor node
+      case node.type
+      when :link
+        encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'link', 'target' => node.target }, node.text)
+      when :xref
+        encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'xref', 'target' => (node.attr 'refid') || node.target }, node.text)
+      else # inline anchors and bibliography anchors have no ASG node yet
+        node.text || ''
+      end
+    end
+
+    def convert_inline_break node
+      node.text
+    end
+
+    def convert_inline_callout node
+      %(&lt;#{node.text}&gt;)
+    end
+
+    def convert_inline_button node
+      node.text
+    end
+
+    def convert_inline_kbd node
+      ((node.attr 'keys') || []).join '+'
+    end
+
+    def convert_inline_menu node
+      [(node.attr 'menu'), *(node.attr 'submenus'), (node.attr 'menuitem')].compact.join ' > '
+    end
+
+    def convert_inline_footnote node
+      node.text || ''
+    end
+
+    def convert_inline_image node
+      (node.attr 'alt') || ''
+    end
+
+    def convert_inline_indexterm node
+      node.type == :visible ? node.text : ''
+    end
+  end
+
+  # Asciidoctor does not keep the constrained/unconstrained distinction on the
+  # quoted Inline node, so record it from the scope passed to convert_quoted_text.
+  # The first marker in the returned string is the one this call created.
+  module QuotedTextScope
+    def convert_quoted_text match, type, scope
+      result = super
+      document.converter.nodes[$1.to_i]['form'] = scope.to_s if MARKER_START_RX =~ result
+      result
+    end
+  end
+  Asciidoctor::AbstractNode.prepend QuotedTextScope
+
+  # Record the attribute entries of the document header, in the order they're
+  # processed; that's the information the ASG `attributes` property carries.
+  module HeaderAttributeEntries
+    def parse_document_header reader, document, header_only = false
+      document.instance_variable_set :@tck_header_attributes, (Thread.current[:tck_header_attributes] = {})
+      super
+    ensure
+      Thread.current[:tck_header_attributes] = nil
+    end
+
+    def store_attribute name, value, doc = nil, attrs = nil
+      result = super
+      if (recorded = Thread.current[:tck_header_attributes]) && doc && Array === result
+        recorded[result[0]] = result[1]
+      end
+      result
+    end
+  end
+  Asciidoctor::Parser.singleton_class.prepend HeaderAttributeEntries
+
+  module_function
+
+  def decode_text text
+    text.gsub(/&(lt|gt|amp);/) { ENTITIES[$1] }
+  end
+
+  # Turn a substituted string containing markers into an array of ASG inlines.
+  def parse_inlines str, nodes
+    pos = 0
+    parse_seq = lambda do
+      result = []
+      text = +''
+      flush = lambda do
+        result << { 'name' => 'text', 'type' => 'string', 'value' => (decode_text text) } unless text.empty?
+        text = +''
+      end
+      while pos < str.length
+        ch = str[pos]
+        if ch == OPEN
+          flush.call
+          sep = str.index SEP, pos
+          node = nodes[str[(pos + 1)...sep].to_i].dup
+          pos = sep + 1
+          node['inlines'] = parse_seq.call
+          pos += 1 # skip CLOSE
+          result << node
+        elsif ch == CLOSE
+          break
+        else
+          text << ch
+          pos += 1
+        end
+      end
+      flush.call
+      result
+    end
+    parse_seq.call
+  end
+
+  class AsgBuilder
+    def initialize doc
+      @doc = doc
+      @source_lines = doc.source_lines || []
+    end
+
+    def inlines str
+      str.nil_or_empty? ? [] : (AsciidocTck.parse_inlines str, @doc.converter.nodes)
+    end
+
+    def source_line node
+      (lineno = node.lineno) ? @source_lines[lineno - 1] : nil
+    end
+
+    # Asciidoctor does not keep the delimiter or the form of a block; recover
+    # them from the source line at which the block starts.
+    def form_of node
+      if (line = source_line node)
+        if (m = DELIMITER_RX.match line.rstrip) && !([:simple, :empty].include? node.content_model)
+          return { 'form' => 'delimited', 'delimiter' => m[1] }
+        end
+        return { 'form' => 'indented' } if node.context == :literal && (line.start_with? ' ', "\t")
+      end
+      { 'form' => 'paragraph' }
+    end
+
+    def document
+      doc = @doc
+      asg = { 'name' => 'document', 'type' => 'block' }
+      header_attributes = (doc.instance_variable_get :@tck_header_attributes) || {}
+      if doc.header? || !header_attributes.empty?
+        asg['attributes'] = header_attributes.reject {|name, _| HEADER_DERIVED_ATTRS.match? name }
+      end
+      if doc.header?
+        header = { 'title' => (inlines doc.header.title) }
+        authors = doc.authors.map do |author|
+          {
+            'fullname' => author.name,
+            'initials' => author.initials,
+            'firstname' => author.firstname,
+            'middlename' => author.middlename,
+            'lastname' => author.lastname,
+            'address' => author.email,
+          }.compact
+        end
+        header['authors'] = authors unless authors.empty?
+        asg['header'] = header
+      end
+      asg['blocks'] = blocks doc.blocks
+      asg
+    end
+
+    def blocks blocks
+      blocks.flat_map do |block|
+        # the preamble is a construct of Asciidoctor, not of the language
+        block.context == :preamble ? (blocks block.blocks) : [(self.block block)]
+      end
+    end
+
+    def common node, asg
+      asg['id'] = node.id if node.id
+      asg['title'] = inlines node.title if node.context != :section && node.context != :floating_title && node.title?
+      if (metadata = metadata node)
+        asg['metadata'] = metadata
+      end
+      asg
+    end
+
+    def metadata node
+      attributes = {}
+      options = []
+      node.attributes.each do |key, val|
+        next if val.nil?
+        key = key.to_s
+        if key.end_with? '-option'
+          options << (key.slice 0, key.length - 7)
+        elsif /\A\d+\z/.match? key
+          attributes[%($#{key})] = val.to_s
+        elsif !(INTERNAL_BLOCK_ATTRS.include? key) && String === val
+          attributes[key] = val
+        end
+      end
+      roles = node.roles
+      return if attributes.empty? && options.empty? && roles.empty?
+      { 'attributes' => attributes, 'options' => options, 'roles' => roles }
+    end
+
+    def block node
+      # attribute entries in the body take effect when the block is converted
+      @doc.playback_attributes node.attributes
+      asg = { 'name' => node.context.to_s, 'type' => 'block' }
+      case node.context
+      when :section
+        asg.update 'name' => 'section', 'title' => (inlines node.title), 'level' => node.level
+        common node, asg
+        asg['blocks'] = blocks node.blocks
+        asg
+      when :floating_title
+        asg.update 'name' => 'heading', 'title' => (inlines node.title), 'level' => node.level
+        common node, asg
+      when :paragraph
+        common node, asg
+        asg['inlines'] = inlines node.content
+        asg
+      when :listing, :literal, :pass, :stem, :verse
+        asg.update form_of node
+        common node, asg
+        asg['inlines'] = inlines node.content
+        asg
+      when :admonition
+        form = form_of node
+        asg.update form
+        asg['variant'] = node.attr 'name'
+        common node, asg
+        asg['blocks'] = form['form'] == 'delimited' ?
+          (blocks node.blocks) :
+          [{ 'name' => 'paragraph', 'type' => 'block', 'inlines' => (inlines node.content) }]
+        asg
+      when :example, :sidebar, :open, :quote
+        asg.update form_of node
+        common node, asg
+        asg['blocks'] = blocks node.blocks
+        asg
+      when :ulist, :olist, :colist
+        items = node.items
+        asg['name'] = 'list'
+        asg['variant'] = { ulist: 'unordered', olist: 'ordered', colist: 'callout' }[node.context]
+        asg['marker'] = items[0]&.marker
+        common node, asg
+        asg['items'] = items.map do |item|
+          item_asg = { 'name' => 'listItem', 'type' => 'block', 'marker' => item.marker, 'principal' => (inlines item.text) }
+          common item, item_asg
+          item_blocks = blocks item.blocks
+          item_asg['blocks'] = item_blocks unless item_blocks.empty?
+          item_asg
+        end
+        asg
+      when :dlist
+        asg['items'] = node.items.map do |terms, desc|
+          item_asg = { 'name' => 'dlistItem', 'type' => 'block', 'marker' => (DLIST_TERM_RX.match (source_line terms[0]) || '')&.[](1) }
+          item_asg['terms'] = terms.map {|term| inlines term.text }
+          if desc
+            item_asg['principal'] = inlines desc.text if desc.text?
+            desc_blocks = blocks desc.blocks
+            item_asg['blocks'] = desc_blocks unless desc_blocks.empty?
+          end
+          item_asg
+        end
+        asg['marker'] = asg['items'][0]&.[]('marker')
+        common node, asg
+      when :thematic_break, :page_break
+        asg.update 'name' => 'break', 'variant' => (node.context == :page_break ? 'page' : 'thematic')
+        common node, asg
+      when :image, :video, :audio
+        asg.update 'form' => 'macro', 'target' => (node.attr 'target')
+        common node, asg
+      when :toc
+        asg['form'] = 'macro'
+        common node, asg
+      else # e.g. table, which the ASG schema does not define yet
+        asg.update form_of node
+        common node, asg
+      end
+    end
+  end
+
+  def main
+    request = JSON.parse $stdin.read
+    options = {
+      safe: :safe,
+      sourcemap: true,
+      backend: 'tck-asg',
+      # section ids are only part of the ASG when given explicitly
+      attributes: { 'sectids' => nil },
+    }
+    asg = if request['type'] == 'inline'
+      doc = Asciidoctor.load '', options
+      parse_inlines (doc.apply_subs request['contents']), doc.converter.nodes
+    else
+      AsgBuilder.new(Asciidoctor.load request['contents'], options).document
+    end
+    $stdout.write JSON.generate asg
+  end
+end
+
+AsciidocTck.main
