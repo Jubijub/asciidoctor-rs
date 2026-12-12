@@ -26,7 +26,8 @@ No gem or npm package of either implementation is installed.
 
 == Prerequisites
 
-Checked on Arch Linux, 2026-10-25.
+Checked on Arch Linux, 2026-10-25, and re-checked on 2026-12-12 with Node.js 26.15.0 and Ruby 3.4.13.
+For installing the tools on Arch or macOS, see `../docs/setup.adoc`.
 
 [cols="1,1,3"]
 |===
@@ -126,6 +127,7 @@ tck/run-tck.sh all --tests ../asciidoc-tck/tests/block/paragraph
 ----
 
 The script exits with the TCK's status: the number of failed tests, or 0.
+It's written for bash 3.2, the version macOS ships as `/bin/bash`, but so far it has only been run on Linux.
 Override the checkout locations with `ASCIIDOC_TCK_DIR`, `ASCIIDOCTOR_DIR`
 and `ASCIIDOCTOR_JS_DIR` if they're not siblings.
 

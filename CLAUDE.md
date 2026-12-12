@@ -23,6 +23,7 @@ Those clones are fresh, do not fetch the data online, it will be easier to read 
 
 ## Tooling
 - the project can use >= Rust 1.99
+- `docs/setup.adoc` explains how to set up the workspace (clones, toolchains on Arch and macOS) and how to drive Claude Code on the Mac mini from the iPhone via Remote Control. Keep it current when setup steps change.
 - Node.js (>= 25.8, for the TCK harness and Asciidoctor.js) and Ruby (for Asciidoctor) are installed system-wide (Arch: `nodejs`, `npm`, `ruby`). Installing system packages needs `sudo`, which asks for a password: ask the user to run it.
 
 ## Running the TCK against the reference implementations
