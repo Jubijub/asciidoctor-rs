@@ -37,34 +37,22 @@ git clone https://github.com/asciidoctor/asciidoctor.org.git
 
 Any workspace path works. The scripts locate the clones relative to `asciidoctor-rs`.
 
-=== Pinning the revisions
+=== Tracking upstream
 
-The clones track upstream `main`.
-The TCK baseline in `tck/README.adoc` was recorded against these revisions.
-To reproduce it exactly, check them out:
-
-[cols="1,1"]
-|===
-|Clone |Revision
-
-|`asciidoc-lang`   |`68ed0b2`
-|`asciidoc-tck`    |`cdfada9`
-|`asciidoctor`     |`4be523ef`
-|`asciidoctor.js`  |`a654d351`
-|`asciidoctor.org` |`4dc80a2`
-|===
+The clones track upstream `main`, and the project follows them: nothing is pinned.
+To update them all:
 
 [source,sh]
 ----
-git -C asciidoc-lang switch --detach 68ed0b2
-git -C asciidoc-tck switch --detach cdfada9
-git -C asciidoctor switch --detach 4be523ef
-git -C asciidoctor.js switch --detach a654d351
-git -C asciidoctor.org switch --detach 4dc80a2
+for repo in asciidoc-lang asciidoc-tck asciidoctor asciidoctor.js asciidoctor.org; do
+  git -C $repo pull --ff-only
+done
 ----
 
-Pinning is optional.
-On newer revisions, a TCK result that differs from the baseline is something to investigate, not necessarily a breakage.
+When upstream changes, rerun the TCK (see <<tck>>).
+A result that differs from the one recorded in `tck/README.adoc` is something to investigate:
+the TCK may have gained tests or changed its adapter contract, and the adapters, the baseline, or both then need updating.
+`tck/README.adoc` records the revisions the current baseline was taken at.
 
 == Toolchains
 
@@ -124,8 +112,7 @@ cargo --version   # 1.99 or later
 ----
 
 `tck/run-tck.sh` runs with macOS's `/bin/bash` 3.2.
-It avoids the bash 4+ behaviour it would otherwise depend on (see the comment at its top), but so far it has only been run on Linux.
-If it fails on macOS, that's a bug to fix.
+It avoids the bash 4+ behaviour it would otherwise depend on (see the comment at its top), and it was checked on macOS on 2026-12-12.
 
 [#tck]
 == Running the TCK
@@ -142,7 +129,7 @@ From `asciidoctor-rs/`:
 tck/run-tck.sh all     # or: ruby, js
 ----
 
-Both reference implementations should pass every test.
+Both reference implementations should pass every test, except for the known Asciidoctor.js divergences listed in `tck/README.adoc`.
 `tck/README.adoc` explains how the adapters work and what they can't check (source locations).
 It also records the baseline results and the details worth knowing when running the TCK, such as how to call an adapter directly.
 

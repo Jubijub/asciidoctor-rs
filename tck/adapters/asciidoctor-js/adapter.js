@@ -15,7 +15,7 @@ import { text as readStream } from 'node:stream/consumers'
 
 const HERE = ospath.dirname(fileURLToPath(import.meta.url))
 const ASCIIDOCTOR_JS_DIR = ospath.resolve(process.env.ASCIIDOCTOR_JS_DIR ?? ospath.join(HERE, '../../../../asciidoctor.js'))
-const { load, ConverterBase, AbstractNode, Parser } = await importAsciidoctor()
+const { load, ConverterBase, AbstractNode, Parser, PreprocessorReader, Cursor } = await importAsciidoctor()
 
 // Converted inline nodes are encoded in the substituted text as
 // OPEN <index> SEP <converted children> CLOSE, where <index> points into the
@@ -358,21 +358,44 @@ class AsgBuilder {
 async function importAsciidoctor () {
   const mod = await import(pathToFileURL(ospath.join(ASCIIDOCTOR_JS_DIR, 'packages/core/src/index.js')).href)
   const { Parser } = await import(pathToFileURL(ospath.join(ASCIIDOCTOR_JS_DIR, 'packages/core/src/parser.js')).href)
-  return { ...mod, Parser }
+  // Cursor is not part of the public index
+  const { Cursor } = await import(pathToFileURL(ospath.join(ASCIIDOCTOR_JS_DIR, 'packages/core/src/reader.js')).href)
+  return { ...mod, Parser, Cursor }
+}
+
+// Runs only the preprocessor over the request contents and returns the output
+// line stream, each line with the source path and line number it comes from.
+// Asciidoctor's own PreprocessorReader does the work: after peekLine has
+// processed any directives ahead of the next line, the cursor points at it.
+async function preprocess (request, options) {
+  const doc = await load('', { ...options, parse: false })
+  const reader = new PreprocessorReader(doc, request.contents, new Cursor(null, '.', request.path), { normalize: true })
+  const lines = []
+  while (await reader.hasMoreLines()) {
+    const cursor = reader.cursor
+    lines.push({ text: await reader.readLine(), path: cursor.path, line: cursor.lineno })
+  }
+  return { lines }
 }
 
 async function main () {
   const request = JSON.parse(await readStream(process.stdin))
+  // the TCK passes attribute values as strings, true (set) or false/null (unset)
+  const requestAttributes = Object.fromEntries(
+    Object.entries(request.options?.attributes ?? {}).map(([name, val]) => [name, val === true ? '' : val])
+  )
   const options = {
     safe: 'safe',
     sourcemap: true,
     backend: 'tck-asg',
     converter: AsgInlineConverter,
     // section ids are only part of the ASG when given explicitly
-    attributes: { sectids: null },
+    attributes: { sectids: null, ...requestAttributes },
   }
   let asg
-  if (request.type === 'inline') {
+  if (request.type === 'preprocessor') {
+    asg = await preprocess(request, options)
+  } else if (request.type === 'inline') {
     const doc = await load('', options)
     asg = parseInlines(await doc.applySubs(request.contents), doc.converter.nodes)
   } else {

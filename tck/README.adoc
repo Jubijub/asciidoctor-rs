@@ -27,6 +27,7 @@ No gem or npm package of either implementation is installed.
 == Prerequisites
 
 Checked on Arch Linux, 2026-10-25, and re-checked on 2026-12-12 with Node.js 26.15.0 and Ruby 3.4.13.
+Also checked on macOS (Mac mini, Homebrew) on 2026-12-12 with Node.js 26.15.0 and Ruby 4.0.10.
 For installing the tools on Arch or macOS, see `../docs/setup.adoc`.
 
 [cols="1,1,3"]
@@ -65,23 +66,25 @@ node --version && ruby --version
 
 === Source checkouts
 
-The workspace must contain these sibling clones (see `../CLAUDE.md`):
+The workspace must contain these sibling clones (see `../CLAUDE.md`).
+They track upstream `main` and aren't pinned (see `../docs/setup.adoc`).
+When upstream moves, rerun the TCK, adapt the adapters if needed, and update the revisions below and the <<Results>>.
 
 [cols="1,2,1"]
 |===
-|Directory |Upstream |Revision tested
+|Directory |Upstream |Revision of the current baseline (2026-12-12)
 
 |`../asciidoc-tck`
 |https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck
-|`cdfada9` (1.0.0-alpha.0)
+|`641f7cc` (1.0.0-alpha.0)
 
 |`../asciidoctor`
 |https://github.com/asciidoctor/asciidoctor
-|`4be523ef` (2.1.0.alpha.0)
+|`92e76254` (2.1.0.alpha.0)
 
 |`../asciidoctor.js`
 |https://github.com/asciidoctor/asciidoctor.js
-|`a654d351` (@asciidoctor/core 4.1.1, the native JS port, not the old Opal build)
+|`ed8f10ce` (@asciidoctor/core 4.4.0, the native JS port, not the old Opal build)
 |===
 
 To record the revisions you actually ran against:
@@ -127,7 +130,7 @@ tck/run-tck.sh all --tests ../asciidoc-tck/tests/block/paragraph
 ----
 
 The script exits with the TCK's status: the number of failed tests, or 0.
-It's written for bash 3.2, the version macOS ships as `/bin/bash`, but so far it has only been run on Linux.
+It's written for bash 3.2, the version macOS ships as `/bin/bash`, and runs on both Linux and macOS.
 Override the checkout locations with `ASCIIDOC_TCK_DIR`, `ASCIIDOCTOR_DIR`
 and `ASCIIDOCTOR_JS_DIR` if they're not siblings.
 
@@ -150,48 +153,96 @@ You can also call an adapter directly, which helps when debugging a single case:
 echo '{"contents": "*s*", "path": "x.adoc", "type": "inline"}' | node tck/adapters/asciidoctor-js/adapter.js
 ----
 
+Use `printf '%s'` rather than `echo` when the JSON holds `\n` escapes: zsh's `echo` turns them into raw newlines, which isn't valid JSON.
+
 === Results
 
-As of the revisions above, both implementations pass every test in the TCK:
+As of the revisions above (2026-12-12), the TCK has 48 tests (block, inline, and preprocessor):
 
 ----
 == AsciiDoc TCK: Asciidoctor (Ruby)
-ℹ tests 13
-ℹ pass 13
+ℹ tests 48
+ℹ pass 48
 ℹ fail 0
 == AsciiDoc TCK: Asciidoctor.js
-ℹ tests 13
-ℹ pass 13
-ℹ fail 0
+ℹ tests 48
+ℹ pass 46
+ℹ fail 2
 ----
 
-The suite is still small: 13 tests covering document/header, header attribute
-entries, a section, paragraphs, a listing block, an unordered list, a sidebar,
-and a constrained strong span.
-A bogus adapter that always prints `{}` fails all 13, so these passes are real checks.
+The two Asciidoctor.js failures are a bug in Asciidoctor.js, not in the adapter (see <<known-divergences>>).
+`run-tck.sh all` therefore exits with status 2.
 
-The two adapters were also run over all 423 `.adoc` files in `../asciidoc-lang`
+The previous baseline (2026-10-25, TCK `cdfada9`) had 13 tests, and both implementations passed all of them.
+A bogus adapter that always prints `{}` failed all 13, so these passes are real checks.
+
+On 2026-10-25, the two adapters were also run over all 423 `.adoc` files in `../asciidoc-lang`
 and `../asciidoctor/docs`.
 Ruby and JS produced identical ASGs for all of them.
+This comparison hasn't been rerun on the current revisions.
+
+[#known-divergences]
+=== Known divergences
+
+Line numbers after a single-line conditional (Asciidoctor.js)::
+For a single-line `ifdef::name[text]` or `ifndef::name[text]` that keeps its text,
+Asciidoctor (Ruby) pushes a placeholder line with `unshift ''`, which also decrements the line number.
+Asciidoctor.js does `this._lines.push('')` instead (`PreprocessorReader`, `packages/core/src/reader.js`), so the line number isn't decremented.
+The replacement text and every line after it are reported one line too far, and the offset grows with each such directive.
+This fails the TCK tests `ifdef-single-line-set` and `ifndef-single-line-unset`.
+Block ASGs don't show it, because the adapters don't emit locations.
+Ruby is the reference, so asciidoctor-rs follows Ruby here.
 
 == How the adapters work
 
-A TCK adapter reads a request on stdin:
+A TCK adapter reads a request on stdin (schema: `../asciidoc-tck/harness/schema/input.json`):
 
 [source,json]
 ----
-{ "contents": "<AsciiDoc source>", "path": "tests/block/…-input.adoc", "type": "block" }
+{
+  "tck": { "version": "1.0.0-alpha.0" },
+  "test": "single-line",
+  "context": "block/paragraph",
+  "type": "block",
+  "path": "single-line-input.adoc",
+  "contents": "<AsciiDoc source>",
+  "options": { "attributes": { "cloud": "" } }
+}
 ----
 
-It writes the ASG as JSON on stdout.
-For `"type": "block"` the ASG is a `document` node.
+The adapters use `type`, `path`, `contents`, and `options.attributes`, and ignore the other keys.
+`options.attributes` are passed to Asciidoctor as API attributes.
+A `true` value becomes `''` (set), and `false` or `null` unsets the attribute.
+
+The adapter writes its result as JSON on stdout.
+For `"type": "block"` it's the ASG of a `document` node.
 For `"type": "inline"` it's an array of inline nodes.
+For `"type": "preprocessor"` it's the preprocessor output (see <<preprocessor>>).
+
+The Ruby adapter reads stdin as UTF-8 whatever the locale.
+Without that, Ruby reads stdin as US-ASCII when `LANG` is unset (as in a non-interactive shell on macOS), and it fails on non-ASCII input.
 
 Neither Asciidoctor nor Asciidoctor.js produces an ASG.
 Each adapter therefore parses the document with the normal API
 (`load`, `safe` mode, `sourcemap` on) and walks the resulting AST to build one.
 Both adapters follow the same logic, so their output can be compared directly.
 Keep them in step when changing either.
+
+[#preprocessor]
+=== Preprocessor
+
+A preprocessor test checks only the preprocessor's output: the line stream the parser would read, each line with its provenance.
+
+[source,json]
+----
+{ "lines": [ { "text": "cloud", "path": "ifdef-lines-input.adoc", "line": 2 } ] }
+----
+
+The output is described by `../asciidoc-tck/harness/schema/preprocessor-output.json`.
+The adapters run Asciidoctor's own `PreprocessorReader` over the contents, with a cursor whose path is the request `path`.
+Before reading each line, they peek it, which processes any directives ahead of it.
+At that point the reader's cursor gives the path and line number of the line about to be read.
+`leveloffset` and `diagnostics` aren't produced yet: no TCK test exercises includes or diagnostics so far.
 
 === Blocks
 

@@ -336,16 +336,37 @@ module AsciidocTck
     end
   end
 
+  # Runs only the preprocessor over the request contents and returns the output
+  # line stream, each line with the source path and line number it comes from.
+  # Asciidoctor's own PreprocessorReader does the work: after peek_line has
+  # processed any directives ahead of the next line, the cursor points at it.
+  def preprocess request, options
+    doc = Asciidoctor.load '', (options.merge parse: false)
+    path = request['path']
+    reader = Asciidoctor::PreprocessorReader.new doc, request['contents'], (Asciidoctor::Reader::Cursor.new nil, '.', path), normalize: true
+    lines = []
+    while reader.has_more_lines?
+      cursor = reader.cursor
+      lines << { 'text' => reader.read_line, 'path' => cursor.path, 'line' => cursor.lineno }
+    end
+    { 'lines' => lines }
+  end
+
   def main
-    request = JSON.parse $stdin.read
+    # read the request as UTF-8 whatever the locale (LANG may be unset)
+    request = JSON.parse $stdin.read.force_encoding Encoding::UTF_8
+    # the TCK passes attribute values as strings, true (set) or false/null (unset)
+    request_attributes = ((request['options'] || {})['attributes'] || {}).transform_values {|val| val == true ? '' : val }
     options = {
       safe: :safe,
       sourcemap: true,
       backend: 'tck-asg',
       # section ids are only part of the ASG when given explicitly
-      attributes: { 'sectids' => nil },
+      attributes: { 'sectids' => nil }.merge(request_attributes),
     }
-    asg = if request['type'] == 'inline'
+    asg = if request['type'] == 'preprocessor'
+      preprocess request, options
+    elsif request['type'] == 'inline'
       doc = Asciidoctor.load '', options
       parse_inlines (doc.apply_subs request['contents']), doc.converter.nodes
     else
