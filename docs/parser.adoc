@@ -1,0 +1,186 @@
+= The asciidoc-parser crate
+:toc: macro
+
+`crates/asciidoc-parser` parses AsciiDoc into a lossless syntax tree, gives a typed view of it,
+and lowers it to the AsciiDoc ASG that the TCK checks.
+The future CLIs (converter, formatter, linter) are meant to build on it.
+
+toc::[]
+
+== Layout
+
+----
+Cargo.toml                         # workspace
+crates/
+├── asciidoc-parser/
+│   ├── src/
+│   │   ├── lib.rs                 # public API: parse_document, parse_inline, preprocess
+│   │   ├── syntax.rs              # SyntaxKind (every node and token kind), rowan glue
+│   │   ├── preprocessor.rs        # lines + conditional directives, everything else as trivia
+│   │   ├── lines.rs               # recognizers for each kind of line (one per Asciidoctor regex)
+│   │   ├── parser.rs              # block parser: lines -> syntax tree
+│   │   ├── inline.rs              # inline spans, emulating Asciidoctor's substitution passes
+│   │   ├── sink.rs                # tree builder that puts the trivia back in place
+│   │   ├── attributes.rs          # document attributes (API vs document, references)
+│   │   ├── attrlist.rs            # attribute lists ([style#id.role%opt,a,b=c])
+│   │   ├── ast.rs                 # typed view of the tree (Document, Section, List, ...)
+│   │   └── asg.rs                 # lowering to the ASG JSON, with locations
+│   ├── tests/
+│   │   ├── lossless.rs            # tree text == source: hand-written, corpus, random
+│   │   └── asg.rs                 # block structure of tricky cases, checked against Ruby
+│   └── examples/
+│       ├── dump_tree.rs           # cargo run --example dump_tree -- $'= Title\n\ntext'
+│       └── check_lossless.rs      # reads stdin, exits 1 if the tree is not lossless
+└── asciidoc-tck-adapter/          # the TCK adapter (JSON on stdin, ASG on stdout)
+----
+
+== Design
+
+The tree is a https://github.com/rust-analyzer/rowan[rowan] green/red tree, as in rust-analyzer.
+Its text is the source, byte for byte.
+Every construct keeps its markup as tokens of its own: heading markers, list markers,
+delimiters, attribute list brackets, span marks, escaping backslashes.
+What carries no meaning is trivia: trailing whitespace, line comments, preprocessor directives
+and the lines they exclude.
+
+=== Three stages
+
+. *Preprocessor.* It splits the source into lines and evaluates `ifdef`, `ifndef`, `ifeval`
+  and `endif`.
+  It never rewrites text.
+  Each output line is a slice of the source, without its terminator and trailing whitespace
+  (Asciidoctor strips both).
+  Everything else is recorded as trivia with its source range: `NEWLINE`, `WHITESPACE`,
+  `DIRECTIVE`, `SKIPPED_LINE`, `BOM`.
+  A single-line `ifdef::x[text]` that holds becomes the line `text`, between two
+  `DIRECTIVE` tokens.
+. *Block parser.* It walks the lines and decides the structure.
+  It emits tokens by source range, and the `Sink` slots the trivia back between them.
+  A token that spans several lines is split around the trivia inside it.
+  So the parser never has to think about line terminators or excluded lines, and the tree
+  stays lossless by construction.
+  In debug builds, the sink asserts that tokens are emitted in source order, which is how
+  losslessness bugs show up.
+. *Inline parser.* It works on the text of a paragraph (its lines joined by `\n`), keeping a
+  map back to source offsets.
+  Asciidoctor doesn't parse inline markup: it rewrites the text with a sequence of regex
+  substitutions, and which spans you get depends on their order.
+  `inline.rs` emulates that pass by pass, on a sequence of atoms (characters, or spans made
+  by an earlier pass).
+
+=== Lines that belong to a node
+
+* A line's terminator stays with the node of the line (`Sink::eol`).
+  Blank lines between blocks belong to the enclosing container.
+* Block attribute lines, anchors and titles are the first children of the block they apply
+  to (a rowan checkpoint lets the parser wrap them once it knows the block kind).
+* A comment line inside a paragraph is a `COMMENT` token in the paragraph, terminator
+  included.
+  `NEWLINE` tokens are always line breaks of the text, so the text of a paragraph is the
+  concatenation of its `TEXT` and `NEWLINE` tokens.
+
+=== Locations
+
+ASG locations are `[start, end]`, both inclusive, with 1-based lines and columns.
+Columns count characters, not bytes (TCK: `café*strong*` ends at column 12).
+Block locations leave out the metadata lines; a section's location runs from its title to the
+end of its last block.
+
+== Following Asciidoctor
+
+Asciidoctor (Ruby) is the reference (see `CLAUDE.md`).
+When the spec is silent, vague or contradicts it, asciidoctor-rs does what Ruby does.
+The one exception: where following Ruby would stop the syntax tree from being complete
+(and so stop a formatter or linter from working on it), the tree keeps what Ruby throws away,
+and the difference is recorded here.
+Each recognizer in `lines.rs` names the regex of `lib/asciidoctor/rx.rb` it mirrors, and the
+parser follows the structure of `Asciidoctor::Parser`.
+These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.rs`:
+
+* A section title inside a delimited block is just text (sections only exist at the top level
+  and in sections).
+* Setext (two-line) titles are on by default: a line underlined by a run of `=`, `-`, `~`,
+  `^` or `+` of about the same length (within one character) is a section title.
+  So `* a` followed by `----` is a section, not a list and a listing block.
+* A compound delimited block (example, sidebar, quote, open) first takes every line up to its
+  closing delimiter; what is nested in it is parsed within those lines.
+  An unclosed listing inside a sidebar ends at the sidebar's `****`.
+* A section with a style (`[appendix]`, `[preface]`, ..., not `sectN`) at level 0 is at
+  level 1, whatever the doctype.
+  An unstyled level-0 section in an article keeps level 0 (Asciidoctor logs an error).
+* A comment line directly after a list item doesn't end the list; after a blank line, it
+  does (the idiom to separate two adjacent lists).
+* After a blank line in a list item, an indented line starts a literal paragraph that runs to
+  the next blank line, even over list item lines.
+* A description list term with no description is grouped with the next term into one item.
+  A term with nothing after its marker takes the following text, even after blank lines, as
+  its description; a delimited block there ends the item instead.
+* The ASG marker of a list item is its sibling trait (`1.` for any arabic number, `<1>` for
+  any callout), not the marker as written.
+* `[x]#text#` (a mark with an attribute list) is a custom span, which the ASG has no node
+  for: only its text is kept.
+* Metadata `$1` is the style alone, without the shorthand (`[source#id]` gives
+  `$1: source`); quote and verse blocks name `$2`, `$3` `attribution` and `citetitle`; image
+  macros name their positional attributes `alt`, `width`, `height` (video: `poster`, `width`,
+  `height`).
+
+=== Where the spec disagrees with Asciidoctor
+
+These follow Ruby; each should be annotated in the spec copy.
+
+A malformed `ifeval` (SDR-9, revised upstream on 2026-12-10)::
+The spec now ignores a target (`ifeval::x[1 == 1]` holds, with an info message) and evaluates
+an empty expression (`ifeval::[]`) to false, opening a block in both cases.
+Ruby (and asciidoctor-rs) logs an error, drops the directive and opens no block, so the lines
+after it are kept and the matching `endif` is unmatched.
+
+=== Where the ASG shape comes from the spec
+
+Asciidoctor produces no ASG, so where the TCK has no case, the ASG shape of a construct comes
+from the spec, with the content Ruby gives it.
+
+A paragraph styled as a parent block (`[quote]`, `[sidebar]`, `[example]`, `[open]`,
+`[abstract]`, `[partintro]`)::
+Ruby makes it a block of that kind with simple content: the text, no child blocks.
+Following SDR-003 (`../asciidoc-lang/spec/sdrs/sdr-003-block-parsing-and-style.adoc`), the
+ASG has the block with `form: paragraph` and the text as a `paragraph` in its `blocks`, as for
+an admonition paragraph.
+The ASG schema disagrees: it only allows `form: delimited` for these blocks.
+(The reference adapters used to drop the text; they were fixed on 2026-12-13.)
+
+== Status
+
+* TCK: 48/48, with locations (the reference adapters don't emit locations).
+* Lossless: all 638 `.adoc` files of the sibling clones, plus 5000 random line sequences
+  (`LOSSLESS_ITERATIONS=100000 cargo test --release random` for a longer run).
+* Block structure compared with the Ruby adapter on the 905 `.adoc`, `.asciidoc` and `.asc`
+  files of the sibling clones (block kinds, nesting, levels, forms, delimiters, markers; inline
+  content ignored), 2026-12-13: 882 identical.
+  The 23 others include Markdown blockquotes (`> `), not implemented yet.
+
+=== Not implemented yet
+
+* Include directives (an `include::` line is passed through as text).
+* Inline markup other than strong, emphasis, code and mark spans: curved quotes, superscript and
+  subscript, passthroughs, attribute references, replacements, special characters, macros
+  (links, xrefs, images, footnotes, ...), hard line breaks.
+* Attribute references in block content; header attribute values are kept raw.
+* Tables (the content is kept verbatim), Markdown blockquotes (`> `), air quotes (`""`),
+  checklists, bibliography lists, `[start]`/`[%reversed]` on ordered lists.
+* Some details of list item content (`Parser.read_lines_for_list_item`): detached
+  continuations, block attribute lines directly after an item's text.
+* Word characters: `\p{Word}` is approximated with `char::is_alphanumeric` (see `lines.rs`).
+
+== Checking against Asciidoctor
+
+To compare a case with the reference, run both adapters on the same request:
+
+[source,sh]
+----
+cargo build --release -p asciidoc-tck-adapter
+req=$(python3 -c 'import json,sys; print(json.dumps({"contents": sys.argv[1], "path": "x.adoc", "type": "block"}))' $'* a\n----\nb\n----')
+printf '%s' "$req" | target/release/asciidoc-tck-adapter
+printf '%s' "$req" | ruby tck/adapters/asciidoctor-ruby/adapter.rb
+----
+
+The Rust output has locations and the Ruby output doesn't; drop `location` keys before comparing.

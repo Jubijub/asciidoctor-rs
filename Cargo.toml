@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/Jubijub/asciidoctor-rs"
+
+[workspace.dependencies]
+asciidoc-parser = { path = "crates/asciidoc-parser" }
+rowan = "0.16"
+serde_json = "1"

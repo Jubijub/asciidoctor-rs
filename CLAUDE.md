@@ -19,12 +19,25 @@ This `asciidoctor-rs` project is cloned in a repository that contains other clon
 * `../asciidoctor.js`: cloned from `https://github.com/asciidoctor/asciidoctor.js`, it's the official Javascript implementation of asciidoctor. Since it was ported from the Ruby implementation, I consider this a derivation, but not the official source of truth. Still, it can be interesting to have a second implementation to see how things differ.
 * `../asciidoctor.org`: cloned from `https://github.com/asciidoctor/asciidoctor.org/tree/main`, the subdirectory `docs` is the official asciidoc documentation. It's also a large repository of .adoc files that probably exercise all the main aspects of the spec, and can be compared with how the doc is rendered online https://asciidoctor.org/docs/ .
 
-Those clones are fresh, do not fetch the data online, it will be easier to read it from the clones.
+Read the data from the clones, not online.
+Sync them regularly so the work incorporates the latest upstream changes: `scripts/sync-upstream.sh` fast-forwards each clone on `main` and lists the new commits. After a sync, review those commits (spec changes can contradict Asciidoctor: record that in `docs/parser.adoc`), then rerun `tck/run-tck.sh all` and `cargo test`.
+
+## Workflow
+
+- Commit straight to `main`; there is one implementor, so no feature branches. Commits are signed with the user's YubiKey: ask before committing.
+- Follow Asciidoctor (Ruby) over the spec when they disagree; the only exception is when that would prevent a complete syntax tree (see `docs/parser.adoc`).
 
 ## Tooling
 - the project can use >= Rust 1.99
 - `docs/setup.adoc` explains how to set up the workspace (clones, toolchains on Arch and macOS) and how to drive Claude Code on the Mac mini from the iPhone via Remote Control. Keep it current when setup steps change.
 - Node.js (>= 25.8, for the TCK harness and Asciidoctor.js) and Ruby (for Asciidoctor) are installed system-wide (Arch: `nodejs`, `npm`, `ruby`). Installing system packages needs `sudo`, which asks for a password: ask the user to run it.
+
+## The Rust workspace
+
+- `crates/asciidoc-parser`: the lossless parser (rowan syntax tree, typed AST in `ast.rs`, ASG lowering in `asg.rs`). `crates/asciidoc-tck-adapter`: its TCK adapter. Design, the Asciidoctor behaviours it follows, status and gaps are in `docs/parser.adoc`; keep that file current when the parser changes.
+- `cargo test` runs unit tests, `tests/asg.rs` (block structure of tricky cases, checked against the Ruby adapter) and `tests/lossless.rs` (tree text == source over hand-written cases, every `.adoc` of the sibling clones, and random line sequences). `cargo clippy --all-targets` and `cargo fmt` must be clean.
+- Every behaviour should match Asciidoctor (Ruby). To check one, run the Rust and Ruby adapters on the same request and compare without `location` (see "Checking against Asciidoctor" in `docs/parser.adoc`). Each recognizer in `lines.rs` names the `rx.rb` regex it mirrors.
+- `cargo run --example dump_tree -- $'= T\n\ntext'` prints the syntax tree.
 
 ## Running the TCK against the reference implementations
 
@@ -33,7 +46,8 @@ Those clones are fresh, do not fetch the data online, it will be easier to read 
 ```sh
 tck/run-tck.sh ruby    # Asciidoctor (Ruby)
 tck/run-tck.sh js      # Asciidoctor.js
-tck/run-tck.sh all     # both; extra args go to the TCK, e.g. --tests ../asciidoc-tck/tests/block/paragraph
+tck/run-tck.sh rs      # asciidoctor-rs
+tck/run-tck.sh all     # all three; extra args go to the TCK, e.g. --tests ../asciidoc-tck/tests/block/paragraph
 ```
 
 - No `npm ci` / `gem install` is needed: the TCK harness uses only Node built-ins, and the adapters load both implementations straight from the sibling clones (`../asciidoctor/lib`, `../asciidoctor.js/packages/core/src`).
@@ -41,5 +55,6 @@ tck/run-tck.sh all     # both; extra args go to the TCK, e.g. --tests ../asciido
 - `adapter.rb` and `adapter.js` follow the same logic and must give identical ASGs; keep them in step. A disagreement between them is either a Ruby/JS behavioral difference or an adapter bug.
 - Neither implementation produces an ASG. The adapters walk the Asciidoctor AST, use a custom converter to turn inline substitutions into nodes, and recover what Asciidoctor discards (span form, header attribute entries, block delimiters) through small hooks. They don't emit `location`, because Asciidoctor doesn't track columns or end positions, so the TCK compares without locations. The reference runs therefore say nothing about locations, which asciidoctor-rs must still get right.
 - Pass the adapter to the TCK with `--adapter-command "<cmd>"`. With more than two positional arguments the TCK CLI runs nothing and still exits 0.
-- The sibling clones track upstream `main`; nothing is pinned. When upstream changes, rerun the TCK and adapt the adapters and the baseline in `tck/README.adoc`.
-- Baseline as of 2026-12-12: Ruby passes 48/48 and JS 46/48. The 2 JS failures come from an Asciidoctor.js line-numbering bug after single-line `ifdef`/`ifndef`; see "Known divergences" in `tck/README.adoc`.
+- The sibling clones track upstream `main`; nothing is pinned. After `scripts/sync-upstream.sh`, rerun the TCK and adapt the adapters and the baseline in `tck/README.adoc`.
+- `tck/run-tck.sh rs` runs the TCK against asciidoctor-rs (it builds the adapter first).
+- Baseline as of 2026-12-13: asciidoctor-rs passes 48/48 (with locations checked), Ruby 48/48 and JS 46/48. The 2 JS failures come from an Asciidoctor.js line-numbering bug after single-line `ifdef`/`ifndef`; see "Known divergences" in `tck/README.adoc`.

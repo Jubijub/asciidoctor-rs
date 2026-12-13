@@ -1,0 +1,637 @@
+//! A typed view of the syntax tree.
+//!
+//! Each type wraps a [`SyntaxNode`] of one kind and gives access to its parts. The wrappers
+//! are cheap to make and hold no data of their own: the tree stays the single source of
+//! truth, so edits to it (by a formatter, say) show through.
+
+use crate::attrlist::{AttrList, Shorthand};
+use crate::lines::{self, DelimiterKind};
+use crate::syntax::{SyntaxElement, SyntaxKind, SyntaxKind::*, SyntaxNode, SyntaxToken};
+
+/// A typed syntax tree node.
+pub trait AstNode: Sized {
+    fn can_cast(kind: SyntaxKind) -> bool;
+    fn cast(node: SyntaxNode) -> Option<Self>;
+    fn syntax(&self) -> &SyntaxNode;
+}
+
+macro_rules! ast_node {
+    ($(#[$meta:meta])* $name:ident, $kind:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        pub struct $name(SyntaxNode);
+
+        impl AstNode for $name {
+            fn can_cast(kind: SyntaxKind) -> bool {
+                kind == $kind
+            }
+            fn cast(node: SyntaxNode) -> Option<Self> {
+                Self::can_cast(node.kind()).then(|| Self(node))
+            }
+            fn syntax(&self) -> &SyntaxNode {
+                &self.0
+            }
+        }
+    };
+}
+
+ast_node!(Document, DOCUMENT);
+ast_node!(Header, HEADER);
+ast_node!(DocumentTitle, DOCUMENT_TITLE);
+ast_node!(AuthorLine, AUTHOR_LINE);
+ast_node!(RevisionLine, REVISION_LINE);
+ast_node!(AttributeEntry, ATTRIBUTE_ENTRY);
+ast_node!(Section, SECTION);
+ast_node!(SectionTitle, SECTION_TITLE);
+ast_node!(DiscreteHeading, DISCRETE_HEADING);
+ast_node!(BlockAttributeLine, BLOCK_ATTRIBUTE_LINE);
+ast_node!(BlockAnchor, BLOCK_ANCHOR);
+ast_node!(BlockTitle, BLOCK_TITLE);
+ast_node!(Paragraph, PARAGRAPH);
+ast_node!(LiteralParagraph, LITERAL_PARAGRAPH);
+ast_node!(DelimitedBlock, DELIMITED_BLOCK);
+ast_node!(VerbatimContent, VERBATIM_CONTENT);
+ast_node!(List, LIST);
+ast_node!(ListItem, LIST_ITEM);
+ast_node!(DlistTerm, DLIST_TERM);
+ast_node!(ThematicBreak, THEMATIC_BREAK);
+ast_node!(PageBreak, PAGE_BREAK);
+ast_node!(BlockMacro, BLOCK_MACRO);
+ast_node!(Inlines, INLINES);
+ast_node!(InlineRoot, INLINE_ROOT);
+ast_node!(InlineAttrlist, INLINE_ATTRLIST);
+
+fn child<N: AstNode>(node: &SyntaxNode) -> Option<N> {
+    node.children().find_map(N::cast)
+}
+
+fn children<N: AstNode>(node: &SyntaxNode) -> impl Iterator<Item = N> {
+    node.children().filter_map(N::cast)
+}
+
+fn token(node: &SyntaxNode, kind: SyntaxKind) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .find(|t| t.kind() == kind)
+}
+
+fn tokens(node: &SyntaxNode, kind: SyntaxKind) -> impl Iterator<Item = SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .filter(move |t| t.kind() == kind)
+}
+
+// ------------------------------------------------------------------------ blocks
+
+/// Any block that can appear in a document body.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Block {
+    Section(Section),
+    DiscreteHeading(DiscreteHeading),
+    Paragraph(Paragraph),
+    LiteralParagraph(LiteralParagraph),
+    Delimited(DelimitedBlock),
+    List(List),
+    ThematicBreak(ThematicBreak),
+    PageBreak(PageBreak),
+    BlockMacro(BlockMacro),
+}
+
+impl AstNode for Block {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        matches!(
+            kind,
+            SECTION
+                | DISCRETE_HEADING
+                | PARAGRAPH
+                | LITERAL_PARAGRAPH
+                | DELIMITED_BLOCK
+                | LIST
+                | THEMATIC_BREAK
+                | PAGE_BREAK
+                | BLOCK_MACRO
+        )
+    }
+
+    fn cast(node: SyntaxNode) -> Option<Self> {
+        Some(match node.kind() {
+            SECTION => Block::Section(Section(node)),
+            DISCRETE_HEADING => Block::DiscreteHeading(DiscreteHeading(node)),
+            PARAGRAPH => Block::Paragraph(Paragraph(node)),
+            LITERAL_PARAGRAPH => Block::LiteralParagraph(LiteralParagraph(node)),
+            DELIMITED_BLOCK => Block::Delimited(DelimitedBlock(node)),
+            LIST => Block::List(List(node)),
+            THEMATIC_BREAK => Block::ThematicBreak(ThematicBreak(node)),
+            PAGE_BREAK => Block::PageBreak(PageBreak(node)),
+            BLOCK_MACRO => Block::BlockMacro(BlockMacro(node)),
+            _ => return None,
+        })
+    }
+
+    fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Block::Section(n) => n.syntax(),
+            Block::DiscreteHeading(n) => n.syntax(),
+            Block::Paragraph(n) => n.syntax(),
+            Block::LiteralParagraph(n) => n.syntax(),
+            Block::Delimited(n) => n.syntax(),
+            Block::List(n) => n.syntax(),
+            Block::ThematicBreak(n) => n.syntax(),
+            Block::PageBreak(n) => n.syntax(),
+            Block::BlockMacro(n) => n.syntax(),
+        }
+    }
+}
+
+/// The metadata of a block, resolved from its attribute lines, anchor and title.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BlockMetadata {
+    /// All attribute lists, merged in order.
+    pub attributes: AttrList,
+    pub shorthand: Shorthand,
+    pub title: Option<Inlines>,
+}
+
+impl Block {
+    /// The block attribute lines, anchors and titles in front of the block.
+    pub fn metadata(&self) -> BlockMetadata {
+        let mut meta = BlockMetadata::default();
+        for element in self.syntax().children_with_tokens() {
+            if !is_metadata_element(&element) {
+                break;
+            }
+            let SyntaxElement::Node(child) = element else {
+                continue;
+            };
+            match child.kind() {
+                BLOCK_ATTRIBUTE_LINE => {
+                    let list = BlockAttributeLine(child).attributes();
+                    let sh = list.shorthand();
+                    if sh.style.is_some() {
+                        meta.shorthand.style = sh.style;
+                    }
+                    if sh.id.is_some() {
+                        meta.shorthand.id = sh.id;
+                    }
+                    meta.shorthand.roles.extend(sh.roles);
+                    meta.shorthand.options.extend(sh.options);
+                    meta.attributes.positional.extend(list.positional);
+                    meta.attributes.named.extend(list.named);
+                }
+                BLOCK_ANCHOR => {
+                    if let Some(id) = BlockAnchor(child).id() {
+                        meta.shorthand.id = Some(id);
+                    }
+                }
+                BLOCK_TITLE => meta.title = BlockTitle(child).inlines(),
+                _ => {}
+            }
+        }
+        meta
+    }
+
+    /// The element where the block proper starts, after its metadata lines (for locations).
+    pub fn first_own_element(&self) -> Option<SyntaxElement> {
+        self.syntax()
+            .children_with_tokens()
+            .find(|e| !is_metadata_element(e))
+    }
+}
+
+/// Whether an element can come before a block proper, in the block's node: its metadata
+/// lines, and the comments, attribute entries and blank lines among them.
+fn is_metadata_element(element: &SyntaxElement) -> bool {
+    match element {
+        SyntaxElement::Token(t) => t.kind().is_trivia() || t.kind() == NEWLINE,
+        SyntaxElement::Node(n) => match n.kind() {
+            BLOCK_ATTRIBUTE_LINE | BLOCK_ANCHOR | BLOCK_TITLE | ATTRIBUTE_ENTRY => true,
+            DELIMITED_BLOCK => DelimitedBlock(n.clone()).is_comment(),
+            _ => false,
+        },
+    }
+}
+
+impl Document {
+    pub fn header(&self) -> Option<Header> {
+        child(&self.0)
+    }
+
+    pub fn blocks(&self) -> impl Iterator<Item = Block> {
+        children(&self.0)
+    }
+}
+
+impl Header {
+    pub fn title(&self) -> Option<DocumentTitle> {
+        child(&self.0)
+    }
+
+    pub fn author_line(&self) -> Option<AuthorLine> {
+        child(&self.0)
+    }
+
+    pub fn revision_line(&self) -> Option<RevisionLine> {
+        child(&self.0)
+    }
+
+    pub fn attribute_entries(&self) -> impl Iterator<Item = AttributeEntry> {
+        children(&self.0)
+    }
+}
+
+impl DocumentTitle {
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+}
+
+impl AuthorLine {
+    pub fn text(&self) -> String {
+        self.0.text().to_string().trim_end().to_owned()
+    }
+}
+
+impl RevisionLine {
+    pub fn text(&self) -> String {
+        self.0.text().to_string().trim_end().to_owned()
+    }
+}
+
+impl AttributeEntry {
+    pub fn name(&self) -> String {
+        token(&self.0, ATTRIBUTE_NAME)
+            .map(|t| t.text().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Whether the entry unsets the attribute (`:name!:` or `:!name:`).
+    pub fn is_unset(&self) -> bool {
+        token(&self.0, BANG).is_some()
+    }
+
+    /// The value, its continuation lines joined by a space (or a line break where the
+    /// continuation is a hard line break, ` + \`), as Asciidoctor does.
+    pub fn value(&self) -> String {
+        let parts: Vec<String> = tokens(&self.0, ATTRIBUTE_VALUE)
+            .map(|t| t.text().to_owned())
+            .collect();
+        let mut value = String::new();
+        for (n, part) in parts.iter().enumerate() {
+            if n > 0 {
+                if value.ends_with(" +") {
+                    value.push('\n');
+                } else {
+                    value.push(' ');
+                }
+            }
+            value.push_str(part.trim_end());
+        }
+        value
+    }
+}
+
+impl Section {
+    pub fn title(&self) -> Option<SectionTitle> {
+        child(&self.0)
+    }
+
+    pub fn level(&self) -> usize {
+        self.title().map_or(0, |t| t.level())
+    }
+
+    pub fn blocks(&self) -> impl Iterator<Item = Block> {
+        children(&self.0)
+    }
+}
+
+impl SectionTitle {
+    pub fn level(&self) -> usize {
+        heading_level(&self.0)
+    }
+
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+}
+
+impl DiscreteHeading {
+    pub fn level(&self) -> usize {
+        heading_level(&self.0)
+    }
+
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+}
+
+fn heading_level(node: &SyntaxNode) -> usize {
+    if let Some(underline) = token(node, HEADING_UNDERLINE) {
+        return lines::setext_level(underline.text()).unwrap_or(0);
+    }
+    token(node, HEADING_MARKER).map_or(0, |t| t.text().len().saturating_sub(1))
+}
+
+impl BlockAttributeLine {
+    pub fn attributes(&self) -> AttrList {
+        AttrList::parse(token(&self.0, ATTRLIST).as_ref().map_or("", |t| t.text()))
+    }
+}
+
+impl BlockAnchor {
+    pub fn id(&self) -> Option<String> {
+        let inner = token(&self.0, ATTRLIST)?;
+        let id = inner.text().split(',').next().unwrap_or("").trim();
+        (!id.is_empty()).then(|| id.to_owned())
+    }
+}
+
+impl BlockTitle {
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+}
+
+impl Paragraph {
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+
+    /// The verbatim content, for a paragraph whose style makes it verbatim (`[source]`, ...).
+    pub fn verbatim(&self) -> Option<VerbatimContent> {
+        child(&self.0)
+    }
+
+    /// The admonition label without its colon (`NOTE`), for an admonition paragraph.
+    pub fn admonition_label(&self) -> Option<String> {
+        token(&self.0, ADMONITION_LABEL).map(|t| t.text().trim_end_matches(':').to_owned())
+    }
+}
+
+impl LiteralParagraph {
+    pub fn content(&self) -> Option<VerbatimContent> {
+        child(&self.0)
+    }
+}
+
+impl DelimitedBlock {
+    /// The opening delimiter line.
+    pub fn delimiter(&self) -> Option<SyntaxToken> {
+        token(&self.0, DELIMITER)
+    }
+
+    /// The closing delimiter line, if the block is closed.
+    pub fn closing_delimiter(&self) -> Option<SyntaxToken> {
+        tokens(&self.0, DELIMITER).nth(1)
+    }
+
+    pub fn delimiter_kind(&self) -> Option<DelimiterKind> {
+        self.delimiter()
+            .and_then(|t| lines::delimiter(t.text()).map(|d| d.kind))
+    }
+
+    pub fn is_comment(&self) -> bool {
+        self.delimiter_kind() == Some(DelimiterKind::Comment)
+    }
+
+    pub fn verbatim(&self) -> Option<VerbatimContent> {
+        child(&self.0)
+    }
+
+    pub fn blocks(&self) -> impl Iterator<Item = Block> {
+        children(&self.0)
+    }
+}
+
+impl VerbatimContent {
+    /// The lines of the content, without trailing whitespace.
+    pub fn lines(&self) -> Vec<(String, Option<SyntaxToken>)> {
+        let mut lines = vec![(String::new(), None)];
+        for t in self
+            .0
+            .children_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+        {
+            match t.kind() {
+                TEXT => {
+                    let last = lines.last_mut().unwrap();
+                    last.0.push_str(t.text());
+                    if last.1.is_none() {
+                        last.1 = Some(t);
+                    }
+                }
+                NEWLINE => lines.push((String::new(), None)),
+                _ => {}
+            }
+        }
+        if lines.len() > 1
+            && lines
+                .last()
+                .is_some_and(|l| l.0.is_empty() && l.1.is_none())
+        {
+            lines.pop();
+        }
+        lines
+    }
+}
+
+/// The kind of a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListVariant {
+    Unordered,
+    Ordered,
+    Callout,
+    Description,
+}
+
+impl List {
+    pub fn items(&self) -> impl Iterator<Item = ListItem> {
+        children(&self.0)
+    }
+
+    pub fn variant(&self) -> Option<ListVariant> {
+        let item = self.items().next()?;
+        if item.terms().next().is_some() {
+            return Some(ListVariant::Description);
+        }
+        let marker = item.marker()?;
+        Some(match marker.text().chars().next()? {
+            '*' | '-' | '\u{2022}' => ListVariant::Unordered,
+            '<' => ListVariant::Callout,
+            _ => ListVariant::Ordered,
+        })
+    }
+}
+
+impl ListItem {
+    /// The marker of the item; for a description list item, that of its first term.
+    pub fn marker(&self) -> Option<SyntaxToken> {
+        token(&self.0, LIST_MARKER).or_else(|| self.terms().next().and_then(|t| t.marker()))
+    }
+
+    /// The terms of a description list item.
+    pub fn terms(&self) -> impl Iterator<Item = DlistTerm> {
+        children(&self.0)
+    }
+
+    pub fn principal(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+
+    pub fn blocks(&self) -> impl Iterator<Item = Block> {
+        children(&self.0)
+    }
+}
+
+impl DlistTerm {
+    pub fn marker(&self) -> Option<SyntaxToken> {
+        token(&self.0, LIST_MARKER)
+    }
+
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+}
+
+impl BlockMacro {
+    /// The macro name, without `::`.
+    pub fn name(&self) -> String {
+        token(&self.0, MACRO_NAME)
+            .map(|t| t.text().trim_end_matches(':').to_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn target(&self) -> Option<String> {
+        token(&self.0, MACRO_TARGET).map(|t| t.text().to_owned())
+    }
+
+    pub fn attributes(&self) -> AttrList {
+        AttrList::parse(token(&self.0, ATTRLIST).as_ref().map_or("", |t| t.text()))
+    }
+}
+
+// ----------------------------------------------------------------------- inlines
+
+/// An inline element: a run of text, or a span.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inline {
+    /// Consecutive text tokens (and line breaks), with the escaping backslashes and trivia
+    /// among them left out of the value.
+    Text {
+        value: String,
+        first: SyntaxToken,
+        last: SyntaxToken,
+    },
+    Span(Span),
+}
+
+/// An inline span (strong, emphasis, code, mark).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Span(SyntaxNode);
+
+impl AstNode for Span {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind.is_span()
+    }
+    fn cast(node: SyntaxNode) -> Option<Self> {
+        Self::can_cast(node.kind()).then(|| Self(node))
+    }
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+/// The variant of a span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanVariant {
+    Strong,
+    Emphasis,
+    Code,
+    Mark,
+}
+
+impl SpanVariant {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpanVariant::Strong => "strong",
+            SpanVariant::Emphasis => "emphasis",
+            SpanVariant::Code => "code",
+            SpanVariant::Mark => "mark",
+        }
+    }
+}
+
+impl Span {
+    pub fn variant(&self) -> SpanVariant {
+        match self.0.kind() {
+            STRONG_SPAN => SpanVariant::Strong,
+            EMPHASIS_SPAN => SpanVariant::Emphasis,
+            CODE_SPAN => SpanVariant::Code,
+            _ => SpanVariant::Mark,
+        }
+    }
+
+    /// Whether the span is constrained (single marks) rather than unconstrained (double).
+    pub fn is_constrained(&self) -> bool {
+        self.0
+            .children_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .find(|t| t.kind().is_span_mark())
+            .is_some_and(|t| t.text().chars().count() == 1)
+    }
+
+    pub fn attrlist(&self) -> Option<InlineAttrlist> {
+        child(&self.0)
+    }
+
+    /// The content of the span.
+    pub fn inlines(&self) -> Vec<Inline> {
+        collect_inlines(&self.0)
+    }
+}
+
+impl Inlines {
+    pub fn inlines(&self) -> Vec<Inline> {
+        collect_inlines(&self.0)
+    }
+}
+
+impl InlineRoot {
+    pub fn inlines(&self) -> Vec<Inline> {
+        child::<Inlines>(&self.0)
+            .map(|i| i.inlines())
+            .unwrap_or_default()
+    }
+}
+
+fn collect_inlines(node: &SyntaxNode) -> Vec<Inline> {
+    let mut out = Vec::new();
+    for element in node.children_with_tokens() {
+        match element {
+            SyntaxElement::Node(n) => {
+                if let Some(span) = Span::cast(n) {
+                    out.push(Inline::Span(span));
+                }
+            }
+            SyntaxElement::Token(t) => {
+                let text = match t.kind() {
+                    TEXT => t.text().to_owned(),
+                    NEWLINE => "\n".to_owned(),
+                    // markup (span marks), escapes and trivia are not text
+                    _ => continue,
+                };
+                match out.last_mut() {
+                    Some(Inline::Text { value, last, .. }) => {
+                        value.push_str(&text);
+                        *last = t;
+                    }
+                    _ => out.push(Inline::Text {
+                        value: text,
+                        first: t.clone(),
+                        last: t,
+                    }),
+                }
+            }
+        }
+    }
+    out
+}

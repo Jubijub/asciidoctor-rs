@@ -6,6 +6,8 @@ Asciidoctor (Ruby) and Asciidoctor.js, plus a script that runs the
 https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck[AsciiDoc TCK] against them.
 The goal is a baseline: the expected ASG for any input can be checked against
 what the reference implementations actually do, before asciidoctor-rs is held to it.
+The script runs asciidoctor-rs itself too, through its adapter `crates/asciidoc-tck-adapter`
+(see `../docs/parser.adoc`).
 
 toc::[]
 
@@ -13,7 +15,7 @@ toc::[]
 
 ----
 tck/
-├── run-tck.sh                          # runs the TCK against ruby, js, or all
+├── run-tck.sh                          # runs the TCK against rs, ruby, js, or all
 └── adapters/
     ├── asciidoctor-ruby/adapter.rb     # TCK adapter for Asciidoctor (Ruby)
     └── asciidoctor-js/adapter.js       # TCK adapter for Asciidoctor.js
@@ -72,7 +74,7 @@ When upstream moves, rerun the TCK, adapt the adapters if needed, and update the
 
 [cols="1,2,1"]
 |===
-|Directory |Upstream |Revision of the current baseline (2026-12-12)
+|Directory |Upstream |Revision of the current baseline (2026-12-13)
 
 |`../asciidoc-tck`
 |https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck
@@ -84,7 +86,7 @@ When upstream moves, rerun the TCK, adapt the adapters if needed, and update the
 
 |`../asciidoctor.js`
 |https://github.com/asciidoctor/asciidoctor.js
-|`ed8f10ce` (@asciidoctor/core 4.4.0, the native JS port, not the old Opal build)
+|`2c11f268` (@asciidoctor/core 4.4.0, the native JS port, not the old Opal build)
 |===
 
 To record the revisions you actually ran against:
@@ -116,9 +118,10 @@ From the `asciidoctor-rs` directory:
 
 [source,sh]
 ----
+tck/run-tck.sh rs      # asciidoctor-rs (builds the adapter with cargo first)
 tck/run-tck.sh ruby    # Asciidoctor (Ruby)
 tck/run-tck.sh js      # Asciidoctor.js
-tck/run-tck.sh all     # both, one after the other
+tck/run-tck.sh all     # all three, one after the other
 ----
 
 Any further arguments are passed to the TCK.
@@ -157,9 +160,13 @@ Use `printf '%s'` rather than `echo` when the JSON holds `\n` escapes: zsh's `ec
 
 === Results
 
-As of the revisions above (2026-12-12), the TCK has 48 tests (block, inline, and preprocessor):
+As of the revisions above (2026-12-13), the TCK has 48 tests (block, inline, and preprocessor):
 
 ----
+== AsciiDoc TCK: asciidoctor-rs
+ℹ tests 48
+ℹ pass 48
+ℹ fail 0
 == AsciiDoc TCK: Asciidoctor (Ruby)
 ℹ tests 48
 ℹ pass 48
@@ -169,6 +176,9 @@ As of the revisions above (2026-12-12), the TCK has 48 tests (block, inline, and
 ℹ pass 46
 ℹ fail 2
 ----
+
+asciidoctor-rs emits locations, so the TCK checks them for it; the reference adapters don't
+(see <<Information Asciidoctor discards>>), so their runs say nothing about locations.
 
 The two Asciidoctor.js failures are a bug in Asciidoctor.js, not in the adapter (see <<known-divergences>>).
 `run-tck.sh all` therefore exits with status 2.

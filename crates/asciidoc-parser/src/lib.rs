@@ -1,0 +1,35 @@
+//! A lossless AsciiDoc parser.
+//!
+//! Parsing produces a concrete syntax tree (a [rowan] tree) whose text is the source, byte for
+//! byte: comments, trailing whitespace, preprocessor directives and the lines they exclude are
+//! all in it. On top of it, [`ast`] gives a typed view, and [`asg`] lowers it to the AsciiDoc
+//! Abstract Semantic Graph that the AsciiDoc TCK checks.
+//!
+//! The behavior follows Asciidoctor (Ruby), the reference implementation; where it departs
+//! from it or from the AsciiDoc specification, the code says so in a `NOTE`.
+//!
+//! ```
+//! use asciidoc_parser::{Attributes, parse_document};
+//!
+//! let src = "= Title\n\nSome *strong* text.\n";
+//! let parse = parse_document(src, Attributes::with_defaults());
+//! assert_eq!(parse.syntax().text().to_string(), src);
+//! let asg = asciidoc_parser::asg::document(&parse.syntax(), src);
+//! assert_eq!(asg["blocks"][0]["inlines"][1]["variant"], "strong");
+//! ```
+
+pub mod asg;
+pub mod ast;
+pub mod attributes;
+pub mod attrlist;
+mod inline;
+pub mod lines;
+mod parser;
+pub mod preprocessor;
+mod sink;
+pub mod syntax;
+
+pub use attributes::Attributes;
+pub use parser::{Parse, parse_document, parse_inline};
+pub use preprocessor::{Diagnostic, Severity, preprocess};
+pub use syntax::{SyntaxKind, SyntaxNode, SyntaxToken};

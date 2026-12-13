@@ -1,0 +1,170 @@
+//! The kinds of the nodes and tokens of the concrete syntax tree, and the rowan glue.
+//!
+//! The tree is lossless: the text of the root node is the source, byte for byte.
+//! Everything the language gives meaning to (markers, delimiters, comments, preprocessor
+//! directives, trailing whitespace) is a token of its own, so a formatter can rewrite the
+//! layout and a linter can point at any of it.
+
+/// The kind of a node or token of the concrete syntax tree.
+#[allow(non_camel_case_types)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u16)]
+pub enum SyntaxKind {
+    // ---------------------------------------------------------------- tokens
+    /// Text with no syntax of its own, never containing a line terminator.
+    TEXT = 0,
+    /// The line terminator (`\n` or `\r\n`) of a line that takes part in the document.
+    NEWLINE,
+    /// Insignificant whitespace, e.g. trailing whitespace or the space after a marker.
+    WHITESPACE,
+    /// A byte order mark at the start of the source.
+    BOM,
+    /// A preprocessor directive line (`ifdef::...[]`, `endif::[]`, ...), with its line terminator.
+    /// A single-line `ifdef::name[text]` keeps `text` as content, so its directive is split
+    /// into two of these tokens around it.
+    DIRECTIVE,
+    /// A line the preprocessor excluded, with its line terminator.
+    SKIPPED_LINE,
+    /// A line comment (`// ...`), or a line of a comment block. Inside a paragraph it
+    /// includes its line terminator, since it is not part of the paragraph text.
+    COMMENT,
+    /// The `=` (or `#`) marker of a document title, section title or discrete heading.
+    HEADING_MARKER,
+    /// The underline of a setext (two-line) title.
+    HEADING_UNDERLINE,
+    /// The marker of a list item (`*`, `-`, `.`, `1.`, ...).
+    LIST_MARKER,
+    /// A list continuation line (`+`).
+    LIST_CONTINUATION,
+    /// The opening or closing delimiter line of a delimited block.
+    DELIMITER,
+    /// `:` around the name of an attribute entry.
+    COLON,
+    /// `!` that unsets an attribute in an attribute entry.
+    BANG,
+    /// The name of an attribute entry.
+    ATTRIBUTE_NAME,
+    /// The value of an attribute entry (one line of it).
+    ATTRIBUTE_VALUE,
+    /// A ` \` line continuation at the end of an attribute entry value line.
+    LINE_CONTINUATION,
+    /// `[`, `]`, `[[` or `]]` around an attribute list or an anchor.
+    L_BRACKET,
+    R_BRACKET,
+    /// The raw text of an attribute list, between its brackets.
+    ATTRLIST,
+    /// The `.` that starts a block title.
+    DOT,
+    /// The name and `::` of a block macro (`image::`).
+    MACRO_NAME,
+    /// The target of a block macro.
+    MACRO_TARGET,
+    /// The label of an admonition paragraph (`NOTE:`).
+    ADMONITION_LABEL,
+    /// A thematic break (`'''`) or page break (`<<<`) line.
+    BREAK_MARKER,
+    /// A backslash that escapes inline markup. It is not part of the text.
+    BACKSLASH,
+    /// The marks of an inline span: `*` / `**`, `_` / `__`, `` ` `` / ``` `` ```, `#` / `##`.
+    STRONG_MARK,
+    EMPHASIS_MARK,
+    CODE_MARK,
+    MARK_MARK,
+
+    // ----------------------------------------------------------------- nodes
+    /// The root of a document.
+    DOCUMENT,
+    /// The root of a run of inline markup parsed on its own.
+    INLINE_ROOT,
+    /// The document header: title, author and revision lines, attribute entries.
+    HEADER,
+    DOCUMENT_TITLE,
+    AUTHOR_LINE,
+    REVISION_LINE,
+    /// An attribute entry (`:name: value`), in the header or the body.
+    ATTRIBUTE_ENTRY,
+    /// A section: its title and everything up to the next section of the same or a higher level.
+    SECTION,
+    SECTION_TITLE,
+    /// A heading that does not start a section (`[discrete]`).
+    DISCRETE_HEADING,
+    /// The block attribute line, anchor and title lines in front of a block.
+    BLOCK_ATTRIBUTE_LINE,
+    BLOCK_ANCHOR,
+    BLOCK_TITLE,
+    PARAGRAPH,
+    /// An indented paragraph, shown verbatim.
+    LITERAL_PARAGRAPH,
+    /// A block between two delimiter lines. Its kind follows from the delimiter and the style.
+    DELIMITED_BLOCK,
+    /// The lines of a verbatim delimited block (listing, literal, pass, comment, ...).
+    VERBATIM_CONTENT,
+    /// A list: unordered, ordered, callout or description. A description list item holds
+    /// one or more `DLIST_TERM`s.
+    LIST,
+    LIST_ITEM,
+    /// A description list term and its marker (`term::`).
+    DLIST_TERM,
+    THEMATIC_BREAK,
+    PAGE_BREAK,
+    BLOCK_MACRO,
+    /// A run of inline markup: a paragraph's text, a title, a list item's principal text.
+    INLINES,
+    /// Inline spans. Whether a span is constrained follows from its marks.
+    STRONG_SPAN,
+    EMPHASIS_SPAN,
+    CODE_SPAN,
+    MARK_SPAN,
+    /// The attribute list in front of an inline span (`[.role]*text*`).
+    INLINE_ATTRLIST,
+}
+
+use SyntaxKind::*;
+
+impl SyntaxKind {
+    const LAST: SyntaxKind = INLINE_ATTRLIST;
+
+    /// Whether this kind is trivia: present in the source, but not part of the content
+    /// of the construct it sits in.
+    pub fn is_trivia(self) -> bool {
+        matches!(self, WHITESPACE | BOM | DIRECTIVE | SKIPPED_LINE | COMMENT)
+    }
+
+    /// Whether this kind is a span node.
+    pub fn is_span(self) -> bool {
+        matches!(self, STRONG_SPAN | EMPHASIS_SPAN | CODE_SPAN | MARK_SPAN)
+    }
+
+    /// Whether this kind is a span mark token.
+    pub fn is_span_mark(self) -> bool {
+        matches!(self, STRONG_MARK | EMPHASIS_MARK | CODE_MARK | MARK_MARK)
+    }
+}
+
+impl From<SyntaxKind> for rowan::SyntaxKind {
+    fn from(kind: SyntaxKind) -> Self {
+        Self(kind as u16)
+    }
+}
+
+/// The rowan language of AsciiDoc.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AsciiDoc {}
+
+impl rowan::Language for AsciiDoc {
+    type Kind = SyntaxKind;
+
+    fn kind_from_raw(raw: rowan::SyntaxKind) -> SyntaxKind {
+        assert!(raw.0 <= SyntaxKind::LAST as u16);
+        // SAFETY: SyntaxKind is repr(u16), and raw.0 is in range.
+        unsafe { std::mem::transmute::<u16, SyntaxKind>(raw.0) }
+    }
+
+    fn kind_to_raw(kind: SyntaxKind) -> rowan::SyntaxKind {
+        kind.into()
+    }
+}
+
+pub type SyntaxNode = rowan::SyntaxNode<AsciiDoc>;
+pub type SyntaxToken = rowan::SyntaxToken<AsciiDoc>;
+pub type SyntaxElement = rowan::SyntaxElement<AsciiDoc>;
