@@ -299,10 +299,18 @@ class AsgBuilder {
       case 'sidebar':
       case 'open':
       case 'quote':
-        Object.assign(asg, this.formOf(node))
+      {
+        // A styled paragraph ([quote], [sidebar], ...) has simple content and no
+        // child blocks; per SDR-003 its text becomes a paragraph inside the block.
+        const form = this.formOf(node)
+        Object.assign(asg, form)
         await this.common(node, asg)
-        asg.blocks = await this.blocks(node.getBlocks())
+        asg.blocks =
+          form.form === 'delimited'
+            ? await this.blocks(node.getBlocks())
+            : [{ name: 'paragraph', type: 'block', inlines: this.inlines(await node.content()) }]
         return asg
+      }
       case 'ulist':
       case 'olist':
       case 'colist': {

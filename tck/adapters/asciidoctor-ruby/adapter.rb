@@ -289,9 +289,14 @@ module AsciidocTck
           [{ 'name' => 'paragraph', 'type' => 'block', 'inlines' => (inlines node.content) }]
         asg
       when :example, :sidebar, :open, :quote
-        asg.update form_of node
+        # A styled paragraph ([quote], [sidebar], ...) has simple content and no
+        # child blocks; per SDR-003 its text becomes a paragraph inside the block.
+        form = form_of node
+        asg.update form
         common node, asg
-        asg['blocks'] = blocks node.blocks
+        asg['blocks'] = form['form'] == 'delimited' ?
+          (blocks node.blocks) :
+          [{ 'name' => 'paragraph', 'type' => 'block', 'inlines' => (inlines node.content) }]
         asg
       when :ulist, :olist, :colist
         items = node.items
