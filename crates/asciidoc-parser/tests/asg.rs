@@ -969,3 +969,23 @@ fn block_subs_change_what_the_text_gets() {
         json!("<")
     );
 }
+
+#[test]
+fn a_link_in_an_attribute_value_does_not_end_a_footnote() {
+    let doc = full(":l: https://x.y[text]\n\nA{empty}footnote:[see {l} here].");
+    let inlines = doc["blocks"][0]["inlines"].as_array().unwrap().clone();
+    assert!(
+        inlines
+            .iter()
+            .all(|i| !i["value"].as_str().unwrap_or("").contains("footnote:"))
+    );
+}
+
+#[test]
+fn attribute_values_continue_over_lines() {
+    let attributes =
+        full("= T\n:a: one \\\n  two \\\n three\n:b: x + \\\ny\n:c: z +\n\n")["attributes"].clone();
+    assert_eq!(attributes["a"], json!("one two three"));
+    assert_eq!(attributes["b"], json!("x +\ny"));
+    assert_eq!(attributes["c"], json!("z"));
+}

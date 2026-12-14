@@ -684,15 +684,10 @@ impl<'s> Parser<'s> {
     /// An attribute entry, with any value continuation lines.
     fn attribute_entry(&mut self, l: Line<'s>) {
         let e = lines::attribute_entry(l.text).expect("attribute entry");
+        let joined = self.entry_value_text(self.i).0;
         let value = match (&e.bang, &e.value) {
             (Some(_), _) => None,
-            // NOTE: the value of a multi-line entry is only its first line here
-            (None, Some(v)) => Some(
-                lines::value_continuation(&l.text[v.clone()]).map_or(&l.text[v.clone()], |c| {
-                    l.text[v.clone()][..c.start].trim_end()
-                }),
-            ),
-            (None, None) => Some(""),
+            (None, _) => Some(joined.as_str()),
         };
         let name = &l.text[e.name.clone()];
         let (value, stored) = match value.map(|v| self.entry_value(v)) {
@@ -736,10 +731,12 @@ impl<'s> Parser<'s> {
             self.tok(WHITESPACE, l, colon + 1..value.start);
             let mut line = l;
             let mut range = value;
+            let mut con = None;
             loop {
                 let text = &line.text[range.clone()];
-                match lines::value_continuation(text) {
+                match lines::value_continuation(text, con) {
                     Some(cont) => {
+                        con = text.chars().last();
                         let cont = range.start + cont.start..range.start + cont.end;
                         self.tok(ATTRIBUTE_VALUE, line, range.start..cont.start);
                         self.tok(LINE_CONTINUATION, line, cont);
@@ -854,21 +851,37 @@ impl<'s> Parser<'s> {
 
     /// The index of the line after the attribute entry at `k`, past its continuation lines
     /// (as [`Self::attribute_entry`] reads them).
-    fn attribute_entry_end(&self, mut k: usize) -> usize {
+    fn attribute_entry_end(&self, k: usize) -> usize {
+        self.entry_value_text(k).1
+    }
+
+    /// The value of the attribute entry at line `k`, its continuation lines joined
+    /// (`Parser.process_attribute_entry`: with a space, or a line break after a ` +`), and
+    /// the index of the line after the entry.
+    fn entry_value_text(&self, mut k: usize) -> (String, usize) {
         let l = self.line_at(k).expect("an attribute entry line");
-        let mut value = lines::attribute_entry(l.text)
+        let first = lines::attribute_entry(l.text)
             .and_then(|e| e.value)
             .map_or("", |v| &l.text[v]);
-        while lines::value_continuation(value).is_some() {
-            match self.line_at(k + 1) {
-                Some(next) if !next.text.is_empty() => {
-                    k += 1;
-                    value = next.text.trim_start();
-                }
-                _ => break,
+        let Some(cont) = lines::value_continuation(first, None) else {
+            return (first.to_owned(), k + 1);
+        };
+        let con = first.chars().last();
+        let mut value = first[..cont.start].trim_end().to_owned();
+        while let Some(next) = self.line_at(k + 1).filter(|n| !n.text.is_empty()) {
+            k += 1;
+            let mut piece = next.text.trim_start();
+            let open = lines::value_continuation(piece, con);
+            if let Some(c) = &open {
+                piece = piece[..c.start].trim_end();
+            }
+            value.push(if value.ends_with(" +") { '\n' } else { ' ' });
+            value.push_str(piece);
+            if open.is_none() {
+                break;
             }
         }
-        k + 1
+        (value, k + 1)
     }
 
     /// Emits the metadata lines up to `end`. Returns a checkpoint at the first block attribute

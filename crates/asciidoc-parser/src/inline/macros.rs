@@ -217,13 +217,26 @@ impl Scan<'_> {
     }
 
     /// `(|.*?[^\\])\]` from `i` (after the `[`): the text, and where the match ends.
+    ///
+    /// A `]` that closes a `[` in the value of the same attribute reference is skipped: such
+    /// a value is a macro (`https://x.y[text]`), which Asciidoctor has replaced by then.
     fn bracket_text(&self, i: usize) -> Option<(Range<usize>, usize)> {
         if self.at(i) == Some(']') {
             return Some((i..i, i + 1));
         }
         (i + 1..self.view.len())
-            .find(|&j| self.at(j) == Some(']') && self.at(j - 1) != Some('\\'))
+            .find(|&j| {
+                self.at(j) == Some(']') && self.at(j - 1) != Some('\\') && !self.closes_in_value(j)
+            })
             .map(|j| (i..j, j + 1))
+    }
+
+    /// Whether the `]` at view index `j` is in the value of an attribute reference, after a
+    /// `[` of that value.
+    fn closes_in_value(&self, j: usize) -> bool {
+        let k = self.view.atom[j];
+        matches!(self.atoms.get(k), Some(Atom::Ref(_)))
+            && self.view.chars[self.view.starts[k]..j].contains(&'[')
     }
 
     fn new_build(&self, kind: SyntaxKind) -> Build {

@@ -253,6 +253,12 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   `:seq: {counter:seq}` entry steps the counter.
 * A block image gets the `imagesdir` in effect where it is as an attribute, unless it has its
   own (`next_block`, `Parse::imagesdir`).
+* An attribute entry value continues on the next lines when it ends with ` \` or the legacy
+  ` +` (the same one on each line), joined with a space, or a line break after a ` +`
+  (`Parser.process_attribute_entry`).
+* A `]` that closes a `[` inside the value of an attribute reference doesn't end the text of a
+  macro: such a value is a link, which Asciidoctor has replaced before it looks for
+  footnotes and the like.
 * An attribute list doesn't need a comma after a quoted value (`SkipRx`):
   `[cols="1,2" options="header"]` sets both.
 * A description list term with no description is grouped with the next term into one item.
@@ -450,7 +456,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 877 of 905 corpus files, 3185 of 3214 test suite inputs.
+  2026-12-14: 880 of 905 corpus files, 3187 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
@@ -461,8 +467,8 @@ footnote with that id, or the id).
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
 * Inline markup: macros partly in an attribute value, inline macro
   extensions, the effects of `compat-mode` on link text and cross references.
-* `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
-  lines of a multi-line attribute value.
+* `attribute-missing: drop-line` (treated as `skip`); a hard line break (` +`) inside the
+  value of an attribute reference.
 * The content of table cells (inline text, AsciiDoc `a` cells, which are documents of
   their own, literal cells), nested tables, `tableabswidth` (from `pagewidth`), column
   widths. Bibliography lists, `[%reversed]` on ordered lists.

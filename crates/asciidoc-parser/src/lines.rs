@@ -85,15 +85,18 @@ pub fn attribute_entry(line: &str) -> Option<AttributeEntryLine> {
     Some(AttributeEntryLine { name, bang, value })
 }
 
-/// Whether an attribute entry value line ends with a line continuation (` \`).
-/// Returns the range of the continuation (including the space before it).
-pub fn value_continuation(line: &str) -> Option<Range<usize>> {
-    let without = line.strip_suffix('\\')?;
-    if without.ends_with(' ') {
-        Some(line.len() - 2..line.len())
-    } else {
-        None
+/// Whether an attribute entry value line ends with a line continuation: ` \`, or the legacy
+/// ` +` (`LINE_CONTINUATION`, `LINE_CONTINUATION_LEGACY`); after the first line, only `con`,
+/// the one that line ends with. Returns the range of the continuation (including the space
+/// before it).
+pub fn value_continuation(line: &str, con: Option<char>) -> Option<Range<usize>> {
+    let c = line.chars().last()?;
+    if !matches!(c, '\\' | '+') || con.is_some_and(|k| k != c) {
+        return None;
     }
+    line[..line.len() - 1]
+        .ends_with(' ')
+        .then(|| line.len() - 2..line.len())
 }
 
 // -------------------------------------------------------------------- section titles
