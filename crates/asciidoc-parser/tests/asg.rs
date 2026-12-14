@@ -1125,3 +1125,9 @@ fn a_counter_on_a_locked_attribute_counts_from_its_value() {
         json!("65 is one more than 64")
     );
 }
+
+#[test]
+fn attribute_lines_see_the_entries_above_them() {
+    let doc = full("----\nx\n----\n:m: +quotes\n\n[subs=\"{m}\"]\n----\n*b*\n----\n");
+    assert_eq!(doc["blocks"][1]["inlines"][0]["variant"], json!("strong"));
+}

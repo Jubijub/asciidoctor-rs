@@ -883,6 +883,9 @@ impl<'s> Parser<'s> {
     /// Returns the index of the block's first line and what the metadata says.
     fn scan_metadata(&self) -> (usize, Meta) {
         let mut meta = Meta::default();
+        // the attribute entries among the metadata lines, which take effect in order
+        // (`parse_block_metadata_lines`): the attribute lines after them see them
+        let mut entries: HashMap<String, Option<String>> = HashMap::new();
         let mut k = self.i;
         while let Some(l) = self.line_at(k) {
             let text = l.text;
@@ -892,7 +895,16 @@ impl<'s> Parser<'s> {
                 meta.any = true;
             } else if let Some(r) = lines::block_attribute_list(text) {
                 meta.any = true;
-                let list = AttrList::parse(&self.attributes.substitute(&text[r]));
+                let substituted = if entries.is_empty() {
+                    self.attributes.substitute(&text[r])
+                } else {
+                    self.attributes
+                        .substitute_by(&text[r], &|name| match entries.get(&name.to_lowercase()) {
+                            Some(value) => value.clone(),
+                            None => self.attributes.reference(name).map(str::to_owned),
+                        })
+                };
+                let list = AttrList::parse(&substituted);
                 let shorthand = list.shorthand();
                 if shorthand.style.is_some() {
                     meta.style = shorthand.style;
@@ -916,7 +928,16 @@ impl<'s> Parser<'s> {
                 meta.title = true;
             } else if lines::is_comment_line(text) {
                 // comments and attribute entries may sit between metadata lines
-            } else if lines::attribute_entry(text).is_some() {
+            } else if let Some(e) = lines::attribute_entry(text) {
+                let value = match (&e.bang, &e.value) {
+                    (Some(_), _) => None,
+                    (None, Some(v)) => Some(self.attributes.substitute(&text[v.clone()])),
+                    (None, None) => Some(String::new()),
+                };
+                let name = text[e.name.clone()].to_lowercase();
+                if !self.attributes.is_locked(&name) {
+                    entries.insert(name, value);
+                }
                 k = self.attribute_entry_end(k);
                 continue;
             } else if let Some(d) =
