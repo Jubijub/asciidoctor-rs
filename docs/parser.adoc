@@ -238,6 +238,8 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   (`Parser.parse_list_item`), unless the list is a bibliography: the tree has a `CHECKBOX`
   token, the ASG item the `checkbox` (and `checked`) attributes, and the list the
   `checklist` option, first.
+* An ordered list whose first marker isn't `1.` (`4.`, `c.`, `iv)`) has the `start` it gives
+  (`resolve_ordered_list_start`), unless an attribute line sets one.
 * The items of a callout list have the ids of their callouts (`coids`, `CO1-1 CO1-3`): the
   callouts of the verbatim blocks since the previous callout list, numbered by list and
   order (Asciidoctor's `Callouts`).
@@ -405,7 +407,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 738 of 905 corpus files, 3165 of 3214 test suite inputs.
+  2026-12-13: 740 of 905 corpus files, 3178 of 3214 test suite inputs.
   The main remaining causes: tables, block metadata (captions, `imagesdir`).
 
 === Not implemented yet

@@ -796,3 +796,13 @@ fn header_lines_set_attributes() {
     assert_eq!(doc["blocks"][0]["inlines"], json!([text("Kismet Lee")]));
     assert_eq!(doc["header"]["authors"][0]["initials"], json!("KL"));
 }
+
+#[test]
+fn ordered_lists_start_at_their_first_marker() {
+    let start = |src: &str| full(src)["blocks"][0]["metadata"]["attributes"]["start"].clone();
+    assert_eq!(start("4. a\n5. b"), json!("4"));
+    assert_eq!(start("c. a"), json!("3"));
+    assert_eq!(start("iv) a"), json!("4"));
+    assert_eq!(start("[start=7]\n4. a"), json!("7"));
+    assert_eq!(start("1. a"), Value::Null);
+}

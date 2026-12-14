@@ -782,6 +782,22 @@ impl Lowering<'_> {
             }
         }
         if let Block::List(l) = block
+            && l.variant() == Some(ast::ListVariant::Ordered)
+            && let Some(marker) = l.items().next().and_then(|i| i.marker())
+            && let start = ordered_list_start(marker.text())
+            && start != 1
+        {
+            // `start`, from the marker of the first item (`resolve_ordered_list_start`),
+            // unless an attribute line sets it
+            let metadata = metadata
+                .get_or_insert_with(|| json!({ "attributes": {}, "options": [], "roles": [] }));
+            if let Some(attributes) = metadata["attributes"].as_object_mut()
+                && !attributes.contains_key("start")
+            {
+                attributes.insert("start".into(), json!(start.to_string()));
+            }
+        }
+        if let Block::List(l) = block
             && l.items().any(|item| item.checkbox().is_some())
         {
             // `checklist-option`, set by the items before the block attributes are merged in
@@ -1626,6 +1642,61 @@ fn one_line(mut values: Vec<Value>) -> Vec<Value> {
     }
     values.iter_mut().for_each(walk);
     values
+}
+
+/// The number of the first item of an ordered list, from its marker
+/// (`resolve_ordered_list_start`): `4.` is 4, `c.` 3, `iv)` 4; `.` markers start at 1.
+fn ordered_list_start(marker: &str) -> i64 {
+    let roman = |s: &str| {
+        let values: Vec<i64> = s
+            .chars()
+            .map(|c| match c.to_ascii_uppercase() {
+                'I' => 1,
+                'V' => 5,
+                'X' => 10,
+                _ => 0,
+            })
+            .collect();
+        values
+            .iter()
+            .enumerate()
+            .map(|(k, &v)| {
+                if values.get(k + 1).is_some_and(|&n| n > v) {
+                    -v
+                } else {
+                    v
+                }
+            })
+            .sum()
+    };
+    let Some(body) = marker.strip_suffix(['.', ')']) else {
+        return 1;
+    };
+    if marker.starts_with('.') {
+        return 1;
+    }
+    let dot = marker.ends_with('.');
+    if dot && !body.is_empty() && body.bytes().all(|b| b.is_ascii_digit()) {
+        return body.parse().unwrap_or(1);
+    }
+    let mut chars = body.chars();
+    if dot && let (Some(c), None) = (chars.next(), chars.next()) {
+        if c.is_ascii_lowercase() {
+            return c as i64 - 96;
+        }
+        if c.is_ascii_uppercase() {
+            return c as i64 - 64;
+        }
+    }
+    if !dot
+        && !body.is_empty()
+        && body
+            .chars()
+            .all(|c| matches!(c, 'i' | 'v' | 'x' | 'I' | 'V' | 'X'))
+    {
+        return roman(body);
+    }
+    1
 }
 
 /// The alt text of an image that has none: the file name without its extension, `_` and
