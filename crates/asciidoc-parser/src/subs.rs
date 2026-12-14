@@ -271,12 +271,172 @@ fn entity(chars: &[char], i: usize) -> Option<(usize, String)> {
     })
 }
 
+/// Applies the `callouts` substitution to verbatim text (`sub_callouts` with
+/// `CalloutSourceRx`): each callout at the end of a line (`<1>`, `<.>`, `<!--1-->`, maybe
+/// after a line comment `//`, `#`, `--` or `;;`) is `<n>`, as the reference adapters give it;
+/// `<.>` is numbered in order. An escaped one (`\<1>`) stays, without the backslash.
+pub fn callouts(text: &str) -> String {
+    let mut autonum = 0;
+    text.split('\n')
+        .map(|line| callouts_in_line(line, &mut autonum))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn callouts_in_line(line: &str, autonum: &mut usize) -> String {
+    if !line.contains('<') {
+        return line.to_owned();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut p = 0;
+    while p < chars.len() {
+        match callout_at(&chars, p) {
+            Some(m) => {
+                if m.escaped {
+                    // the match without its backslash
+                    let kept: String = chars[p..m.end].iter().collect();
+                    out.push_str(&kept.replacen('\\', "", 1));
+                } else {
+                    let number = match m.number.as_str() {
+                        "." => {
+                            *autonum += 1;
+                            autonum.to_string()
+                        }
+                        n => n.to_owned(),
+                    };
+                    out.push('<');
+                    out.push_str(&number);
+                    out.push('>');
+                }
+                p = m.end;
+            }
+            None => {
+                out.push(chars[p]);
+                p += 1;
+            }
+        }
+    }
+    out
+}
+
+struct Callout {
+    end: usize,
+    escaped: bool,
+    number: String,
+}
+
+/// `((?://|#|--|;;) ?)?(\\)?<!?(|--)(\d+|\.)\3>(?=(?: ?\\?<!?\3(?:\d+|\.)\3>)*$)` at `p`.
+fn callout_at(chars: &[char], p: usize) -> Option<Callout> {
+    let starts = |i: usize, s: &str| {
+        s.chars()
+            .enumerate()
+            .all(|(k, c)| chars.get(i + k) == Some(&c))
+    };
+    let mut prefixes = Vec::with_capacity(3);
+    for comment in ["//", "#", "--", ";;"] {
+        if starts(p, comment) {
+            let after = p + comment.chars().count();
+            if chars.get(after) == Some(&' ') {
+                prefixes.push(after + 1);
+            }
+            prefixes.push(after);
+            break;
+        }
+    }
+    prefixes.push(p);
+    for q in prefixes {
+        let escaped = chars.get(q) == Some(&'\\');
+        let Some((guard, number, end)) = mark_at(chars, q + usize::from(escaped), None) else {
+            continue;
+        };
+        // only more callouts with the same guard up to the end of the line
+        let mut k = end;
+        loop {
+            if k == chars.len() {
+                return Some(Callout {
+                    end,
+                    escaped,
+                    number,
+                });
+            }
+            let mut j = k + usize::from(chars[k] == ' ');
+            j += usize::from(chars.get(j) == Some(&'\\'));
+            match mark_at(chars, j, Some(guard)) {
+                Some((_, _, next)) => k = next,
+                None => break,
+            }
+        }
+    }
+    None
+}
+
+/// `<!?(|--)(\d+|\.)\1>` at `i` (with the given guard, if any); returns the guard, the
+/// number and where it ends.
+fn mark_at(chars: &[char], i: usize, guard: Option<bool>) -> Option<(bool, String, usize)> {
+    if chars.get(i) != Some(&'<') {
+        return None;
+    }
+    let mut k = i + 1;
+    k += usize::from(chars.get(k) == Some(&'!'));
+    for dashes in [false, true] {
+        if guard.is_some_and(|g| g != dashes) {
+            continue;
+        }
+        let mut j = k;
+        if dashes {
+            if chars.get(j) != Some(&'-') || chars.get(j + 1) != Some(&'-') {
+                continue;
+            }
+            j += 2;
+        }
+        let number_start = j;
+        if chars.get(j) == Some(&'.') {
+            j += 1;
+        } else {
+            while chars.get(j).is_some_and(char::is_ascii_digit) {
+                j += 1;
+            }
+        }
+        if j == number_start {
+            continue;
+        }
+        let number: String = chars[number_start..j].iter().collect();
+        if dashes {
+            if chars.get(j) != Some(&'-') || chars.get(j + 1) != Some(&'-') {
+                continue;
+            }
+            j += 2;
+        }
+        if chars.get(j) == Some(&'>') {
+            return Some((dashes, number, j + 1));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn r(text: &str) -> String {
         replacements(text, Edge::Text, Edge::Text)
+    }
+
+    #[test]
+    fn callouts_are_numbered_and_lose_their_line_comment() {
+        assert_eq!(
+            callouts("a // <1>\nb # <.> <.>\nc \\<3>\nd <!--4-->\ne <1> x\nf <.>"),
+            "a <1>\nb <1> <2>\nc <3>\nd <4>\ne <1> x\nf <3>"
+        );
+    }
+
+    #[test]
+    fn decoding_references() {
+        assert_eq!(
+            decode_references("&lt;a&gt; &amp;amp; &#169; &#xA9; &copy; & ;"),
+            "<a> &amp; \u{a9} \u{a9} &copy; & ;"
+        );
     }
 
     #[test]

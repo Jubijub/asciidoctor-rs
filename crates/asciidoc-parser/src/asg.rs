@@ -504,7 +504,8 @@ impl Lowering<'_> {
                     return None;
                 }
                 let inlines = match (p.verbatim(), p.inlines()) {
-                    (Some(v), _) => self.verbatim(&v, false),
+                    // `[source]`, `[listing]` and `[literal]` have the verbatim substitutions
+                    (Some(v), _) => self.verbatim(&v, false, style.as_deref() != Some("verse")),
                     (None, Some(i)) => self.inlines(&i.inlines()),
                     (None, None) => Vec::new(),
                 };
@@ -581,7 +582,7 @@ impl Lowering<'_> {
                 set(&mut out, "form", json!("indented"));
                 let inlines = p
                     .content()
-                    .map(|v| self.verbatim(&v, true))
+                    .map(|v| self.verbatim(&v, true, true))
                     .unwrap_or_default();
                 set(&mut out, "inlines", Value::Array(inlines));
             }
@@ -610,7 +611,14 @@ impl Lowering<'_> {
                     set(&mut out, "variant", json!(variant.to_lowercase()));
                 }
                 match d.verbatim() {
-                    Some(v) => set(&mut out, "inlines", Value::Array(self.verbatim(&v, false))),
+                    Some(v) => {
+                        let callouts = matches!(name, "listing" | "literal");
+                        set(
+                            &mut out,
+                            "inlines",
+                            Value::Array(self.verbatim(&v, false, callouts)),
+                        )
+                    }
                     None if kind.is_verbatim()
                         || matches!(name, "listing" | "literal" | "pass" | "stem" | "verse") =>
                     {
@@ -816,8 +824,14 @@ impl Lowering<'_> {
     }
 
     /// The text of verbatim content: its lines without leading and trailing blank lines
-    /// (and, for an indented literal paragraph, without their common indentation).
-    fn verbatim(&self, content: &ast::VerbatimContent, outdent: bool) -> Vec<Value> {
+    /// (and, for an indented literal paragraph, without their common indentation), with
+    /// the callouts substituted if `callouts` (listing and literal blocks).
+    fn verbatim(
+        &self,
+        content: &ast::VerbatimContent,
+        outdent: bool,
+        callouts: bool,
+    ) -> Vec<Value> {
         let mut lines = content.lines();
         while lines.first().is_some_and(|l| l.0.trim().is_empty()) {
             lines.remove(0);
@@ -846,6 +860,11 @@ impl Lowering<'_> {
             .map(|l| l.0.get(indent..).unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n");
+        let value = if callouts {
+            subs::callouts(&value)
+        } else {
+            value
+        };
         vec![json!({
             "name": "text", "type": "string", "value": value,
             "location": self.location(start_of(&first_token) + indent, end_of(&last_token)),

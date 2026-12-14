@@ -304,6 +304,15 @@ decoded where the special characters aren't escaped, as HTML shows them); the ol
 NOTE: the substitutions a `pass:` names always run in the usual order, and in an attribute
 entry only the special characters and attribute references apply.
 
+Callouts::
+In listing and literal blocks (and `[source]`, `[listing]`, `[literal]` and indented
+paragraphs), Asciidoctor's `callouts` substitution turns `<1>`, `<.>` (numbered in order in
+the block) and `<!--1-->` at the end of a line, with a line comment before them (`// <1>`),
+into callout marks.
+The tree keeps the verbatim lines as they are; the lowering applies the substitution
+(`subs::callouts`), giving `<n>` without the line comment, as the reference adapters do.
+NOTE: the `line-comment` attribute and `subs` on the block aren't taken into account.
+
 Inline anchors::
 `[[id]]`, `[[id,reftext]]` and `anchor:id[reftext]` are an `INLINE_ANCHOR` node (`L_BRACKET`,
 `ATTRLIST`, `R_BRACKET`, or `MACRO_NAME`, `MACRO_TARGET` and the brackets).
@@ -331,8 +340,9 @@ The reference adapters give the same (they used to show the reftext of `[[id,ref
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 630 of 905 corpus files, 3072 of 3214 test suite inputs.
-  The main remaining causes: table metadata, checklists, callout numbers.
+  2026-12-13: 631 of 905 corpus files, 3078 of 3214 test suite inputs.
+  The main remaining causes: tables, block metadata (image `alt`, captions), the other
+  inline macros (footnotes, images, icons, kbd, btn), checklists, hard line breaks.
 
 === Not implemented yet
 
@@ -340,8 +350,7 @@ The reference adapters give the same (they used to show the reftext of `[[id,ref
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
 * Inline markup: hard line breaks, the macros other than links, cross references, anchors
-  and passthroughs (images, footnotes, kbd, ...), callout numbers in verbatim blocks,
-  `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
+  and passthroughs (images, footnotes, kbd, ...), `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.
 * Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on
