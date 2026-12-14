@@ -253,6 +253,17 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   `:seq: {counter:seq}` entry steps the counter.
 * A block image gets the `imagesdir` in effect where it is as an attribute, unless it has its
   own (`next_block`, `Parse::imagesdir`).
+* A listing, source or literal block (delimited, or a paragraph with that style) lays out its
+  lines with its `indent` and `tabsize` attributes, `tabsize` falling back on the document
+  attribute: tabs are expanded, then the common indentation is replaced by `indent` spaces
+  (`build_block`, `adjust_indentation!`, `Parse::verbatim_layouts`). An indented literal
+  paragraph only loses its common indentation, and a block with markup substitutions
+  (`subs=+quotes`) keeps its lines. The tree keeps the source lines; the layout is applied
+  when lowering to the ASG.
+* A source block (`[source]`, fenced code, or a listing with a language: `[,java]`, or none
+  but `source-language` set) gets `indent` from `source-indent` and the `linenums` option
+  from `source-linenums-option`, a `linenums` attribute or `,linenums` after the language of
+  fenced code (`next_block`, `Parse::source_attributes`).
 * An attribute entry value continues on the next lines when it ends with ` \` or the legacy
   ` +` (the same one on each line), joined with a space, or a line break after a ` +`
   (`Parser.process_attribute_entry`).
@@ -456,7 +467,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 880 of 905 corpus files, 3187 of 3214 test suite inputs.
+  2026-12-14: 883 of 905 corpus files, 3190 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 

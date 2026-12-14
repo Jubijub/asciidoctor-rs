@@ -261,6 +261,8 @@ pub fn document(parse: &crate::Parse) -> Value {
         callouts: Default::default(),
         authors: parse.authors.clone(),
         tables: Some(&parse.tables),
+        verbatim_layouts: Some(&parse.verbatim_layouts),
+        source_attributes: Some(&parse.source_attributes),
         imagesdir: Some(&parse.imagesdir),
     };
     lx.document(&doc)
@@ -279,6 +281,8 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         callouts: Default::default(),
         authors: Vec::new(),
         tables: None,
+        verbatim_layouts: None,
+        source_attributes: None,
         imagesdir: None,
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
@@ -305,6 +309,11 @@ struct Lowering<'s> {
     authors: Vec<crate::Author>,
     /// `Parse::tables`.
     tables: Option<&'s std::collections::HashMap<usize, crate::table::Table>>,
+    /// `Parse::source_attributes`.
+    source_attributes:
+        Option<&'s std::collections::HashMap<usize, crate::parser::SourceAttributes>>,
+    /// `Parse::verbatim_layouts`.
+    verbatim_layouts: Option<&'s std::collections::HashMap<usize, crate::parser::VerbatimLayout>>,
     /// `Parse::imagesdir`.
     imagesdir: Option<&'s std::collections::HashMap<usize, String>>,
 }
@@ -825,6 +834,27 @@ impl Lowering<'_> {
             _ => (&[], None),
         };
         let mut metadata = self.metadata(&meta, positional_names, macro_attrs);
+        let first_line = match block {
+            Block::Delimited(d) => d.delimiter().map(|t| t.text_range().start()),
+            Block::Paragraph(p) => p.verbatim().map(|v| v.syntax().text_range().start()),
+            _ => None,
+        };
+        if let Some(source) =
+            first_line.and_then(|offset| self.source_attributes?.get(&usize::from(offset)))
+        {
+            let metadata = metadata
+                .get_or_insert_with(|| json!({ "attributes": {}, "options": [], "roles": [] }));
+            if let Some(indent) = &source.indent
+                && let Some(attributes) = metadata["attributes"].as_object_mut()
+            {
+                attributes.insert("indent".into(), json!(indent));
+            }
+            if source.linenums
+                && let Some(options) = metadata["options"].as_array_mut()
+            {
+                options.push(json!("linenums"));
+            }
+        }
         if let Block::BlockMacro(m) = block
             && m.name() == "image"
             && let Some(name) = token_of(m.syntax(), MACRO_NAME)
@@ -1136,21 +1166,40 @@ impl Lowering<'_> {
         let (Some(first_token), Some(last_token)) = (first.1.clone(), last.1.clone()) else {
             return Vec::new();
         };
+        let layout = self
+            .verbatim_layouts
+            .and_then(|l| l.get(&usize::from(content.syntax().text_range().start())));
+        let mut lines: Vec<String> = lines.iter().map(|l| l.0.clone()).collect();
+        if let Some(layout) = layout.filter(|l| l.tabsize > 0) {
+            for line in &mut lines {
+                *line = expand_tabs(line, layout.tabsize);
+            }
+        }
         let indent = if outdent {
-            lines
-                .iter()
-                .filter(|l| !l.0.trim().is_empty())
-                .map(|l| l.0.len() - l.0.trim_start().len())
-                .min()
-                .unwrap_or(0)
+            Some(0)
         } else {
-            0
+            layout.and_then(|l| l.indent)
         };
-        let value = lines
-            .iter()
-            .map(|l| l.0.get(indent..).unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n");
+        // the indentation removed from the lines, for the location
+        let mut removed = 0;
+        if let Some(indent) = indent {
+            // `Parser.adjust_indentation!`: the block indent is the smallest indentation,
+            // unless a line has none
+            let block_indent = lines
+                .iter()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| l.len() - l.trim_start().len())
+                .min()
+                .unwrap_or(0);
+            let prefix = " ".repeat(indent);
+            for line in lines.iter_mut().filter(|l| !l.trim().is_empty()) {
+                *line = format!("{prefix}{}", &line[block_indent..]);
+            }
+            if indent == 0 && layout.is_none_or(|l| l.tabsize == 0) {
+                removed = block_indent;
+            }
+        }
+        let value = lines.join("\n");
         let value = if callouts {
             let (value, found) = subs::callouts_found(&value);
             let mut registry = self.callouts.borrow_mut();
@@ -1163,7 +1212,7 @@ impl Lowering<'_> {
         };
         vec![json!({
             "name": "text", "type": "string", "value": value,
-            "location": self.location(start_of(&first_token) + indent, end_of(&last_token)),
+            "location": self.location(start_of(&first_token) + removed, end_of(&last_token)),
         })]
     }
 
@@ -1505,6 +1554,8 @@ impl Lowering<'_> {
             callouts: Default::default(),
             authors: Vec::new(),
             tables: None,
+            verbatim_layouts: None,
+            source_attributes: None,
             imagesdir: None,
         };
         let mut values = lx.inlines(&root.inlines());
@@ -1907,4 +1958,25 @@ fn text_subs(meta: &ast::BlockMetadata, default: Subs) -> Subs {
     meta.attributes
         .get("subs")
         .map_or(default, |spec| Subs::resolve_block(spec, default))
+}
+
+/// A line with its tabs expanded to spaces, `tabsize` wide (`Parser.adjust_indentation!`).
+fn expand_tabs(line: &str, tabsize: usize) -> String {
+    if !line.contains('\t') {
+        return line.to_owned();
+    }
+    let mut result = String::new();
+    // the column, in characters, of the next character of the result
+    let mut column = 0;
+    for c in line.chars() {
+        if c == '\t' {
+            let spaces = tabsize - column % tabsize;
+            result.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            result.push(c);
+            column += 1;
+        }
+    }
+    result
 }

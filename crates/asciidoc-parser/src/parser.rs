@@ -20,6 +20,41 @@ use crate::preprocessor::{self, Diagnostic, Line, Severity};
 use crate::sink::Sink;
 use crate::syntax::{SyntaxKind::*, SyntaxNode};
 
+/// Which lines of a block [`VerbatimLayout`] applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// A source block, which also takes the `source-indent` document attribute.
+    Source,
+    /// Another block with the verbatim content model (a listing or literal block).
+    Verbatim,
+    /// A raw block (pass, comment) or an indented literal paragraph: the lines stay as
+    /// they are.
+    Kept,
+}
+
+/// The attributes Asciidoctor gives a source block from the document attributes or its
+/// delimiter line (`Parser.next_block`), which its attribute lines don't have.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceAttributes {
+    /// The `indent` attribute, from `source-indent`.
+    pub indent: Option<String>,
+    /// Whether it gets the `linenums` option: from a `linenums` attribute (named, or the
+    /// third positional one), `source-linenums-option`, or `,linenums` after the language of
+    /// fenced code.
+    pub linenums: bool,
+}
+
+/// The `indent` and `tabsize` of a verbatim block, which Asciidoctor applies to its lines
+/// (`Parser.adjust_indentation!`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerbatimLayout {
+    /// The number of spaces to indent the lines by, once their common indentation is
+    /// removed; `None` keeps the indentation.
+    pub indent: Option<usize>,
+    /// The width of a tab, which tabs are expanded to; 0 keeps them.
+    pub tabsize: usize,
+}
+
 /// The result of parsing: a lossless syntax tree and what went wrong on the way.
 #[derive(Debug, Clone)]
 pub struct Parse {
@@ -48,6 +83,12 @@ pub struct Parse {
     /// The tables, by the offset of their opening delimiter: their cells and rows as
     /// Asciidoctor splits them.
     pub tables: HashMap<usize, crate::table::Table>,
+    /// The attributes a source block gets beside those of its attribute lines, by the offset
+    /// of its first line (its opening delimiter, or the first line of a paragraph).
+    pub source_attributes: HashMap<usize, SourceAttributes>,
+    /// How to lay out the lines of a verbatim block (its `indent` and `tabsize`), by the
+    /// offset of its content, for the blocks that have them (`Parser.build_block`).
+    pub verbatim_layouts: HashMap<usize, VerbatimLayout>,
     /// The `imagesdir` in effect at each block image, by the offset of its macro name
     /// (Asciidoctor gives the block that attribute, unless it has its own).
     pub imagesdir: HashMap<usize, String>,
@@ -110,6 +151,8 @@ fn parse_expanded(
         entry_values: HashMap::new(),
         stored_values: HashMap::new(),
         tables: HashMap::new(),
+        verbatim_layouts: HashMap::new(),
+        source_attributes: HashMap::new(),
         imagesdir: HashMap::new(),
         compat_mode: false,
     };
@@ -139,6 +182,8 @@ fn parse_expanded(
         entry_values,
         authors,
         tables: p.tables,
+        verbatim_layouts: p.verbatim_layouts,
+        source_attributes: p.source_attributes,
         imagesdir: p.imagesdir,
         source: text,
         source_map: map,
@@ -176,6 +221,8 @@ pub(crate) fn parse_inline_in(src: &str, context: inline::Context) -> Parse {
         entry_values: HashMap::new(),
         authors: Vec::new(),
         tables: HashMap::new(),
+        verbatim_layouts: HashMap::new(),
+        source_attributes: HashMap::new(),
         imagesdir: HashMap::new(),
         source: src.to_owned(),
         source_map: SourceMap::default(),
@@ -208,6 +255,9 @@ struct Meta {
     options: Vec<String>,
     /// The named attributes of the attribute lines, in order.
     named: Vec<(String, String)>,
+    /// The positional attributes of the attribute lines; a later line overrides the ones it
+    /// has.
+    positional: Vec<Option<String>>,
 }
 
 impl Meta {
@@ -218,6 +268,11 @@ impl Meta {
             .rev()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// The positional attribute `n` (from 1), unless it is empty.
+    fn positional(&self, n: usize) -> Option<&str> {
+        self.positional.get(n - 1)?.as_deref()
     }
 
     fn style_is(&self, styles: &[&str]) -> bool {
@@ -249,6 +304,10 @@ struct Parser<'s> {
     stored_values: HashMap<String, String>,
     /// See [`Parse::tables`].
     tables: HashMap<usize, crate::table::Table>,
+    /// See [`Parse::source_attributes`].
+    source_attributes: HashMap<usize, SourceAttributes>,
+    /// See [`Parse::verbatim_layouts`].
+    verbatim_layouts: HashMap<usize, VerbatimLayout>,
     /// See [`Parse::imagesdir`].
     imagesdir: HashMap<usize, String>,
     /// `Document#compat_mode`: whether `compat-mode` is set by the API or the header (an
@@ -821,6 +880,14 @@ impl<'s> Parser<'s> {
                     }
                 }
                 meta.named.extend(list.named);
+                for (n, value) in list.positional.into_iter().enumerate() {
+                    if value.is_some() {
+                        if meta.positional.len() <= n {
+                            meta.positional.resize(n + 1, None);
+                        }
+                        meta.positional[n] = value;
+                    }
+                }
             } else if lines::block_title(text).is_some() {
                 meta.any = true;
                 meta.title = true;
@@ -1140,7 +1207,15 @@ impl<'s> Parser<'s> {
             } else {
                 Self::block_subs(meta, inline::Subs::for_context(context))
             };
-            self.verbatim_content(&content, subs, meta);
+            let layout = match context {
+                "listing" | "source" | "fenced_code" => {
+                    let fenced = (d.kind == DelimiterKind::Fenced).then_some(open.text);
+                    self.source_attributes(open.offset, context, meta, fenced)
+                }
+                "literal" => Layout::Verbatim,
+                _ => Layout::Kept,
+            };
+            self.verbatim_content(&content, subs, meta, layout);
         } else {
             let end = (self.i..self.limit)
                 .find(|&k| self.lines[k].text == closing)
@@ -1178,8 +1253,81 @@ impl<'s> Parser<'s> {
     /// `subs` does more than the verbatim substitutions, inline markup from the first line
     /// that isn't blank to the last (Asciidoctor drops the blank lines around verbatim
     /// content).
-    fn verbatim_content(&mut self, content: &[Line<'s>], subs: inline::Subs, meta: &Meta) {
+    /// A listing block (`context` `listing`, `source` or `fenced_code`, with `fenced` its
+    /// delimiter line): whether it is a source block, and if so, the attributes it gets from
+    /// the document (`Parser.next_block`), recorded at `offset`.
+    fn source_attributes(
+        &mut self,
+        offset: usize,
+        context: &str,
+        meta: &Meta,
+        fenced: Option<&str>,
+    ) -> Layout {
+        let source = match fenced {
+            Some(_) => true,
+            None => {
+                context == "source"
+                    || (meta.positional(1).is_none()
+                        && (meta.positional(2).is_some()
+                            || self.attributes.is_set("source-language")))
+            }
+        };
+        if !source {
+            return Layout::Verbatim;
+        }
+        let linenums = match fenced {
+            Some(line) => {
+                let len = line.len();
+                line[3..]
+                    .find(',')
+                    .is_some_and(|c| if c > 0 { c < len - 4 } else { len > 4 })
+            }
+            None => meta.positional(3).is_some() || meta.named("linenums").is_some(),
+        } || self.attributes.is_set("source-linenums-option");
+        let attributes = SourceAttributes {
+            indent: meta
+                .named("indent")
+                .is_none()
+                .then(|| self.attributes.get("source-indent").map(str::to_owned))
+                .flatten(),
+            linenums: linenums && !meta.options.iter().any(|o| o == "linenums"),
+        };
+        if attributes != SourceAttributes::default() {
+            self.source_attributes.insert(offset, attributes);
+        }
+        Layout::Source
+    }
+
+    fn verbatim_content(
+        &mut self,
+        content: &[Line<'s>],
+        subs: inline::Subs,
+        meta: &Meta,
+        layout: Layout,
+    ) {
         let Some(first) = content.first() else { return };
+        let indent = meta.named("indent").or_else(|| {
+            (layout == Layout::Source)
+                .then(|| self.attributes.get("source-indent"))
+                .flatten()
+        });
+        let tabsize = meta
+            .named("tabsize")
+            .or_else(|| self.attributes.get("tabsize"))
+            .map_or(0, crate::table::ruby_to_i);
+        if layout != Layout::Kept && (indent.is_some() || tabsize > 0) {
+            // a negative indent keeps the indentation, as no indent does
+            let indent = indent
+                .map(crate::table::ruby_to_i)
+                .and_then(|n| usize::try_from(n).ok());
+            self.verbatim_layouts.insert(
+                first.offset,
+                VerbatimLayout {
+                    indent,
+                    tabsize: usize::try_from(tabsize).unwrap_or(0),
+                },
+            );
+        }
         self.sink.start(VERBATIM_CONTENT, first.offset);
         if subs.is_inline() {
             let start = content.iter().position(|l| !l.text.trim().is_empty());
@@ -1388,7 +1536,7 @@ impl<'s> Parser<'s> {
             } else {
                 Self::block_subs(meta, inline::Subs::NONE)
             };
-            self.verbatim_content(&content, subs, meta);
+            self.verbatim_content(&content, subs, meta, Layout::Kept);
         } else {
             let hardbreaks = meta.options.iter().any(|o| o == "hardbreaks");
             self.inline_in(
@@ -1441,7 +1589,13 @@ impl<'s> Parser<'s> {
             );
         } else {
             let subs = Self::block_subs(meta, inline::Subs::VERBATIM);
-            self.verbatim_content(&content, subs, meta);
+            let layout = match meta.style.as_deref() {
+                Some(style @ ("listing" | "source")) => {
+                    self.source_attributes(first.offset, style, meta, None)
+                }
+                _ => Layout::Verbatim,
+            };
+            self.verbatim_content(&content, subs, meta, layout);
         }
         self.sink.eol();
         self.sink.finish();

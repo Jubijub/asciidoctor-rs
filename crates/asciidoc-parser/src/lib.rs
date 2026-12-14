@@ -36,6 +36,9 @@ pub mod table;
 pub use attributes::Attributes;
 pub use header::Author;
 pub use include::{FsLoader, Includes, Loader};
-pub use parser::{Parse, parse_document, parse_document_with_includes, parse_inline};
+pub use parser::{
+    Parse, SourceAttributes, VerbatimLayout, parse_document, parse_document_with_includes,
+    parse_inline,
+};
 pub use preprocessor::{Diagnostic, Severity, preprocess};
 pub use syntax::{SyntaxKind, SyntaxNode, SyntaxToken};

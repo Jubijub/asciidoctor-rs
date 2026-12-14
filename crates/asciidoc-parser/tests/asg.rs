@@ -989,3 +989,33 @@ fn attribute_values_continue_over_lines() {
     assert_eq!(attributes["b"], json!("x +\ny"));
     assert_eq!(attributes["c"], json!("z"));
 }
+
+#[test]
+fn verbatim_blocks_take_indent_and_tabsize() {
+    let doc = full(
+        "[source,indent=2]\n----\n    a\n      b\n----\n\n:tabsize: 4\n\n....\n\tx\ty\n....\n\n[indent=0]\n  kept\n",
+    );
+    assert_eq!(doc["blocks"][0]["inlines"][0]["value"], json!("  a\n    b"));
+    assert_eq!(doc["blocks"][1]["inlines"][0]["value"], json!("    x   y"));
+    // an indented literal paragraph only loses its common indentation
+    assert_eq!(doc["blocks"][2]["inlines"][0]["value"], json!("kept"));
+}
+
+#[test]
+fn source_blocks_get_attributes_from_the_document() {
+    let doc = full(
+        ":source-language: ruby\n:source-indent: 0\n:source-linenums-option:\n\n----\n  x\n----\n\n[listing]\n----\n  y\n----\n\n```rb,linenums\nz\n```\n",
+    );
+    let first = &doc["blocks"][0];
+    assert_eq!(first["inlines"][0]["value"], json!("x"));
+    assert_eq!(first["metadata"]["attributes"]["indent"], json!("0"));
+    assert_eq!(first["metadata"]["options"], json!(["linenums"]));
+    // `[listing]` makes it a listing, not a source block
+    assert_eq!(doc["blocks"][1]["inlines"][0]["value"], json!("  y"));
+    assert!(
+        doc["blocks"][1]
+            .get("metadata")
+            .is_none_or(|m| m["options"] == json!([]))
+    );
+    assert_eq!(doc["blocks"][2]["metadata"]["options"], json!(["linenums"]));
+}
