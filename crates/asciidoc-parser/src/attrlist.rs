@@ -45,10 +45,9 @@ impl AttrList {
             }
             i = next;
             skip_blanks(&mut i);
+            // the comma is optional after a quoted value (`SkipRx`): `a="x" b="y"` is two
             if i < chars.len() && chars[i] == ',' {
                 i += 1;
-            } else {
-                break;
             }
         }
         list
@@ -231,6 +230,13 @@ mod tests {
             l.named,
             [("title".into(), "A, B".into()), ("x".into(), "y".into())]
         );
+    }
+
+    #[test]
+    fn no_comma_after_a_quoted_value() {
+        let l = AttrList::parse(r#"cols="1m,2" options="header""#);
+        assert_eq!(l.get("cols"), Some("1m,2"));
+        assert_eq!(l.named_options(), ["header"]);
     }
 
     #[test]
