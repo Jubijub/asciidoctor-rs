@@ -38,8 +38,9 @@ pub struct Parse {
     /// hold references, with these substituted (Asciidoctor substitutes them before it parses
     /// the list).
     pub reference_values: HashMap<usize, String>,
-    /// The value each attribute entry sets, by the offset of the entry, its attribute
-    /// references substituted (`None`: it unsets).
+    /// The value each attribute entry sets, by the offset of the entry, as Asciidoctor stores
+    /// it: special characters escaped and attribute references substituted, or the content of
+    /// `pass:[...]` (`None`: it unsets).
     pub entry_values: HashMap<usize, Option<String>>,
     /// The authors, from the attributes the header leaves (the author line, or the `author`
     /// and `authors` attribute entries).
@@ -104,10 +105,14 @@ fn parse_expanded(
         section_levels: HashMap::new(),
         reference_values: HashMap::new(),
         entry_values: HashMap::new(),
+        stored_values: HashMap::new(),
         tables: HashMap::new(),
+        compat_mode: false,
     };
+    p.compat_mode = p.attributes.get("compat-mode").is_some();
     p.sink.start(DOCUMENT, 0);
     p.header();
+    p.compat_mode = p.attributes.get("compat-mode").is_some();
     let authors = header::authors(&p.attributes);
     let doctype = p.attributes.get("doctype").unwrap_or("article").to_owned();
     p.blocks(Ctx {
@@ -233,8 +238,14 @@ struct Parser<'s> {
     reference_values: HashMap<usize, String>,
     /// See [`Parse::entry_values`].
     entry_values: HashMap<usize, Option<String>>,
+    /// The values attribute entries set, as Asciidoctor stores them (special characters
+    /// escaped), by attribute name.
+    stored_values: HashMap<String, String>,
     /// See [`Parse::tables`].
     tables: HashMap<usize, crate::table::Table>,
+    /// `Document#compat_mode`: whether `compat-mode` is set by the API or the header (an
+    /// attribute entry in the body doesn't change it).
+    compat_mode: bool,
     /// Whether the innermost section is a bibliography (`[bibliography]`), where an
     /// unordered list with no style is a bibliography list.
     in_bibliography_section: bool,
@@ -502,6 +513,7 @@ impl<'s> Parser<'s> {
     /// [`Self::inline`], in a [`inline::Context`].
     fn inline_in(&mut self, segments: &[(usize, &str)], mut context: inline::Context) {
         context.experimental = self.attributes.get("experimental").is_some();
+        context.compat = self.compat_mode;
         // `:hardbreaks:` is `hardbreaks-option` (`Parser.store_attribute`)
         context.hardbreaks |= self.attributes.get("hardbreaks-option").is_some()
             || self.attributes.get("hardbreaks").is_some();
@@ -592,10 +604,7 @@ impl<'s> Parser<'s> {
         let subs = inline::Subs::resolve_inline(spec);
         let mut content = content.to_owned();
         if subs.specialchars {
-            content = content
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
+            content = escape_specialchars(&content);
         }
         if subs.attributes {
             content = self.attributes.substitute(&content);
@@ -617,6 +626,24 @@ impl<'s> Parser<'s> {
             (None, None) => Some(""),
         };
         let name = &l.text[e.name.clone()];
+        // what Asciidoctor stores: `apply_header_subs` escapes the special characters
+        // before it substitutes the references (the tree keeps the text as written)
+        let stored = value.map(|v| {
+            if v.starts_with("pass:") {
+                self.attribute_value_subs(v)
+            } else {
+                // a reference to an attribute an entry set gives what that entry stored
+                let lookup = |name: &str| {
+                    let key = name.to_lowercase();
+                    match self.stored_values.get(&key) {
+                        Some(v) if self.attributes.get(&key).is_some() => Some(v.clone()),
+                        _ => self.attributes.reference(name).map(str::to_owned),
+                    }
+                };
+                self.attributes
+                    .substitute_by(&escape_specialchars(v), &lookup)
+            }
+        });
         let value = value.map(|v| self.attribute_value_subs(v));
         // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
         let value = match value {
@@ -625,8 +652,19 @@ impl<'s> Parser<'s> {
             }
             v => v,
         };
-        self.attributes.set_from_document(name, value.as_deref());
-        self.entry_values.insert(l.offset, value);
+        let set = self.attributes.set_from_document(name, value.as_deref());
+        let stored = match (&value, stored) {
+            // a relative `leveloffset`, resolved
+            (Some(v), Some(_)) if name == "leveloffset" => Some(v.clone()),
+            (_, stored) => stored,
+        };
+        if set {
+            match &stored {
+                Some(v) => self.stored_values.insert(name.to_lowercase(), v.clone()),
+                None => self.stored_values.remove(&name.to_lowercase()),
+            };
+        }
+        self.entry_values.insert(l.offset, stored);
         self.sink.start(ATTRIBUTE_ENTRY, l.offset);
         self.tok(COLON, l, 0..1);
         if let Some(b) = e.bang.clone().filter(|b| b.start < e.name.start) {
@@ -1997,4 +2035,11 @@ impl TextMap {
         let (start, src) = self.segments[index];
         src + (offset - start)
     }
+}
+
+/// `sub_specialchars`: `&`, `<` and `>` as character references.
+fn escape_specialchars(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }

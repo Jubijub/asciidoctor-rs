@@ -216,6 +216,11 @@ impl Attributes {
     ///
     /// NOTE: this does not handle `{set:...}`, `{counter:...}`, nor escaped references yet.
     pub fn substitute(&self, text: &str) -> String {
+        self.substitute_by(text, &|name| self.reference(name).map(str::to_owned))
+    }
+
+    /// [`Self::substitute`], with what each reference gives from `lookup`.
+    pub fn substitute_by(&self, text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(open) = rest.find('{') {
@@ -235,8 +240,8 @@ impl Attributes {
                 .unwrap_or(0);
             if name_len > 0 && after[name_len..].starts_with('}') {
                 let name = &after[..name_len];
-                match self.reference(name) {
-                    Some(value) => out.push_str(value),
+                match lookup(name) {
+                    Some(value) => out.push_str(&value),
                     None => out.push_str(&rest[open..open + name_len + 2]),
                 }
                 rest = &after[name_len + 1..];

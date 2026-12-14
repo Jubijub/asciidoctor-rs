@@ -693,6 +693,13 @@ impl InlineMacro {
                 .is_some_and(|t| t.text() == "x-" || t.text().ends_with(" x-"))
     }
 
+    /// For a passthrough: whether it is a monospace span: the old behaviour (`[x-]+text+`),
+    /// or `` `text` `` (only a passthrough in compat mode, or with `[x-]`).
+    pub fn is_monospace_pass(&self) -> bool {
+        self.is_legacy_pass()
+            || (self.is_pass() && token(&self.0, PASS_MARK).is_some_and(|t| t.text() == "`"))
+    }
+
     /// For a passthrough: the substitutions its content gets (`extract_passthroughs`).
     pub fn pass_subs(&self) -> crate::inline::Subs {
         use crate::inline::Subs;

@@ -229,6 +229,17 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   from the attributes); a titled table or block image takes it as its caption after the block
   got its attributes, so it is gone too, while other blocks keep it; a collapsible example
   gets an empty one.
+* `compat-mode` (`Document#compat_mode`), set by the API or the header (an entry in the body
+  doesn't change it), switches to the quotes of AsciiDoc.py (`QUOTE_SUBS[true]`): ``` ``text'' ```
+  and `` `text' `` are curved quotes, `'text'` is emphasis, `+text+` and `++text++` are
+  monospace; `` `text` `` is a monospace passthrough (`InlinePassRx[true]`), and `++text++` is
+  no passthrough. The document title is parsed before the header's entries are read, so it
+  only sees `compat-mode` from the API. The other effects of compat mode (attributes in link
+  text, xref fragments) are not followed yet.
+* An attribute entry's value is stored as `apply_header_subs` leaves it: special characters
+  escaped, then references substituted (a reference to an attribute an entry set gives what
+  that entry stored, so it is escaped too). The ASG header `attributes` show that; the text
+  gets the value as written.
 * An attribute list doesn't need a comma after a quoted value (`SkipRx`):
   `[cols="1,2" options="header"]` sets both.
 * A description list term with no description is grouped with the next term into one item.
@@ -426,9 +437,9 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 837 of 905 corpus files, 3183 of 3214 test suite inputs.
-  The main remaining causes: inline markup in some contexts, counters (`{counter:name}`),
-  `imagesdir` on block images, special characters in header attribute values.
+  2026-12-14: 856 of 905 corpus files, 3185 of 3214 test suite inputs.
+  The main remaining causes: substitutions of verbatim blocks (`subs`), counters
+  (`{counter:name}`), `imagesdir` on block images.
 
 === Not implemented yet
 
@@ -436,8 +447,7 @@ footnote with that id, or the id).
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
 * Inline markup: macros partly in an attribute value, inline macro
-  extensions,
-  `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
+  extensions, the effects of `compat-mode` on link text and cross references.
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.
 * The content of table cells (inline text, AsciiDoc `a` cells, which are documents of

@@ -159,7 +159,7 @@ impl PartAtom {
 
 #[derive(Debug, Clone)]
 struct SpanAtom {
-    pass: usize,
+    pass: &'static Pass,
     attrlist: Option<Range<usize>>,
     open: Range<usize>,
     close: Range<usize>,
@@ -180,7 +180,7 @@ impl Atom {
             // `&`, `<` and `>` are `&amp;`, `&lt;` and `&gt;` by then
             Atom::Ch(_, '&' | '<' | '>') => ';',
             Atom::Ch(_, c) | Atom::Edge(c) => *c,
-            Atom::Span(s) if PASSES[s.pass].entities => ';',
+            Atom::Span(s) if s.pass.entities => ';',
             // `PASS_END`, the end of the placeholder of a passthrough
             Atom::Macro(m) if m.kind == PASS => '\u{97}',
             // `<br>`
@@ -236,6 +236,7 @@ enum Content {
     NoSpace,
 }
 
+#[derive(Debug)]
 struct Pass {
     kind: SyntaxKind,
     mark: SyntaxKind,
@@ -271,7 +272,7 @@ const fn pass(
 }
 
 /// The passes of `QUOTE_SUBS[false]`, in their order.
-const PASSES: [Pass; 12] = [
+static PASSES: [Pass; 12] = [
     pass(
         STRONG_SPAN,
         STRONG_MARK,
@@ -322,6 +323,94 @@ const PASSES: [Pass; 12] = [
             ";:\"'`}",
         )
     },
+    pass(
+        EMPHASIS_SPAN,
+        EMPHASIS_MARK,
+        "__",
+        "__",
+        Content::Unconstrained,
+        "",
+    ),
+    pass(
+        EMPHASIS_SPAN,
+        EMPHASIS_MARK,
+        "_",
+        "_",
+        Content::Constrained,
+        ";:}",
+    ),
+    pass(MARK_SPAN, MARK_MARK, "##", "##", Content::Unconstrained, ""),
+    pass(MARK_SPAN, MARK_MARK, "#", "#", Content::Constrained, "&;:}"),
+    pass(
+        SUPERSCRIPT_SPAN,
+        SUPERSCRIPT_MARK,
+        "^",
+        "^",
+        Content::NoSpace,
+        "",
+    ),
+    pass(
+        SUBSCRIPT_SPAN,
+        SUBSCRIPT_MARK,
+        "~",
+        "~",
+        Content::NoSpace,
+        "",
+    ),
+];
+
+/// The passes of `QUOTE_SUBS[true]` (`compat-mode`), in their order: ``` ``text'' ``` and
+/// `` `text' `` are curved quotes, `'text'` is emphasis, `+text+` and `++text++` are
+/// monospace, and `` `text` `` is a passthrough (see `inline/macros.rs`).
+static COMPAT_PASSES: [Pass; 13] = [
+    pass(
+        STRONG_SPAN,
+        STRONG_MARK,
+        "**",
+        "**",
+        Content::Unconstrained,
+        "",
+    ),
+    pass(
+        STRONG_SPAN,
+        STRONG_MARK,
+        "*",
+        "*",
+        Content::Constrained,
+        ";:}",
+    ),
+    Pass {
+        entities: true,
+        ..pass(
+            DOUBLE_QUOTED_SPAN,
+            CURVED_QUOTE_MARK,
+            "``",
+            "''",
+            Content::Constrained,
+            ";:}",
+        )
+    },
+    pass(
+        EMPHASIS_SPAN,
+        EMPHASIS_MARK,
+        "'",
+        "'",
+        Content::Constrained,
+        ";:}",
+    ),
+    Pass {
+        entities: true,
+        ..pass(
+            SINGLE_QUOTED_SPAN,
+            CURVED_QUOTE_MARK,
+            "`",
+            "'",
+            Content::Constrained,
+            ";:}",
+        )
+    },
+    pass(CODE_SPAN, CODE_MARK, "++", "++", Content::Unconstrained, ""),
+    pass(CODE_SPAN, CODE_MARK, "+", "+", Content::Constrained, ";:}"),
     pass(
         EMPHASIS_SPAN,
         EMPHASIS_MARK,
@@ -464,6 +553,9 @@ pub struct Context {
     pub value: bool,
     /// The `hardbreaks` option: every line ends with a hard line break.
     pub hardbreaks: bool,
+    /// `compat-mode`: the quotes and passthroughs of AsciiDoc.py (`QUOTE_SUBS[true]`,
+    /// `InlinePassRx[true]`).
+    pub compat: bool,
     /// The substitutions the text gets.
     pub subs: Subs,
 }
@@ -475,6 +567,7 @@ impl Default for Context {
             experimental: false,
             value: false,
             hardbreaks: false,
+            compat: false,
             subs: Subs::NORMAL,
         }
     }
@@ -498,6 +591,7 @@ pub fn parse(
         experimental: context.experimental,
         value: context.value,
         hardbreaks: context.hardbreaks,
+        compat: context.compat,
     };
     let atoms = state.substitute(atoms, context.subs);
     let mut escapes = state.escapes;
@@ -518,17 +612,19 @@ struct State<'a> {
     experimental: bool,
     value: bool,
     hardbreaks: bool,
+    compat: bool,
 }
 
 impl State<'_> {
     /// Applies `subs` to `atoms` (`apply_subs`).
     fn substitute(&mut self, mut atoms: Vec<Atom>, subs: Subs) -> Vec<Atom> {
         if subs.macros && !self.value {
-            atoms = macros::passthroughs(atoms, self.text, &mut self.escapes);
+            atoms = macros::passthroughs(atoms, self.text, self.compat, &mut self.escapes);
         }
         if subs.quotes {
-            for (index, pass) in PASSES.iter().enumerate() {
-                atoms = apply(atoms, index, pass, &mut self.escapes);
+            let passes: &'static [Pass] = if self.compat { &COMPAT_PASSES } else { &PASSES };
+            for pass in passes {
+                atoms = apply(atoms, pass, &mut self.escapes);
             }
         }
         if subs.attributes {
@@ -619,14 +715,14 @@ struct Match {
     action: Action,
 }
 
-fn apply(atoms: Vec<Atom>, index: usize, pass: &Pass, escapes: &mut Vec<usize>) -> Vec<Atom> {
+fn apply(atoms: Vec<Atom>, pass: &'static Pass, escapes: &mut Vec<usize>) -> Vec<Atom> {
     // The pass runs over the content of the spans made by earlier passes too, but not over
     // the spans it makes itself: a regex substitution does not rescan its replacements.
     let atoms: Vec<Atom> = atoms
         .into_iter()
         .map(|atom| match atom {
             Atom::Span(mut s) => {
-                let (before, after) = if PASSES[s.pass].entities {
+                let (before, after) = if s.pass.entities {
                     (';', '&')
                 } else {
                     ('>', '<')
@@ -634,7 +730,7 @@ fn apply(atoms: Vec<Atom>, index: usize, pass: &Pass, escapes: &mut Vec<usize>) 
                 let mut children = vec![Atom::Edge(before)];
                 children.append(&mut s.children);
                 children.push(Atom::Edge(after));
-                s.children = apply(children, index, pass, escapes)
+                s.children = apply(children, pass, escapes)
                     .into_iter()
                     .filter(|a| !matches!(a, Atom::Edge(_)))
                     .collect();
@@ -702,7 +798,7 @@ fn apply(atoms: Vec<Atom>, index: usize, pass: &Pass, escapes: &mut Vec<usize>) 
                     }
                 }
                 out.push(Atom::Span(Box::new(SpanAtom {
-                    pass: index,
+                    pass,
                     attrlist,
                     open,
                     close,
@@ -1034,7 +1130,7 @@ fn to_inlines(atoms: Vec<Atom>) -> Vec<Inline> {
 
 impl SpanAtom {
     fn into_span(self) -> Box<Span> {
-        let pass = &PASSES[self.pass];
+        let pass = self.pass;
         Box::new(Span {
             kind: pass.kind,
             mark: pass.mark,

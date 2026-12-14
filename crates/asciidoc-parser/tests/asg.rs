@@ -878,3 +878,43 @@ fn captions_follow_asciidoctor() {
         json!("")
     );
 }
+
+#[test]
+fn compat_mode_has_the_quotes_of_asciidoc_py() {
+    let inlines =
+        |src: &str| full(&format!(":compat-mode:\n\n{src}"))["blocks"][0]["inlines"].clone();
+    let names = |src: &str| -> Vec<String> {
+        inlines(src)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                format!(
+                    "{}:{}",
+                    i["name"].as_str().unwrap(),
+                    i["variant"].as_str().unwrap_or("")
+                )
+            })
+            .collect()
+    };
+    assert_eq!(names("'em'"), ["span:emphasis"]);
+    assert_eq!(names("+mono+"), ["span:code"]);
+    assert_eq!(names("++mono++"), ["span:code"]);
+    // `text` is a monospace passthrough: no quotes inside
+    assert_eq!(inlines("`a *b*`")[0]["inlines"][0]["value"], json!("a *b*"));
+    assert_eq!(inlines("``a''")[0]["value"], json!("\u{201c}a\u{201d}"));
+    // without compat mode, none of these
+    assert_eq!(
+        full("'em' +mono+")["blocks"][0]["inlines"][0]["name"],
+        json!("text")
+    );
+}
+
+#[test]
+fn header_attribute_values_are_stored_escaped() {
+    let attributes =
+        full("= T\n:a: x<y\n:b: {a} {amp}\n:c: pass:[x<y]\n\n{a}")["attributes"].clone();
+    assert_eq!(attributes["a"], json!("x&lt;y"));
+    assert_eq!(attributes["b"], json!("x&lt;y &"));
+    assert_eq!(attributes["c"], json!("x<y"));
+}

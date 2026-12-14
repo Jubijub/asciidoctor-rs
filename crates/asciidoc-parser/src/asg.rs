@@ -106,11 +106,10 @@ fn header_attributes(
             .collect::<String>()
             .to_lowercase();
         let mut value = (!entry.is_unset()).then(|| entry.value());
-        // The parser substituted the attribute references in the value, or took the content
-        // of `pass:[...]`.
+        // The value as Asciidoctor stores it, which the parser worked out: special characters
+        // escaped and attribute references substituted, or the content of `pass:[...]`.
         // NOTE: it only reads the first line of a value that continues on the next ones.
         if let Some(v) = &mut value
-            && (v.contains('{') || v.starts_with("pass:"))
             && let Some(Some(resolved)) =
                 entry_values.get(&usize::from(entry.syntax().text_range().start()))
         {
@@ -1573,7 +1572,7 @@ impl Lowering<'_> {
                 *s = s[1..s.len() - 1].to_owned();
             }
         }
-        if !m.is_legacy_pass() {
+        if !m.is_monospace_pass() {
             return values;
         }
         let mut node = Map::new();
