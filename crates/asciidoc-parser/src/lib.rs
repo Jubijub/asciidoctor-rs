@@ -14,7 +14,7 @@
 //! let src = "= Title\n\nSome *strong* text.\n";
 //! let parse = parse_document(src, Attributes::with_defaults());
 //! assert_eq!(parse.syntax().text().to_string(), src);
-//! let asg = asciidoc_parser::asg::document(&parse.syntax(), src);
+//! let asg = asciidoc_parser::asg::document(&parse, src);
 //! assert_eq!(asg["blocks"][0]["inlines"][1]["variant"], "strong");
 //! ```
 

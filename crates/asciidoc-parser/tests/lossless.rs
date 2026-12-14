@@ -1,8 +1,9 @@
 //! The syntax tree must be lossless: its text is the source, byte for byte.
 //!
 //! Besides hand-written cases, this parses every `.adoc` file of the sibling clones of the
-//! workspace (asciidoc-lang, asciidoc-tck, asciidoctor, asciidoctor.org), when they are there,
-//! and lowers each to the ASG, which must not panic.
+//! workspace (asciidoc-lang, asciidoc-tck, asciidoctor, asciidoctor.js, asciidoctor.org), and
+//! the AsciiDoc inputs of Asciidoctor's own test suite, when they are there, and lowers each to
+//! the ASG, which must not panic.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ fn assert_lossless(src: &str, what: &str) {
     let parse = parse_document(src, Attributes::with_defaults());
     let text = parse.syntax().text().to_string();
     assert!(text == src, "{what}: the tree text differs from the source");
-    let _ = asg::document(&parse.syntax(), src);
+    let _ = asg::document(&parse, src);
     let parse = parse_inline(src);
     assert!(
         parse.syntax().text() == src,
@@ -50,6 +51,7 @@ fn hand_written_cases() {
         "trailing whitespace only line\n   \nnext",
         "t1::\n  indented description\nt2:: d\n\nt3::\n\n  after blank\n",
         "* a\n// c\n* b\n\n// d\n\n* e\n<1> x\n<.> y\n",
+        "> a *b*  \n>\n> > c\n// x\n> ----\n> d\n> ----\n>  \n> -- E, F\n\n\"q\n// c\nr\"\n-- s\n",
     ] {
         assert_lossless(src, &format!("{src:?}"));
     }
@@ -76,46 +78,101 @@ fn adoc_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn corpus_from_sibling_clones() {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let mut files = Vec::new();
-    for clone in [
-        "asciidoc-lang",
-        "asciidoc-tck",
-        "asciidoctor",
-        "asciidoctor.org",
-    ] {
-        adoc_files(&workspace.join(clone), &mut files);
-    }
-    if files.is_empty() {
-        eprintln!("no sibling clones found next to asciidoctor-rs; skipping the corpus");
-        return;
-    }
+/// Checks every `(label, source)`, reporting all failures at once.
+fn assert_all_lossless(cases: &[(String, String)]) {
     let mut failures = Vec::new();
-    for file in &files {
-        let Ok(src) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let result =
-            std::panic::catch_unwind(|| assert_lossless(&src, &file.display().to_string()));
+    for (label, src) in cases {
+        let result = std::panic::catch_unwind(|| assert_lossless(src, label));
         if let Err(e) = result {
             let message = e
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
                 .unwrap_or_default();
-            failures.push(format!("{}: {message}", file.display()));
+            failures.push(format!("{label}: {message}"));
         }
     }
     assert!(
         failures.is_empty(),
-        "{} of {} files failed:\n{}",
+        "{} of {} cases failed:\n{}",
         failures.len(),
-        files.len(),
+        cases.len(),
         failures.join("\n")
     );
-    eprintln!("{} files parsed losslessly", files.len());
+}
+
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+#[test]
+fn corpus_from_sibling_clones() {
+    let mut files = Vec::new();
+    for clone in [
+        "asciidoc-lang",
+        "asciidoc-tck",
+        "asciidoctor",
+        "asciidoctor.js",
+        "asciidoctor.org",
+    ] {
+        adoc_files(&workspace().join(clone), &mut files);
+    }
+    if files.is_empty() {
+        eprintln!("no sibling clones found next to asciidoctor-rs; skipping the corpus");
+        return;
+    }
+    let cases: Vec<_> = files
+        .iter()
+        .filter_map(|f| Some((f.display().to_string(), std::fs::read_to_string(f).ok()?)))
+        .collect();
+    assert_all_lossless(&cases);
+    eprintln!("{} files parsed losslessly", cases.len());
+}
+
+/// The AsciiDoc inputs written inline in Asciidoctor's test suite (`../asciidoctor/test`),
+/// extracted by `scripts/extract-ruby-test-inputs.rb`. Needs Ruby (with Prism, Ruby >= 3.3).
+#[test]
+fn asciidoctor_test_suite_inputs() {
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/extract-ruby-test-inputs.rb");
+    let test_dir = workspace().join("asciidoctor/test");
+    if !test_dir.is_dir() {
+        eprintln!("no ../asciidoctor clone; skipping its test suite inputs");
+        return;
+    }
+    let output = match std::process::Command::new("ruby")
+        .arg(&script)
+        .arg(&test_dir)
+        .output()
+    {
+        Ok(o) if o.status.success() => o.stdout,
+        Ok(o) => panic!(
+            "{} failed: {}",
+            script.display(),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => {
+            eprintln!("cannot run ruby ({e}); skipping Asciidoctor's test suite inputs");
+            return;
+        }
+    };
+    let inputs: Vec<serde_json::Value> =
+        serde_json::from_slice(&output).expect("JSON from the extractor");
+    let cases: Vec<_> = inputs
+        .iter()
+        .map(|i| {
+            (
+                format!("{}:{}", i["file"].as_str().unwrap(), i["line"]),
+                i["contents"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(cases.len() > 1000, "only {} inputs extracted", cases.len());
+    assert_all_lossless(&cases);
+    eprintln!(
+        "{} inputs of Asciidoctor's test suite parsed losslessly",
+        cases.len()
+    );
 }
 
 /// Documents made of random sequences of lines that start or end constructs, so that every
@@ -153,12 +210,26 @@ fn random_line_sequences() {
         "[source,ruby]",
         "[NOTE]",
         "[discrete]",
+        "[normal]",
+        "[comment]",
+        "[verse]",
+        "[listing]",
         "[quote, A, B]",
         "[[anchor]]",
         "[#id.role]",
         ".Block title",
         "// comment",
         "/// not a comment",
+        "> quoted",
+        "> > nested quote",
+        ">",
+        "> -- Author, Source",
+        "> ----",
+        "> * item",
+        "\"air quote",
+        "quote end\"",
+        "\"\"",
+        "-- Author, Source",
         ":attr: value",
         ":attr!:",
         ":long: a \\",

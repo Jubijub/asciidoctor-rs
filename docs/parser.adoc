@@ -78,6 +78,10 @@ and the lines they exclude.
   included.
   `NEWLINE` tokens are always line breaks of the text, so the text of a paragraph is the
   concatenation of its `TEXT` and `NEWLINE` tokens.
+* Markup that sits between the lines of a block's content without being part of it is handed
+  to the sink as pieces placed by source position, like trivia: the `> ` of each line of a
+  Markdown blockquote (`QUOTE_MARKER`, whose content is parsed again without them), and
+  metadata lines Asciidoctor reads and drops (`DROPPED_METADATA`, trivia).
 
 === Locations
 
@@ -108,10 +112,46 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
 * A section with a style (`[appendix]`, `[preface]`, ..., not `sectN`) at level 0 is at
   level 1, whatever the doctype.
   An unstyled level-0 section in an article keeps level 0 (Asciidoctor logs an error).
+  Whether a section title ends the current section compares the level as written: a
+  `[appendix]` `= Title` in a book ends the part before it, though it is at level 1.
+* A block title in front of a section title applies to the first block of the section.
+* In a book, the blocks of a part before its first chapter go in a `partintro` open block
+  (which has no source of its own), unless the first of them is an open block or is styled
+  `partintro`.
+* In a man page, a first section at level 1 whose first paragraph reads `name - purpose` is
+  the Name section: it goes to the header, the blocks after that paragraph stay in the body.
+* Block metadata may come before the document title; with a block title or a style, the
+  title is a level-0 section instead.
+  Attribute entries among the metadata lines at the top of a document are header attributes,
+  as Asciidoctor reads them in one go.
+  Header attributes are recorded as `Parser.store_attribute` stores them: `:showtitle:` also
+  unsets `notitle`, `numbered` is `sectnums`, a relative `leveloffset` is resolved.
+* Which block a line starts follows the order of `Parser.next_block`: a verbatim style
+  (`[source]`, `[listing]`, `[literal]`, `[verse]`) wins over everything but a delimiter,
+  so `[source]` then `image::a.png[]` is a listing; its lines run to a blank line or a list
+  continuation, comment and attribute lines included.
+  Then come breaks, block macros, lists, and the paragraph styles: a paragraph style beats
+  indentation (`[quote]` on an indented paragraph is a quote), and an unknown style is
+  ignored (`stem` is not a paragraph style).
+  `[normal]` on an indented paragraph strips the common indentation.
+  A `[comment]` paragraph is dropped, as a comment block is.
+* Only `--` can masquerade as most block types; `~~~~` only as `abstract` and `partintro`,
+  fenced code as nothing, and only `--` takes the `comment` style (`DELIMITED_BLOCKS`).
+* A Markdown blockquote (`> text`) is parsed again without its `> ` markers, as blocks; a last
+  line `-- Who, Where` is its attribution and cited title.
+  An air quote (`"text"` then `-- Who, Where`) is a quote with simple content.
 * A comment line directly after a list item doesn't end the list; after a blank line, it
   does (the idiom to separate two adjacent lists).
+* A list item owns every line up to a blank line, a sibling item or a delimiter, so a block
+  attribute line or anchor below it doesn't end the list: it goes with the block after it, or
+  dangles in the item.
+  Text right after such metadata, directly below the item line, is folded into the item's
+  text and the metadata is dropped (the tree keeps it as a `DROPPED_METADATA` token).
+  Description list items only keep attribute lines that come before a nested list.
+* A list continuation after a blank line (detached) attaches the next block to the top-level
+  item, not to the nested item before it.
 * After a blank line in a list item, an indented line starts a literal paragraph that runs to
-  the next blank line, even over list item lines.
+  the next blank line or list continuation, even over list item lines.
 * A description list term with no description is grouped with the next term into one item.
   A term with nothing after its marker takes the following text, even after blank lines, as
   its description; a delimited block there ends the item instead.
@@ -151,24 +191,30 @@ The ASG schema disagrees: it only allows `form: delimited` for these blocks.
 == Status
 
 * TCK: 48/48, with locations (the reference adapters don't emit locations).
-* Lossless: all 638 `.adoc` files of the sibling clones, plus 5000 random line sequences
+* Lossless: all 905 `.adoc`, `.asciidoc` and `.asc` files of the sibling clones, the 3214
+  AsciiDoc inputs of Asciidoctor's test suite, plus 5000 random line sequences
   (`LOSSLESS_ITERATIONS=100000 cargo test --release random` for a longer run).
-* Block structure compared with the Ruby adapter on the 905 `.adoc`, `.asciidoc` and `.asc`
-  files of the sibling clones (block kinds, nesting, levels, forms, delimiters, markers; inline
-  content ignored), 2026-12-13: 882 identical.
-  The 23 others include Markdown blockquotes (`> `), not implemented yet.
+* Block structure compared with the Ruby adapter (`scripts/compare-with-ruby.py`; block kinds,
+  nesting, levels, forms, delimiters, markers; inline content ignored), 2026-12-13:
+** the sibling clones: 904 of 905 identical.
+   The other one is a Markdown blockquote holding a delimited block, where the Ruby adapter
+   can't tell the form (see "Known limitations" in `tck/README.adoc`).
+** the inputs of Asciidoctor's test suite: 3211 of 3214 identical.
+   The others need includes (2) and `leveloffset` (1).
 
 === Not implemented yet
 
 * Include directives (an `include::` line is passed through as text).
+* `leveloffset`: Asciidoctor adds it to the level of each section title (a `+n` or `-n` value
+  is relative); the parser records attribute entries but doesn't apply it yet.
 * Inline markup other than strong, emphasis, code and mark spans: curved quotes, superscript and
   subscript, passthroughs, attribute references, replacements, special characters, macros
   (links, xrefs, images, footnotes, ...), hard line breaks.
 * Attribute references in block content; header attribute values are kept raw.
-* Tables (the content is kept verbatim), Markdown blockquotes (`> `), air quotes (`""`),
-  checklists, bibliography lists, `[start]`/`[%reversed]` on ordered lists.
-* Some details of list item content (`Parser.read_lines_for_list_item`): detached
-  continuations, block attribute lines directly after an item's text.
+* Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on
+  ordered lists.
+* A paragraph styled as a parent block reads its lines as a normal paragraph would, but
+  Asciidoctor doesn't stop it at list item lines in a list item.
 * Word characters: `\p{Word}` is approximated with `char::is_alphanumeric` (see `lines.rs`).
 
 == Checking against Asciidoctor
@@ -184,3 +230,10 @@ printf '%s' "$req" | ruby tck/adapters/asciidoctor-ruby/adapter.rb
 ----
 
 The Rust output has locations and the Ruby output doesn't; drop `location` keys before comparing.
+
+To compare whole sets of documents, `scripts/compare-with-ruby.py corpus|tests|all` runs both
+adapters on every `.adoc` file of the sibling clones (`corpus`) and on the AsciiDoc inputs of
+Asciidoctor's own test suite (`tests`, extracted by `scripts/extract-ruby-test-inputs.rb`), and
+compares the block structure.
+The differences go to `target/compare-with-ruby/<set>.json`, with the source and both
+skeletons, to read one by one.

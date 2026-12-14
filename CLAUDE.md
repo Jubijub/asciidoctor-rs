@@ -24,7 +24,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 
 ## Workflow
 
-- Commit straight to `main`; there is one implementor, so no feature branches. Commits are signed with the user's YubiKey: ask before committing.
+- Commit straight to `main`; there is one implementor, so no feature branches. Commits are signed with the user's YubiKey: ask before committing. When the user drives the session remotely (iPhone), only prepare the commits (staged files, message files, the commands to run) for them to sign at the desk.
 - Follow Asciidoctor (Ruby) over the spec when they disagree; the only exception is when that would prevent a complete syntax tree (see `docs/parser.adoc`).
 
 ## Tooling
@@ -35,8 +35,9 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 ## The Rust workspace
 
 - `crates/asciidoc-parser`: the lossless parser (rowan syntax tree, typed AST in `ast.rs`, ASG lowering in `asg.rs`). `crates/asciidoc-tck-adapter`: its TCK adapter. Design, the Asciidoctor behaviours it follows, status and gaps are in `docs/parser.adoc`; keep that file current when the parser changes.
-- `cargo test` runs unit tests, `tests/asg.rs` (block structure of tricky cases, checked against the Ruby adapter) and `tests/lossless.rs` (tree text == source over hand-written cases, every `.adoc` of the sibling clones, and random line sequences). `cargo clippy --all-targets` and `cargo fmt` must be clean.
+- `cargo test` runs unit tests, `tests/asg.rs` (block structure of tricky cases, checked against the Ruby adapter) and `tests/lossless.rs` (tree text == source over hand-written cases, every `.adoc` of the sibling clones, the AsciiDoc inputs of Asciidoctor's test suite, and random line sequences). `cargo clippy --all-targets` and `cargo fmt` must be clean.
 - Every behaviour should match Asciidoctor (Ruby). To check one, run the Rust and Ruby adapters on the same request and compare without `location` (see "Checking against Asciidoctor" in `docs/parser.adoc`). Each recognizer in `lines.rs` names the `rx.rb` regex it mirrors.
+- `scripts/compare-with-ruby.py corpus|tests|all` compares the block structure with Ruby's over every `.adoc` of the sibling clones and over the AsciiDoc inputs of Asciidoctor's own test suite (`../asciidoctor/test`, extracted by `scripts/extract-ruby-test-inputs.rb`); differences land in `target/compare-with-ruby/`. Rerun it after parser changes and after syncing the clones.
 - `cargo run --example dump_tree -- $'= T\n\ntext'` prints the syntax tree.
 
 ## Running the TCK against the reference implementations

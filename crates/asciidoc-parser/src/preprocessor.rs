@@ -430,12 +430,12 @@ fn resolve_value(val: &str, attrs: &Attributes) -> Value {
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
         v if v.contains('.') => v.parse().map(Value::Float).unwrap_or(Value::Float(0.0)),
-        v => Value::Int(parse_leading_int(v)),
+        v => Value::Int(leading_int(v)),
     }
 }
 
-/// Ruby's `String#to_i`: the leading integer, or 0.
-fn parse_leading_int(v: &str) -> i64 {
+/// The integer at the start of `v` (Ruby's `String#to_i`), 0 if there is none.
+pub(crate) fn leading_int(v: &str) -> i64 {
     let v = v.trim_start();
     let sign = usize::from(v.starts_with(['-', '+']));
     let digits = v[sign..].bytes().take_while(u8::is_ascii_digit).count();

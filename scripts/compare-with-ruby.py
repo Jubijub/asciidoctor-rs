@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Compares the block structure asciidoctor-rs gives with Asciidoctor (Ruby)'s.
+
+Both TCK adapters run on the same documents. The comparison keeps block kinds, nesting,
+forms, variants, levels, delimiters and markers; it ignores inline content and locations
+(the Ruby adapter has no locations, and inline features are not all implemented yet).
+
+    scripts/compare-with-ruby.py corpus   # every .adoc of the sibling clones
+    scripts/compare-with-ruby.py tests    # the inputs of Asciidoctor's test suite
+    scripts/compare-with-ruby.py all
+
+Differences go to target/compare-with-ruby/<set>.json, with both skeletons, so they can be
+read one by one. Build the Rust adapter first (tck/run-tck.sh rs does), or pass --build.
+"""
+import argparse
+import json
+import pathlib
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+WORKSPACE = REPO.parent
+RS = REPO / "target/release/asciidoc-tck-adapter"
+RB = ["ruby", str(REPO / "tck/adapters/asciidoctor-ruby/adapter.rb")]
+CLONES = ["asciidoc-lang", "asciidoc-tck", "asciidoctor", "asciidoctor.js", "asciidoctor.org"]
+KEYS = ("form", "variant", "level", "delimiter", "marker")
+
+
+def skeleton(node):
+    if not isinstance(node, dict):
+        return None
+    out = {"name": node.get("name")}
+    for key in KEYS:
+        if key in node:
+            out[key] = node[key]
+    for key in ("blocks", "items"):
+        if key in node:
+            out[key] = [skeleton(child) for child in node[key]]
+    return out
+
+
+def corpus():
+    for clone in CLONES:
+        for path in sorted((WORKSPACE / clone).rglob("*")):
+            if path.suffix in (".adoc", ".asciidoc", ".asc") and "node_modules" not in path.parts:
+                try:
+                    yield str(path.relative_to(WORKSPACE)), path.read_text()
+                except (UnicodeDecodeError, OSError):
+                    pass
+
+
+def test_inputs():
+    out = subprocess.run(
+        ["ruby", str(REPO / "scripts/extract-ruby-test-inputs.rb")],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    for i in json.loads(out):
+        yield f"{i['file']}:{i['line']}", i["contents"]
+
+
+def run(cmd, contents):
+    request = json.dumps({"contents": contents, "path": "doc.adoc", "type": "block"})
+    try:
+        result = subprocess.run(cmd, input=request, capture_output=True, text=True, timeout=60)
+        return skeleton(json.loads(result.stdout))
+    except (json.JSONDecodeError, subprocess.TimeoutExpired) as e:
+        return {"error": type(e).__name__}
+
+
+def compare(case):
+    label, contents = case
+    rs, rb = run([str(RS)], contents), run(RB, contents)
+    return None if rs == rb else {"case": label, "contents": contents, "rs": rs, "ruby": rb}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("set", choices=["corpus", "tests", "all"])
+    parser.add_argument("--build", action="store_true", help="build the Rust adapter first")
+    parser.add_argument("-j", "--jobs", type=int, default=8)
+    args = parser.parse_args()
+    if args.build:
+        subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoc-tck-adapter"],
+                       cwd=REPO, check=True)
+    out_dir = REPO / "target/compare-with-ruby"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sets = {"corpus": corpus, "tests": test_inputs}
+    for name in (["corpus", "tests"] if args.set == "all" else [args.set]):
+        cases = list(sets[name]())
+        with ThreadPoolExecutor(args.jobs) as pool:
+            diffs = [d for d in pool.map(compare, cases) if d]
+        (out_dir / f"{name}.json").write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
+        print(f"{name}: {len(cases) - len(diffs)} of {len(cases)} identical"
+              f" (differences in {(out_dir / f'{name}.json').relative_to(REPO)})")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

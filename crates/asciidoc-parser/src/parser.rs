@@ -22,6 +22,8 @@ use crate::syntax::{SyntaxKind::*, SyntaxNode};
 pub struct Parse {
     green: GreenNode,
     pub diagnostics: Vec<Diagnostic>,
+    /// The doctype (`article`, `book`, ...), as the API and the header set it.
+    pub doctype: String,
 }
 
 impl Parse {
@@ -37,7 +39,7 @@ impl Parse {
 
 /// Parses a whole document.
 pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
-    let pre = preprocessor::preprocess(src, attributes);
+    let pre = preprocessor::preprocess(src, attributes.clone());
     let trivia = pre.trivia.iter().map(|t| (t.range.clone(), t.kind));
     let mut p = Parser {
         lines: pre.lines.clone(),
@@ -46,9 +48,11 @@ pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
         diagnostics: pre.diagnostics.clone(),
         list_traits: Vec::new(),
         limit: pre.lines.len(),
+        attributes,
     };
     p.sink.start(DOCUMENT, 0);
     p.header();
+    let doctype = p.attributes.get("doctype").unwrap_or("article").to_owned();
     p.blocks(Ctx {
         sections: Some(None),
         in_list: false,
@@ -58,6 +62,7 @@ pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
     Parse {
         green: p.sink.finish_tree(),
         diagnostics: p.diagnostics,
+        doctype,
     }
 }
 
@@ -73,6 +78,7 @@ pub fn parse_inline(src: &str) -> Parse {
     Parse {
         green: sink.finish_tree(),
         diagnostics: Vec::new(),
+        doctype: "article".to_owned(),
     }
 }
 
@@ -87,11 +93,16 @@ struct Ctx {
     in_list: bool,
 }
 
+/// `VERBATIM_STYLES`: the paragraph styles whose content is verbatim.
+const VERBATIM_STYLES: [&str; 4] = ["literal", "listing", "source", "verse"];
+
 /// What the metadata lines in front of a block say.
 #[derive(Debug, Default)]
 struct Meta {
     /// Whether there is any block attribute line, anchor or title.
     any: bool,
+    /// Whether there is a block title.
+    title: bool,
     style: Option<String>,
 }
 
@@ -112,6 +123,8 @@ struct Parser<'s> {
     /// closing delimiter, whatever is nested in it (Asciidoctor reads those lines first, then
     /// parses them on their own).
     limit: usize,
+    /// The document attributes, as the attribute entries read so far leave them.
+    attributes: Attributes,
 }
 
 impl<'s> Parser<'s> {
@@ -200,11 +213,19 @@ impl<'s> Parser<'s> {
                 _ => break,
             }
         }
-        let Some(first) = self.peek() else { return };
-        let atx = lines::section_title(first.text).filter(|t| t.level == 0);
-        let setext = self.setext_at(self.i) == Some(0);
+        let Some(start) = self.peek() else { return };
+        // Block metadata may come before the document title (`parse_document_header`), unless
+        // it gives the title a block title or a style: then it's a level-0 section.
+        let (k, meta) = self.scan_metadata();
+        let title_line = self
+            .line_at(k)
+            .filter(|_| !meta.title && meta.style.is_none());
+        let atx = title_line.and_then(|l| lines::section_title(l.text).filter(|t| t.level == 0));
+        let setext = title_line.is_some() && self.setext_at(k) == Some(0);
         if atx.is_some() || setext {
-            self.sink.start(HEADER, first.offset);
+            let first = title_line.unwrap();
+            self.sink.start(HEADER, start.offset);
+            self.metadata(k);
             self.sink.start(DOCUMENT_TITLE, first.offset);
             match &atx {
                 Some(title) => {
@@ -235,10 +256,10 @@ impl<'s> Parser<'s> {
                 }
             }
             self.sink.finish();
-        } else if lines::attribute_entry(first.text).is_some() {
+        } else if lines::attribute_entry(start.text).is_some() {
             // A header without a title: the attribute entries at the top of the document.
             // Asciidoctor skips blank lines between them (`parse_block_metadata_lines`).
-            self.sink.start(HEADER, first.offset);
+            self.sink.start(HEADER, start.offset);
             loop {
                 let k = self.next_nonblank(self.i);
                 match self.line_at(k) {
@@ -283,6 +304,18 @@ impl<'s> Parser<'s> {
     /// An attribute entry, with any value continuation lines.
     fn attribute_entry(&mut self, l: Line<'s>) {
         let e = lines::attribute_entry(l.text).expect("attribute entry");
+        let value = match (&e.bang, &e.value) {
+            (Some(_), _) => None,
+            // NOTE: the value of a multi-line entry is only its first line here
+            (None, Some(v)) => Some(
+                lines::value_continuation(&l.text[v.clone()]).map_or(&l.text[v.clone()], |c| {
+                    l.text[v.clone()][..c.start].trim_end()
+                }),
+            ),
+            (None, None) => Some(""),
+        };
+        self.attributes
+            .set_from_document(&l.text[e.name.clone()], value);
         self.sink.start(ATTRIBUTE_ENTRY, l.offset);
         self.tok(COLON, l, 0..1);
         if let Some(b) = e.bang.clone().filter(|b| b.start < e.name.start) {
@@ -386,6 +419,7 @@ impl<'s> Parser<'s> {
                 }
             } else if lines::block_title(text).is_some() {
                 meta.any = true;
+                meta.title = true;
             } else if lines::is_comment_line(text) {
                 // comments and attribute entries may sit between metadata lines
             } else if lines::attribute_entry(text).is_some() {
@@ -509,15 +543,19 @@ impl<'s> Parser<'s> {
             .map(|(parent, level, atx)| {
                 (
                     parent,
+                    level,
                     crate::lines::effective_section_level(level, meta.style.as_deref()),
                     atx,
                 )
             }),
             _ => None,
         };
-        // A section title that ends the current section stays for the enclosing one.
-        if let Some((Some(parent), level, _)) = &section
-            && level <= parent
+        // A section title that ends the current section stays for the enclosing one. As in
+        // `Parser.next_section`, this compares the level as written with the level of the
+        // current section: a styled level-0 section (`[appendix]` in a book) is at level 1,
+        // but it still ends a part.
+        if let Some((Some(parent), written, _, _)) = &section
+            && written <= parent
         {
             return false;
         }
@@ -528,10 +566,14 @@ impl<'s> Parser<'s> {
         };
         let text = b.text;
 
-        if let Some((_, level, atx)) = section {
+        if let Some((_, _, level, atx)) = section {
             self.section(checkpoint, b, level, atx);
         } else if let Some(d) = lines::delimiter(text) {
             self.delimited(checkpoint, b, d, &meta);
+        } else if meta.style_is(&VERBATIM_STYLES) {
+            // A verbatim style wins over everything else a paragraph could start
+            // (`strict_verbatim_paragraphs`): `[source]` then `image::a.png[]` is a listing.
+            self.paragraph(checkpoint, b, ctx, &meta);
         } else if let Some(t) = lines::section_title(text).filter(|_| discrete) {
             self.start_block(checkpoint, DISCRETE_HEADING, b);
             self.heading_tokens(b, &t);
@@ -568,8 +610,13 @@ impl<'s> Parser<'s> {
             self.list(checkpoint, b, item);
         } else if let Some(d) = lines::dlist_item(text) {
             self.dlist(checkpoint, b, d);
-        } else if lines::is_literal_line(text) && !meta.style_is(&["normal"]) {
-            self.literal_paragraph(checkpoint, b, ctx);
+        } else if lines::is_literal_line(text)
+            && !meta.style.as_deref().is_some_and(|s| {
+                lines::PARAGRAPH_STYLES.contains(&s) || lines::ADMONITION_STYLES.contains(&s)
+            })
+        {
+            // An indented paragraph is literal unless a paragraph style says otherwise.
+            self.literal_paragraph(checkpoint, b, ctx, false);
         } else {
             self.paragraph(checkpoint, b, ctx, &meta);
         }
@@ -619,21 +666,7 @@ impl<'s> Parser<'s> {
         } else {
             open.text
         };
-        let verbatim = match d.kind {
-            DelimiterKind::Open => meta.style_is(&[
-                "comment",
-                "listing",
-                "literal",
-                "pass",
-                "source",
-                "stem",
-                "latexmath",
-                "asciimath",
-                "verse",
-            ]),
-            DelimiterKind::Quote => meta.style_is(&["verse"]),
-            kind => kind.is_verbatim(),
-        };
+        let verbatim = lines::is_verbatim_context(d.kind.block_context(meta.style.as_deref()));
         if verbatim {
             let mut started = false;
             while let Some(l) = self.peek().filter(|l| l.text != closing) {
@@ -653,10 +686,14 @@ impl<'s> Parser<'s> {
                 .find(|&k| self.lines[k].text == closing)
                 .unwrap_or(self.limit);
             let outer = std::mem::replace(&mut self.limit, end);
+            // Lists in the block don't continue the lists around it (Asciidoctor reads the
+            // content of a delimited block with a reader of its own).
+            let traits = std::mem::take(&mut self.list_traits);
             self.blocks(Ctx {
                 sections: None,
                 in_list: false,
             });
+            self.list_traits = traits;
             self.limit = outer;
         }
         match self.peek() {
@@ -725,21 +762,37 @@ impl<'s> Parser<'s> {
         ctx: Ctx,
         meta: &Meta,
     ) {
-        self.start_block(checkpoint, PARAGRAPH, first);
+        if meta.style_is(&VERBATIM_STYLES) {
+            return self.verbatim_paragraph(checkpoint, first, ctx, meta);
+        }
         let (content, comments) = self.paragraph_lines(ctx);
+        // The quote shorthands apply to a paragraph with no style (or one it ignores).
+        let plain = meta.style.as_deref().is_none_or(|s| {
+            s == "normal"
+                || !(lines::PARAGRAPH_STYLES.contains(&s) || lines::ADMONITION_STYLES.contains(&s))
+        });
+        if plain && first.text.starts_with("> ") {
+            return self.markdown_quote(checkpoint, first, content, &comments);
+        }
+        if plain && let Some(n) = Self::air_quote_lines(&content) {
+            return self.quoted_paragraph(checkpoint, &content[..n], content[n], &comments);
+        }
+        self.start_block(checkpoint, PARAGRAPH, first);
         let last_end = content.last().unwrap().end();
         self.comment_trivia(&comments, last_end);
-        let verbatim = meta.style_is(&[
-            "listing",
-            "source",
-            "literal",
-            "pass",
-            "stem",
-            "latexmath",
-            "asciimath",
-            "comment",
-        ]);
+        let verbatim = meta.style_is(&["pass", "comment"]);
         let mut segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
+        if meta.style_is(&["normal"]) && lines::is_literal_line(first.text) {
+            // `[normal]` over an indented paragraph: the common indentation is not part of
+            // the text (`adjust_indentation!`).
+            let indent = |t: &str| t.len() - t.trim_start_matches([' ', '\t']).len();
+            let common = content.iter().map(|l| indent(l.text)).min().unwrap_or(0);
+            for (segment, l) in segments.iter_mut().zip(&content) {
+                self.sink
+                    .add_trivia(l.offset, l.offset + common, WHITESPACE);
+                *segment = (l.offset + common, &l.text[common..]);
+            }
+        }
         if !verbatim && let Some((label, text_start)) = lines::admonition_label(first.text) {
             self.tok(ADMONITION_LABEL, first, label.clone());
             self.tok(WHITESPACE, first, label.end..text_start);
@@ -758,14 +811,177 @@ impl<'s> Parser<'s> {
         self.sink.finish();
     }
 
-    /// An indented (literal) paragraph.
-    fn literal_paragraph(&mut self, checkpoint: Option<Checkpoint>, first: Line<'s>, ctx: Ctx) {
+    /// A paragraph with a verbatim style (`[source]`, `[listing]`, `[literal]`, `[verse]`):
+    /// its lines run to a blank line or a list continuation, comment lines included
+    /// (`Parser.build_block` with the verbatim content model).
+    fn verbatim_paragraph(
+        &mut self,
+        checkpoint: Option<Checkpoint>,
+        first: Line<'s>,
+        ctx: Ctx,
+        meta: &Meta,
+    ) {
+        self.start_block(checkpoint, PARAGRAPH, first);
+        let mut content = vec![first];
+        self.i += 1;
+        while let Some(l) = self.peek() {
+            if l.text.is_empty()
+                || lines::is_list_continuation(l.text)
+                || (ctx.in_list && self.is_sibling_or_ancestor(l.text))
+            {
+                break;
+            }
+            content.push(l);
+            self.i += 1;
+        }
+        if meta.style_is(&["verse"]) {
+            // verse keeps its lines, but its text has the normal substitutions
+            let segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
+            emit_inline_content(&mut self.sink, &segments);
+        } else {
+            self.sink.start(VERBATIM_CONTENT, first.offset);
+            for l in &content {
+                self.tok(TEXT, *l, 0..l.text.len());
+            }
+            self.sink.finish();
+        }
+        self.sink.eol();
+        self.sink.finish();
+    }
+
+    /// A Markdown blockquote (`> text`): its lines without the `> ` are parsed as blocks, the
+    /// last one possibly being an attribution (`-- Author, Source`). As `Parser.next_block`.
+    fn markdown_quote(
+        &mut self,
+        checkpoint: Option<Checkpoint>,
+        first: Line<'s>,
+        content: Vec<Line<'s>>,
+        comments: &[Line<'s>],
+    ) {
+        self.start_block(checkpoint, MARKDOWN_QUOTE, first);
+        let last_end = content.last().unwrap().end();
+        self.comment_trivia(comments, last_end);
+        let mut inner = Vec::with_capacity(content.len());
+        for l in content {
+            let marker = if l.text == ">" {
+                1
+            } else if l.text.starts_with("> ") {
+                2
+            } else {
+                0
+            };
+            if marker > 0 {
+                self.sink
+                    .add_trivia(l.offset, l.offset + marker, QUOTE_MARKER);
+            }
+            inner.push(Line {
+                text: &l.text[marker..],
+                offset: l.offset + marker,
+                lineno: l.lineno,
+            });
+        }
+        let credit = if inner.last().unwrap().text.starts_with("-- ") {
+            let credit = inner.pop();
+            while inner.last().is_some_and(|l| l.text.is_empty()) {
+                inner.pop();
+            }
+            credit
+        } else {
+            None
+        };
+        // The content is parsed on its own, as Asciidoctor does with a new reader.
+        let lines = std::mem::replace(&mut self.lines, inner);
+        let traits = std::mem::take(&mut self.list_traits);
+        let (i, limit) = (self.i, self.limit);
+        self.i = 0;
+        self.limit = self.lines.len();
+        self.blocks(Ctx {
+            sections: None,
+            in_list: false,
+        });
+        self.lines = lines;
+        self.list_traits = traits;
+        (self.i, self.limit) = (i, limit);
+        if let Some(c) = credit {
+            self.attribution(c);
+        }
+        self.sink.finish();
+    }
+
+    /// If the lines of a paragraph are an air quote (`"text"` then `-- Author, Source`), the
+    /// number of lines before the attribution.
+    fn air_quote_lines(content: &[Line<'s>]) -> Option<usize> {
+        let n = content.len().checked_sub(1).filter(|&n| n > 0)?;
+        let last = content[n - 1].text;
+        let ok = content[0].text.starts_with('"')
+            && content[n].text.starts_with("-- ")
+            && last.ends_with('"')
+            && (n > 1 || last.len() >= 2);
+        ok.then_some(n)
+    }
+
+    /// An air-quoted paragraph: the text between the quotes, then the attribution line.
+    fn quoted_paragraph(
+        &mut self,
+        checkpoint: Option<Checkpoint>,
+        content: &[Line<'s>],
+        credit: Line<'s>,
+        comments: &[Line<'s>],
+    ) {
+        let first = content[0];
+        let last = content[content.len() - 1];
+        self.start_block(checkpoint, QUOTED_PARAGRAPH, first);
+        self.comment_trivia(comments, credit.offset);
+        self.sink
+            .add_trivia(first.offset, first.offset + 1, QUOTE_MARKER);
+        self.sink
+            .add_trivia(last.end() - 1, last.end(), QUOTE_MARKER);
+        let n = content.len();
+        let segments: Vec<(usize, &str)> = content
+            .iter()
+            .enumerate()
+            .map(|(k, l)| {
+                let start = usize::from(k == 0);
+                let end = l.text.len() - usize::from(k == n - 1);
+                (l.offset + start, &l.text[start..end])
+            })
+            .collect();
+        emit_inline_content(&mut self.sink, &segments);
+        self.sink.eol();
+        self.attribution(credit);
+        self.sink.finish();
+    }
+
+    /// The attribution line of a quote shorthand (`-- Author, Source`).
+    fn attribution(&mut self, l: Line<'s>) {
+        self.sink.start(ATTRIBUTION, l.offset);
+        self.tok(ATTRIBUTION_MARKER, l, 0..3);
+        emit_inline_content(&mut self.sink, &[(l.offset + 3, &l.text[3..])]);
+        self.sink.finish();
+        self.sink.eol();
+    }
+
+    /// An indented (literal) paragraph. `after_blank_in_list` is for one a list item takes after
+    /// blank lines: it runs to the next blank line or list continuation, even over list item
+    /// lines (`Parser.read_lines_for_list_item`).
+    fn literal_paragraph(
+        &mut self,
+        checkpoint: Option<Checkpoint>,
+        first: Line<'s>,
+        ctx: Ctx,
+        after_blank_in_list: bool,
+    ) {
         self.start_block(checkpoint, LITERAL_PARAGRAPH, first);
         // Unlike a normal paragraph, comment lines are kept: the content is verbatim.
         let mut content = vec![first];
         self.i += 1;
         while let Some(l) = self.peek() {
-            if Self::ends_paragraph(l.text, ctx) {
+            let ends = if after_blank_in_list {
+                l.text.is_empty() || lines::is_list_continuation(l.text)
+            } else {
+                Self::ends_paragraph(l.text, ctx)
+            };
+            if ends {
                 break;
             }
             content.push(l);
@@ -818,8 +1034,8 @@ impl<'s> Parser<'s> {
             self.tok(WHITESPACE, line, 0..item.marker.start);
             self.tok(LIST_MARKER, line, item.marker.clone());
             self.tok(WHITESPACE, line, item.marker.end..item.text);
-            self.principal(line, item.text);
-            self.attachments(false);
+            self.principal(line, item.text, true);
+            self.attachments(false, false);
             self.sink.finish();
             // The next item may follow after blank lines and comment lines.
             let k = self.next_significant(self.i);
@@ -863,14 +1079,14 @@ impl<'s> Parser<'s> {
             let described = match d.text {
                 Some(text) => {
                     self.tok(WHITESPACE, line, d.marker.end..text);
-                    self.principal(line, text);
-                    self.attachments(false);
+                    self.principal(line, text, false);
+                    self.attachments(false, true);
                     true
                 }
                 None => {
                     self.sink.eol();
                     self.i += 1;
-                    self.attachments(true)
+                    self.attachments(true, true)
                 }
             };
             if described {
@@ -898,13 +1114,46 @@ impl<'s> Parser<'s> {
     }
 
     /// The principal text of a list item: a paragraph starting at `text_start` on the current
-    /// line, which list item lines and list continuations also end.
-    fn principal(&mut self, first: Line<'s>, text_start: usize) {
+    /// line, which list item lines and list continuations also end. With `fold` (the items of
+    /// lists other than description lists), text after block attribute lines right below the
+    /// item line is part of it.
+    fn principal(&mut self, first: Line<'s>, text_start: usize, fold: bool) {
         let ctx = Ctx {
             sections: None,
             in_list: true,
         };
-        let (content, comments) = self.paragraph_lines(ctx);
+        let (mut content, mut comments) = self.paragraph_lines(ctx);
+        if fold && content.len() == 1 {
+            // `Parser.parse_list_item`: the item's next lines are parsed as text only, so
+            // block attribute lines and anchors (and comments) are read as metadata; if a
+            // paragraph follows, it is folded into the principal text, and the metadata is lost.
+            let mut k = self.i;
+            while self.line_at(k).is_some_and(|l| {
+                lines::is_block_attribute_line(l.text) || lines::is_comment_line(l.text)
+            }) {
+                k += 1;
+            }
+            let folds = k > self.i
+                && self.line_at(k).is_some_and(|l| {
+                    !Self::ends_paragraph(l.text, ctx) && lines::delimiter(l.text).is_none()
+                });
+            if folds {
+                for j in self.i..k {
+                    let l = self.lines[j];
+                    let end = self.sink.take_line_end(l.end());
+                    let kind = if lines::is_comment_line(l.text) {
+                        COMMENT
+                    } else {
+                        DROPPED_METADATA
+                    };
+                    self.sink.add_trivia(l.offset, end, kind);
+                }
+                self.i = k;
+                let (more, more_comments) = self.paragraph_lines(ctx);
+                content.extend(more);
+                comments.extend(more_comments);
+            }
+        }
         self.comment_trivia(&comments, content.last().unwrap().end());
         let mut segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
         segments[0] = (first.offset + text_start, &first.text[text_start..]);
@@ -912,12 +1161,77 @@ impl<'s> Parser<'s> {
         self.sink.eol();
     }
 
+    /// Whether `text` is a line of block metadata (or a comment among it).
+    fn is_metadata_line(text: &str) -> bool {
+        lines::is_block_attribute_line(text)
+            || lines::block_title(text).is_some()
+            || lines::is_comment_line(text)
+    }
+
+    /// If the current line starts lines a list item owns though no list continuation attaches
+    /// them, where they end. In `Parser.read_lines_for_list_item`, an item takes every line up
+    /// to a blank line, a sibling item or a delimiter (unless attached by a continuation), so
+    /// a block attribute line there doesn't end the list. Description lists only take block
+    /// attribute lines in front of a nested list.
+    fn owned_lines_end(&self, dlist: bool) -> Option<usize> {
+        let stops = |text: &str| {
+            text.is_empty()
+                || lines::delimiter(text).is_some()
+                || lines::is_list_continuation(text)
+                || Self::item_trait(text).is_some()
+        };
+        let mut k = self.i;
+        // Leading comment lines go with what follows them.
+        while self
+            .line_at(k)
+            .is_some_and(|l| lines::is_comment_line(l.text))
+        {
+            k += 1;
+        }
+        let first = self.line_at(k)?;
+        if stops(first.text) {
+            return None;
+        }
+        if dlist {
+            if !lines::is_block_attribute_line(first.text) {
+                return None;
+            }
+            // block attribute lines (and blank lines), then a list that is not a sibling
+            let mut j = k;
+            while self
+                .line_at(j)
+                .is_some_and(|l| l.text.is_empty() || lines::is_block_attribute_line(l.text))
+            {
+                j += 1;
+            }
+            let nested = self.line_at(j).is_some_and(|l| {
+                Self::item_trait(l.text).is_some() && !self.is_sibling_or_ancestor(l.text)
+            });
+            if !nested {
+                return None;
+            }
+            let mut end = k;
+            while self
+                .line_at(end)
+                .is_some_and(|l| !l.text.is_empty() && lines::is_block_attribute_line(l.text))
+            {
+                end += 1;
+            }
+            return Some(end);
+        }
+        while self.line_at(k).is_some_and(|l| !stops(l.text)) {
+            k += 1;
+        }
+        Some(k)
+    }
+
     /// The blocks attached to a list item: list continuations, nested lists, and (after blank
     /// lines) nested lists or literal paragraphs (`Parser.read_lines_for_list_item`).
     ///
     /// `greedy` is for a description list term with no text: then the text that follows is
-    /// its description. Returns whether anything was attached.
-    fn attachments(&mut self, greedy: bool) -> bool {
+    /// its description. `dlist` is for the items of a description list. Returns whether
+    /// anything was attached.
+    fn attachments(&mut self, greedy: bool, dlist: bool) -> bool {
         let ctx = Ctx {
             sections: None,
             in_list: true,
@@ -941,7 +1255,7 @@ impl<'s> Parser<'s> {
                     self.i = k;
                     let indent = next.text.len() - text.len();
                     self.tok(WHITESPACE, next, 0..indent);
-                    self.principal(next, indent);
+                    self.principal(next, indent, false);
                     attached = true;
                 }
             }
@@ -962,6 +1276,35 @@ impl<'s> Parser<'s> {
                 self.nested_list(l);
                 attached = true;
                 continue;
+            }
+            if let Some(end) = self.owned_lines_end(dlist) {
+                // Lines the item owns (metadata, then whatever follows it): blocks of the item.
+                // Metadata (possibly after blank lines) in front of a nested list goes with it.
+                let nested = self.line_at(self.next_nonblank(end)).is_some_and(|n| {
+                    Self::item_trait(n.text).is_some() && !self.is_sibling_or_ancestor(n.text)
+                });
+                if nested && (self.i..end).all(|j| Self::is_metadata_line(self.lines[j].text)) {
+                    // metadata, blank lines, then a nested list: the metadata is the list's
+                    self.block(ctx);
+                } else {
+                    let outer = std::mem::replace(&mut self.limit, end);
+                    self.blocks(ctx);
+                    self.limit = outer;
+                }
+                attached = true;
+                continue;
+            }
+            if l.text.is_empty() && self.list_traits.len() == 1 {
+                // A detached list continuation (after blank lines) attaches to the top-level
+                // item: its reader meets it first (`detached_continuation`).
+                let k = self.next_nonblank(self.i);
+                if self
+                    .line_at(k)
+                    .is_some_and(|n| lines::is_list_continuation(n.text))
+                {
+                    self.i = k;
+                    continue;
+                }
             }
             if l.text.is_empty() || lines::is_comment_line(l.text) {
                 let k = self.next_significant(self.i);
@@ -989,6 +1332,7 @@ impl<'s> Parser<'s> {
                             sections: None,
                             in_list: false,
                         },
+                        true,
                     );
                     attached = true;
                     continue;

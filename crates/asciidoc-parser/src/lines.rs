@@ -187,8 +187,10 @@ fn is_sect_style(style: &str) -> bool {
 /// The kind of a delimited block, from its delimiter alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DelimiterKind {
-    /// `--` (and the legacy `~~~~`)
+    /// `--`
     Open,
+    /// `~~~~`, an open block that only masquerades as `abstract` or `partintro`
+    TildeOpen,
     /// `----`
     Listing,
     /// `....`
@@ -214,9 +216,65 @@ impl DelimiterKind {
     pub fn is_verbatim(self) -> bool {
         !matches!(
             self,
-            Self::Open | Self::Example | Self::Sidebar | Self::Quote
+            Self::Open | Self::TildeOpen | Self::Example | Self::Sidebar | Self::Quote
         )
     }
+
+    /// The block context a delimited block of this kind takes with `style` (the first
+    /// positional attribute): `Parser.next_block` with the masquerade sets of
+    /// `DELIMITED_BLOCKS` (`lib/asciidoctor.rb`). The names are Asciidoctor's contexts
+    /// (`open`, `listing`, `source`, `stem`, `admonition`, ...). A style a block can't
+    /// masquerade as leaves it in its own context.
+    pub fn block_context(self, style: Option<&str>) -> &'static str {
+        let (context, masq): (&'static str, &[&'static str]) = match self {
+            Self::Open => (
+                "open",
+                &[
+                    "comment",
+                    "example",
+                    "literal",
+                    "listing",
+                    "pass",
+                    "quote",
+                    "sidebar",
+                    "source",
+                    "verse",
+                    "admonition",
+                    "abstract",
+                    "partintro",
+                ],
+            ),
+            Self::TildeOpen => ("open", &["abstract", "partintro"]),
+            Self::Listing => ("listing", &["literal", "source"]),
+            Self::Literal => ("literal", &["listing", "source"]),
+            Self::Example => ("example", &["admonition"]),
+            Self::Sidebar => ("sidebar", &[]),
+            Self::Quote => ("quote", &["verse"]),
+            Self::Pass => ("pass", &["stem", "latexmath", "asciimath"]),
+            Self::Table => ("table", &[]),
+            Self::Comment => ("comment", &[]),
+            Self::Fenced => ("fenced_code", &[]),
+        };
+        let Some(style) = style else {
+            return context;
+        };
+        if let Some(m) = masq.iter().find(|m| **m == style) {
+            m
+        } else if masq.contains(&"admonition") && ADMONITION_STYLES.contains(&style) {
+            "admonition"
+        } else {
+            context
+        }
+    }
+}
+
+/// Whether a block of this context (see [`DelimiterKind::block_context`]) holds raw lines
+/// rather than blocks. Tables count, until they are parsed.
+pub fn is_verbatim_context(context: &str) -> bool {
+    !matches!(
+        context,
+        "open" | "abstract" | "partintro" | "example" | "sidebar" | "quote" | "admonition"
+    )
 }
 
 /// A delimiter line.
@@ -265,7 +323,7 @@ pub fn delimiter(line: &str) -> Option<DelimiterLine> {
         "____" => DelimiterKind::Quote,
         "++++" => DelimiterKind::Pass,
         "|===" | ",===" | ":===" | "!===" => DelimiterKind::Table,
-        "~~~~" => DelimiterKind::Open,
+        "~~~~" => DelimiterKind::TildeOpen,
         "////" => DelimiterKind::Comment,
         _ => return None,
     };
@@ -513,6 +571,24 @@ pub fn is_literal_line(line: &str) -> bool {
 
 pub const ADMONITION_STYLES: [&str; 5] = ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"];
 
+/// `PARAGRAPH_STYLES`: the styles a paragraph takes; any other style (but an admonition's) is
+/// ignored, and the paragraph is parsed as if it had none.
+pub const PARAGRAPH_STYLES: [&str; 13] = [
+    "comment",
+    "example",
+    "literal",
+    "listing",
+    "normal",
+    "open",
+    "pass",
+    "quote",
+    "sidebar",
+    "source",
+    "verse",
+    "abstract",
+    "partintro",
+];
+
 /// `AdmonitionParagraphRx = /^(NOTE|TIP|IMPORTANT|WARNING|CAUTION):[ \t]+/`.
 /// Returns the range of the label (with its colon) and where the text starts.
 pub fn admonition_label(line: &str) -> Option<(Range<usize>, usize)> {
@@ -650,6 +726,7 @@ mod tests {
         assert!(delimiter("---").is_none());
         assert!(delimiter("----x").is_none());
         assert_eq!(delimiter("--").unwrap().kind, DelimiterKind::Open);
+        assert_eq!(delimiter("~~~~~").unwrap().kind, DelimiterKind::TildeOpen);
         assert_eq!(delimiter("|====").unwrap().kind, DelimiterKind::Table);
         let f = delimiter("```ruby").unwrap();
         assert_eq!((f.kind, f.language), (DelimiterKind::Fenced, Some(3..7)));

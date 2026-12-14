@@ -49,6 +49,9 @@ ast_node!(BlockAnchor, BLOCK_ANCHOR);
 ast_node!(BlockTitle, BLOCK_TITLE);
 ast_node!(Paragraph, PARAGRAPH);
 ast_node!(LiteralParagraph, LITERAL_PARAGRAPH);
+ast_node!(MarkdownQuote, MARKDOWN_QUOTE);
+ast_node!(QuotedParagraph, QUOTED_PARAGRAPH);
+ast_node!(Attribution, ATTRIBUTION);
 ast_node!(DelimitedBlock, DELIMITED_BLOCK);
 ast_node!(VerbatimContent, VERBATIM_CONTENT);
 ast_node!(List, LIST);
@@ -90,6 +93,8 @@ pub enum Block {
     DiscreteHeading(DiscreteHeading),
     Paragraph(Paragraph),
     LiteralParagraph(LiteralParagraph),
+    MarkdownQuote(MarkdownQuote),
+    QuotedParagraph(QuotedParagraph),
     Delimited(DelimitedBlock),
     List(List),
     ThematicBreak(ThematicBreak),
@@ -105,6 +110,8 @@ impl AstNode for Block {
                 | DISCRETE_HEADING
                 | PARAGRAPH
                 | LITERAL_PARAGRAPH
+                | MARKDOWN_QUOTE
+                | QUOTED_PARAGRAPH
                 | DELIMITED_BLOCK
                 | LIST
                 | THEMATIC_BREAK
@@ -119,6 +126,8 @@ impl AstNode for Block {
             DISCRETE_HEADING => Block::DiscreteHeading(DiscreteHeading(node)),
             PARAGRAPH => Block::Paragraph(Paragraph(node)),
             LITERAL_PARAGRAPH => Block::LiteralParagraph(LiteralParagraph(node)),
+            MARKDOWN_QUOTE => Block::MarkdownQuote(MarkdownQuote(node)),
+            QUOTED_PARAGRAPH => Block::QuotedParagraph(QuotedParagraph(node)),
             DELIMITED_BLOCK => Block::Delimited(DelimitedBlock(node)),
             LIST => Block::List(List(node)),
             THEMATIC_BREAK => Block::ThematicBreak(ThematicBreak(node)),
@@ -134,6 +143,8 @@ impl AstNode for Block {
             Block::DiscreteHeading(n) => n.syntax(),
             Block::Paragraph(n) => n.syntax(),
             Block::LiteralParagraph(n) => n.syntax(),
+            Block::MarkdownQuote(n) => n.syntax(),
+            Block::QuotedParagraph(n) => n.syntax(),
             Block::Delimited(n) => n.syntax(),
             Block::List(n) => n.syntax(),
             Block::ThematicBreak(n) => n.syntax(),
@@ -150,6 +161,8 @@ pub struct BlockMetadata {
     pub attributes: AttrList,
     pub shorthand: Shorthand,
     pub title: Option<Inlines>,
+    /// The attribute entries among the metadata lines.
+    pub attribute_entries: Vec<AttributeEntry>,
 }
 
 impl Block {
@@ -184,6 +197,7 @@ impl Block {
                     }
                 }
                 BLOCK_TITLE => meta.title = BlockTitle(child).inlines(),
+                ATTRIBUTE_ENTRY => meta.attribute_entries.push(AttributeEntry(child)),
                 _ => {}
             }
         }
@@ -352,6 +366,14 @@ impl BlockTitle {
 }
 
 impl Paragraph {
+    /// Whether no metadata lines come before the paragraph.
+    pub fn metadata_is_empty(&self) -> bool {
+        !self
+            .0
+            .children()
+            .any(|n| matches!(n.kind(), BLOCK_ATTRIBUTE_LINE | BLOCK_ANCHOR | BLOCK_TITLE))
+    }
+
     pub fn inlines(&self) -> Option<Inlines> {
         child(&self.0)
     }
@@ -364,6 +386,49 @@ impl Paragraph {
     /// The admonition label without its colon (`NOTE`), for an admonition paragraph.
     pub fn admonition_label(&self) -> Option<String> {
         token(&self.0, ADMONITION_LABEL).map(|t| t.text().trim_end_matches(':').to_owned())
+    }
+}
+
+impl MarkdownQuote {
+    pub fn blocks(&self) -> impl Iterator<Item = Block> {
+        children(&self.0)
+    }
+
+    pub fn attribution(&self) -> Option<Attribution> {
+        child(&self.0)
+    }
+}
+
+impl QuotedParagraph {
+    /// The text between the quotes.
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+
+    pub fn attribution(&self) -> Option<Attribution> {
+        child(&self.0)
+    }
+}
+
+impl Attribution {
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+
+    /// The text after `-- `, as written.
+    pub fn text(&self) -> String {
+        self.inlines()
+            .map(|i| i.syntax().text().to_string())
+            .unwrap_or_default()
+    }
+
+    /// The attribution and the cited title: the text split at its first `, `.
+    pub fn parts(&self) -> (String, Option<String>) {
+        let text = self.text();
+        match text.split_once(", ") {
+            Some((who, title)) => (who.to_owned(), Some(title.to_owned())),
+            None => (text, None),
+        }
     }
 }
 

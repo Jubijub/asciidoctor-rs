@@ -63,6 +63,14 @@ pub enum SyntaxKind {
     ADMONITION_LABEL,
     /// A thematic break (`'''`) or page break (`<<<`) line.
     BREAK_MARKER,
+    /// A block metadata line Asciidoctor reads and then drops, line terminator included: an
+    /// attribute line or anchor in front of text folded into a list item's principal text.
+    DROPPED_METADATA,
+    /// The `> ` (or a lone `>`) at the start of a line of a Markdown blockquote, or a `"` around
+    /// an air-quoted paragraph.
+    QUOTE_MARKER,
+    /// The `-- ` in front of the attribution of a Markdown blockquote or air-quoted paragraph.
+    ATTRIBUTION_MARKER,
     /// A backslash that escapes inline markup. It is not part of the text.
     BACKSLASH,
     /// The marks of an inline span: `*` / `**`, `_` / `__`, `` ` `` / ``` `` ```, `#` / `##`.
@@ -95,6 +103,13 @@ pub enum SyntaxKind {
     PARAGRAPH,
     /// An indented paragraph, shown verbatim.
     LITERAL_PARAGRAPH,
+    /// A Markdown blockquote: lines that start with `> `, holding blocks, and an optional
+    /// attribution line (`> -- Author, Source`).
+    MARKDOWN_QUOTE,
+    /// An air-quoted paragraph: `"text"` followed by an attribution line (`-- Author, Source`).
+    QUOTED_PARAGRAPH,
+    /// The attribution line of a Markdown blockquote or air-quoted paragraph.
+    ATTRIBUTION,
     /// A block between two delimiter lines. Its kind follows from the delimiter and the style.
     DELIMITED_BLOCK,
     /// The lines of a verbatim delimited block (listing, literal, pass, comment, ...).
@@ -127,7 +142,10 @@ impl SyntaxKind {
     /// Whether this kind is trivia: present in the source, but not part of the content
     /// of the construct it sits in.
     pub fn is_trivia(self) -> bool {
-        matches!(self, WHITESPACE | BOM | DIRECTIVE | SKIPPED_LINE | COMMENT)
+        matches!(
+            self,
+            WHITESPACE | BOM | DIRECTIVE | SKIPPED_LINE | COMMENT | DROPPED_METADATA
+        )
     }
 
     /// Whether this kind is a span node.

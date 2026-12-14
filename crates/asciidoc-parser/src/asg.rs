@@ -7,7 +7,6 @@
 use serde_json::{Map, Value, json};
 
 use crate::ast::{self, AstNode, Block, Inline};
-use crate::lines::DelimiterKind;
 use crate::syntax::{SyntaxElement, SyntaxKind::*, SyntaxNode, SyntaxToken};
 
 /// Maps byte offsets of the source to lines and columns.
@@ -45,11 +44,114 @@ impl<'s> LineIndex<'s> {
     }
 }
 
-/// Lowers a document to its ASG.
-pub fn document(root: &SyntaxNode, src: &str) -> Value {
-    let doc = ast::Document::cast(root.clone()).expect("a DOCUMENT node");
+/// The document attributes header attribute entries set, as `Parser.store_attribute` records
+/// them: names sanitized, `numbered` and `hardbreaks` under their current names, `showtitle`
+/// also (un)setting `notitle`, a relative `leveloffset` resolved. Attributes derived from the
+/// header lines (`doctitle`, `author`, `revnumber`, ...) are left out, as the TCK expects.
+fn header_attributes(entries: &[ast::AttributeEntry]) -> Value {
+    let mut attributes = Map::new();
+    let mut leveloffset = 0i64;
+    for entry in entries {
+        let name: String = entry
+            .name()
+            .chars()
+            .filter(|&c| crate::lines::is_word_char(c) || c == '-')
+            .collect::<String>()
+            .to_lowercase();
+        let mut value = (!entry.is_unset()).then(|| entry.value());
+        let name = match name.as_str() {
+            "numbered" => "sectnums".to_owned(),
+            "hardbreaks" => "hardbreaks-option".to_owned(),
+            _ => name,
+        };
+        if name == "showtitle" {
+            let notitle = if value.is_some() {
+                Value::Null
+            } else {
+                json!("")
+            };
+            attributes.insert("notitle".into(), notitle);
+        }
+        if name == "leveloffset"
+            && let Some(v) = &mut value
+        {
+            let to_i = |s: &str| crate::preprocessor::leading_int(s);
+            if let Some(rest) = v.strip_prefix('+') {
+                leveloffset += to_i(rest);
+            } else if let Some(rest) = v.strip_prefix('-') {
+                leveloffset -= to_i(rest);
+            } else {
+                leveloffset = to_i(v);
+            }
+            *v = leveloffset.to_string();
+        }
+        if !is_header_derived(&name) {
+            attributes.insert(name, value.map_or(Value::Null, Value::String));
+        }
+    }
+    Value::Object(attributes)
+}
+
+/// Whether an attribute is one Asciidoctor derives from the header lines (`HEADER_DERIVED_ATTRS`
+/// in the TCK adapters): `doctitle`, `author`, `email_2`, `revnumber`, ...
+fn is_header_derived(name: &str) -> bool {
+    if matches!(
+        name,
+        "doctitle" | "authors" | "authorcount" | "revnumber" | "revdate" | "revremark"
+    ) {
+        return true;
+    }
+    let base = match name.rsplit_once('_') {
+        Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => name,
+    };
+    matches!(
+        base,
+        "author" | "authorinitials" | "firstname" | "middlename" | "lastname" | "email"
+    )
+}
+
+/// Whether the text of a man page's Name section reads `name - purpose`:
+/// `ManpageNamePurposeRx = /^(.*?)[ \t]+-[ \t]+(.+)$/` on its lines (comment lines skipped)
+/// stripped at the start and joined by spaces.
+fn is_name_purpose(text: &str) -> bool {
+    let joined = text
+        .lines()
+        .filter(|l| !crate::lines::is_comment_line(l))
+        .map(|l| l.trim_start())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let bytes = joined.as_bytes();
+    let blank = |b: u8| b == b' ' || b == b'\t';
+    (1..bytes.len()).any(|i| {
+        bytes[i] == b'-'
+            && blank(bytes[i - 1])
+            && bytes.get(i + 1).is_some_and(|&b| blank(b))
+            && bytes[i + 1..].iter().any(|&b| !blank(b))
+    })
+}
+
+/// Gives `title` to the first block of `blocks` (through nested sections), unless it has one.
+fn pass_title(blocks: &mut [Value], title: &Value) {
+    let Some(first) = blocks.first_mut() else {
+        return;
+    };
+    if first["name"] == "section" {
+        if let Some(Value::Array(inner)) = first.get_mut("blocks") {
+            pass_title(inner, title);
+        }
+    } else if first.get("title").is_none() {
+        first["title"] = title.clone();
+    }
+}
+
+/// Lowers a parsed document to its ASG. `src` is the source it was parsed from.
+pub fn document(parse: &crate::Parse, src: &str) -> Value {
+    let doc = ast::Document::cast(parse.syntax()).expect("a DOCUMENT node");
     let lx = Lowering {
         index: LineIndex::new(src),
+        book: parse.doctype == "book",
+        manpage: parse.doctype == "manpage",
     };
     lx.document(&doc)
 }
@@ -58,6 +160,8 @@ pub fn document(root: &SyntaxNode, src: &str) -> Value {
 pub fn inlines(root: &SyntaxNode, src: &str) -> Value {
     let lx = Lowering {
         index: LineIndex::new(src),
+        book: false,
+        manpage: false,
     };
     let root = ast::InlineRoot::cast(root.clone()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
@@ -65,6 +169,10 @@ pub fn inlines(root: &SyntaxNode, src: &str) -> Value {
 
 struct Lowering<'s> {
     index: LineIndex<'s>,
+    /// Whether the doctype is `book` (level-0 sections are parts).
+    book: bool,
+    /// Whether the doctype is `manpage` (the Name section goes to the header).
+    manpage: bool,
 }
 
 /// The source range of a node without the trivia (and line terminators) at its end.
@@ -104,17 +212,22 @@ impl Lowering<'_> {
         out.insert("type".into(), json!("block"));
         let mut start = None;
         let mut end = None;
-        if let Some(header) = doc.header() {
-            let mut attributes = Map::new();
-            for entry in header.attribute_entries() {
-                let value = if entry.is_unset() {
-                    Value::Null
-                } else {
-                    json!(entry.value())
-                };
-                attributes.insert(entry.name(), value);
-            }
-            out.insert("attributes".into(), Value::Object(attributes));
+        let blocks: Vec<Block> = doc.blocks().collect();
+        let header = doc.header();
+        // The attribute entries Asciidoctor reads with the header: the header's, and without
+        // a document title, those in the metadata lines of the first block (it reads all the
+        // metadata lines at the top of the document at once).
+        let mut entries: Vec<ast::AttributeEntry> =
+            header.iter().flat_map(|h| h.attribute_entries()).collect();
+        if header.as_ref().is_none_or(|h| h.title().is_none())
+            && let Some(first) = blocks.first()
+        {
+            entries.extend(first.metadata().attribute_entries);
+        }
+        if header.is_some() || !entries.is_empty() {
+            out.insert("attributes".into(), header_attributes(&entries));
+        }
+        if let Some(header) = header {
             if let Some(title) = header.title() {
                 let mut h = Map::new();
                 h.insert(
@@ -126,8 +239,21 @@ impl Lowering<'_> {
                             .unwrap_or_default(),
                     ),
                 );
-                if let Some(author) = header.author_line() {
-                    h.insert("authors".into(), Value::Array(authors(&author.text())));
+                // An `author` (or else `authors`) entry overrides the author line
+                // (`Parser.parse_header_metadata`).
+                let entry = |name: &str| {
+                    entries
+                        .iter()
+                        .rev()
+                        .find(|e| e.name() == name)
+                        .filter(|e| !e.is_unset())
+                        .map(|e| e.value())
+                };
+                let author_text = entry("author")
+                    .or_else(|| entry("authors"))
+                    .or_else(|| header.author_line().map(|a| a.text()));
+                if let Some(text) = author_text {
+                    h.insert("authors".into(), Value::Array(authors(&text)));
                 }
                 if let Some((s, e)) = content_range(header.syntax()) {
                     h.insert("location".into(), self.location(s, e));
@@ -140,8 +266,18 @@ impl Lowering<'_> {
                 end = Some(e);
             }
         }
-        let blocks: Vec<Block> = doc.blocks().collect();
-        let (lowered, range) = self.blocks(&blocks);
+        let set = |name: &str| {
+            entries
+                .iter()
+                .rev()
+                .find(|e| e.name() == name)
+                .is_some_and(|e| !e.is_unset())
+        };
+        let (lowered, range) = if self.manpage && !(set("manname") && set("manpurpose")) {
+            self.manpage_blocks(&blocks)
+        } else {
+            self.blocks(&blocks)
+        };
         if let Some((s, e)) = range {
             start = start.or(Some(s));
             end = Some(e);
@@ -167,6 +303,65 @@ impl Lowering<'_> {
             }
         }
         (out, range)
+    }
+
+    /// The blocks of a man page (`Parser.parse_manpage_header`): a first section at level 1
+    /// whose first paragraph reads `name - purpose` is the Name section, which goes to the
+    /// header (`manname`, `manpurpose`); the blocks after that paragraph stay in the body.
+    fn manpage_blocks(&self, blocks: &[Block]) -> (Vec<Value>, Option<(usize, usize)>) {
+        if let Some(Block::Section(name)) = blocks.first()
+            && name.level() == 1
+        {
+            let children: Vec<Block> = name.blocks().collect();
+            if let Some(Block::Paragraph(p)) = children.first()
+                && p.metadata_is_empty()
+                && is_name_purpose(&p.syntax().text().to_string())
+            {
+                let rest: Vec<Block> = children[1..]
+                    .iter()
+                    .cloned()
+                    .chain(blocks[1..].iter().cloned())
+                    .collect();
+                return self.blocks(&rest);
+            }
+        }
+        self.blocks(blocks)
+    }
+
+    /// The blocks of a part (a level-0 section of a book), as `Parser.next_section` arranges
+    /// them: unless the first block is an open block or styled `partintro`, the blocks before
+    /// the first chapter go in a `partintro` open block, which has no source of its own.
+    fn part_blocks(&self, children: &[Block]) -> Vec<Value> {
+        let lowered: Vec<(&Block, Value, (usize, usize))> = children
+            .iter()
+            .filter_map(|b| self.block(b).map(|(v, r)| (b, v, r)))
+            .collect();
+        let intro_len = lowered
+            .iter()
+            .take_while(|(b, ..)| !matches!(b, Block::Section(_)))
+            .count();
+        let is_intro = |b: &Block| {
+            let style = b.metadata().shorthand.style;
+            style.as_deref() == Some("partintro")
+                || matches!(b, Block::Delimited(d) if d.delimiter_kind().is_some_and(|k| {
+                    k.block_context(style.as_deref()) == "open"
+                        && matches!(style.as_deref(), None | Some("open"))
+                }))
+        };
+        if intro_len == 0 || is_intro(lowered[0].0) {
+            return lowered.into_iter().map(|(_, v, _)| v).collect();
+        }
+        let mut lowered = lowered.into_iter();
+        let intro: Vec<_> = lowered.by_ref().take(intro_len).collect();
+        let (start, end) = (intro[0].2.0, intro[intro.len() - 1].2.1);
+        let wrapper = json!({
+            "name": "open", "type": "block", "form": "paragraph",
+            "blocks": intro.into_iter().map(|(_, v, _)| v).collect::<Vec<_>>(),
+            "location": self.location(start, end),
+        });
+        std::iter::once(wrapper)
+            .chain(lowered.map(|(_, v, _)| v))
+            .collect()
     }
 
     /// The source range of a block without its metadata lines.
@@ -201,7 +396,17 @@ impl Lowering<'_> {
                 let level = crate::lines::effective_section_level(s.level(), style.as_deref());
                 set(&mut out, "level", json!(level));
                 let children: Vec<Block> = s.blocks().collect();
-                set(&mut out, "blocks", Value::Array(self.blocks(&children).0));
+                let mut blocks = if self.book && level == 0 {
+                    self.part_blocks(&children)
+                } else {
+                    self.blocks(&children).0
+                };
+                // A block title doesn't apply to a section: Asciidoctor keeps it for the first
+                // block in the section (`Parser.next_section`).
+                if let Some(title) = &meta.title {
+                    pass_title(&mut blocks, &Value::Array(self.inlines(&title.inlines())));
+                }
+                set(&mut out, "blocks", Value::Array(blocks));
             }
             Block::DiscreteHeading(h) => {
                 set(&mut out, "name", json!("heading"));
@@ -214,6 +419,10 @@ impl Lowering<'_> {
                 set(&mut out, "level", json!(h.level()));
             }
             Block::Paragraph(p) => {
+                if style.as_deref() == Some("comment") {
+                    // a comment paragraph is dropped, as a comment block is
+                    return None;
+                }
                 let inlines = match (p.verbatim(), p.inlines()) {
                     (Some(v), _) => self.verbatim(&v, false),
                     (None, Some(i)) => self.inlines(&i.inlines()),
@@ -243,9 +452,8 @@ impl Lowering<'_> {
                         }
                     })
                 {
-                    // A paragraph styled as a parent block: its text is a paragraph in it.
-                    // NOTE: the reference adapters leave the text out (`blocks` is empty, since
-                    // Asciidoctor gives such a block simple content), which loses it.
+                    // A paragraph styled as a parent block: its text is a paragraph in it
+                    // (SDR-003; Asciidoctor gives such a block simple content).
                     set(&mut out, "name", json!(name));
                     set(&mut out, "form", json!("paragraph"));
                     let para = json!({
@@ -256,8 +464,8 @@ impl Lowering<'_> {
                 } else {
                     let name = match style.as_deref() {
                         Some("source" | "listing") => "listing",
-                        Some(s @ ("literal" | "pass" | "stem" | "verse")) => s,
-                        Some("latexmath" | "asciimath") => "stem",
+                        // stem, latexmath and asciimath aren't paragraph styles
+                        Some(s @ ("literal" | "pass" | "verse")) => s,
                         _ => "paragraph",
                     };
                     set(&mut out, "name", json!(name));
@@ -266,6 +474,26 @@ impl Lowering<'_> {
                     }
                     set(&mut out, "inlines", Value::Array(inlines));
                 }
+            }
+            Block::MarkdownQuote(q) => {
+                set(&mut out, "name", json!("quote"));
+                set(&mut out, "type", json!("block"));
+                set(&mut out, "form", json!("paragraph"));
+                let children: Vec<Block> = q.blocks().collect();
+                set(&mut out, "blocks", Value::Array(self.blocks(&children).0));
+            }
+            Block::QuotedParagraph(q) => {
+                set(&mut out, "name", json!("quote"));
+                set(&mut out, "type", json!("block"));
+                set(&mut out, "form", json!("paragraph"));
+                let mut para = json!({ "name": "paragraph", "type": "block", "inlines": [] });
+                if let Some(inlines) = q.inlines() {
+                    para["inlines"] = Value::Array(self.inlines(&inlines.inlines()));
+                    if let Some((s, e)) = content_range(inlines.syntax()) {
+                        para["location"] = self.location(s, e);
+                    }
+                }
+                set(&mut out, "blocks", json!([para]));
             }
             Block::LiteralParagraph(p) => {
                 set(&mut out, "name", json!("literal"));
@@ -279,39 +507,20 @@ impl Lowering<'_> {
             }
             Block::Delimited(d) => {
                 let kind = d.delimiter_kind()?;
-                if kind == DelimiterKind::Comment || style.as_deref() == Some("comment") {
+                let context = kind.block_context(style.as_deref());
+                if context == "comment" {
                     return None;
                 }
                 let delimiter = d
                     .delimiter()
                     .map(|t| t.text().to_owned())
                     .unwrap_or_default();
-                let admonition = style
-                    .clone()
-                    .filter(|s| crate::lines::ADMONITION_STYLES.contains(&s.as_str()));
-                let name = match (kind, style.as_deref()) {
-                    (DelimiterKind::Example | DelimiterKind::Open, _) if admonition.is_some() => {
-                        "admonition"
-                    }
-                    (DelimiterKind::Listing | DelimiterKind::Fenced, Some("literal")) => "literal",
-                    (DelimiterKind::Listing | DelimiterKind::Fenced, _) => "listing",
-                    (DelimiterKind::Literal, Some("source" | "listing")) => "listing",
-                    (DelimiterKind::Literal, _) => "literal",
-                    (DelimiterKind::Example, _) => "example",
-                    (DelimiterKind::Sidebar, _) => "sidebar",
-                    (DelimiterKind::Quote, Some("verse")) => "verse",
-                    (DelimiterKind::Quote, _) => "quote",
-                    (DelimiterKind::Pass, Some("stem" | "latexmath" | "asciimath")) => "stem",
-                    (DelimiterKind::Pass, _) => "pass",
-                    (DelimiterKind::Table, _) => "table",
-                    (DelimiterKind::Open, Some("source" | "listing")) => "listing",
-                    (
-                        DelimiterKind::Open,
-                        Some(s @ ("literal" | "pass" | "verse" | "quote" | "example" | "sidebar")),
-                    ) => s,
-                    (DelimiterKind::Open, Some("stem" | "latexmath" | "asciimath")) => "stem",
-                    (DelimiterKind::Open, _) => "open",
-                    (DelimiterKind::Comment, _) => unreachable!(),
+                let admonition = style.clone().filter(|_| context == "admonition");
+                let name = match context {
+                    "source" | "fenced_code" => "listing",
+                    "latexmath" | "asciimath" => "stem",
+                    "abstract" | "partintro" => "open",
+                    context => context,
                 };
                 set(&mut out, "name", json!(name));
                 set(&mut out, "type", json!("block"));
@@ -401,7 +610,22 @@ impl Lowering<'_> {
             }
             _ => (&[], None),
         };
-        if let Some(metadata) = self.metadata(&meta, positional_names, macro_attrs) {
+        let mut metadata = self.metadata(&meta, positional_names, macro_attrs);
+        let attribution = match block {
+            Block::MarkdownQuote(q) => q.attribution(),
+            Block::QuotedParagraph(q) => q.attribution(),
+            _ => None,
+        };
+        if let Some(attribution) = attribution {
+            let metadata = metadata
+                .get_or_insert_with(|| json!({ "attributes": {}, "options": [], "roles": [] }));
+            let (who, title) = attribution.parts();
+            metadata["attributes"]["attribution"] = json!(who);
+            if let Some(title) = title {
+                metadata["attributes"]["citetitle"] = json!(title);
+            }
+        }
+        if let Some(metadata) = metadata {
             out.insert("metadata".into(), metadata);
         }
         out.insert("location".into(), self.location(range.0, range.1));

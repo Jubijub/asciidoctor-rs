@@ -63,7 +63,7 @@ fn respond(request: &Value) -> Value {
         }
         _ => {
             let parse = parse_document(contents, attributes);
-            asg::document(&parse.syntax(), contents)
+            asg::document(&parse, contents)
         }
     }
 }
