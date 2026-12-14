@@ -1116,3 +1116,12 @@ fn references_that_drop_their_line() {
     );
     assert_eq!(doc["blocks"][1]["inlines"][0]["value"], json!("A\nC"));
 }
+
+#[test]
+fn a_counter_on_a_locked_attribute_counts_from_its_value() {
+    let doc = full("{counter:max-include-depth:128} is one more than {max-include-depth}");
+    assert_eq!(
+        doc["blocks"][0]["inlines"][0]["value"],
+        json!("65 is one more than 64")
+    );
+}

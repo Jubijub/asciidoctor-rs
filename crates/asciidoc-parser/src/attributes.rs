@@ -87,6 +87,12 @@ impl Attributes {
         ] {
             attrs.values.insert(name.to_owned(), value.to_owned());
         }
+        // what the API sets in any case, which a document can't change (`Document#initialize`)
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+        for (name, value) in [("max-include-depth", "64"), ("user-home", home.as_str())] {
+            attrs.values.insert(name.to_owned(), value.to_owned());
+            attrs.locked.insert(name.to_owned());
+        }
         attrs
     }
 
@@ -204,11 +210,11 @@ impl Attributes {
     /// `Document#counter`: the next value of the counter `name` (starting at `seed`, or 1).
     pub fn counter(&mut self, name: &str, seed: Option<&str>) -> String {
         let locked = self.locked.contains(name);
-        let current = if locked {
-            self.counters.get(name).cloned()
-        } else {
-            self.values.get(name).filter(|v| !v.is_empty()).cloned()
-        };
+        // a locked attribute counts from its counter, or else from its value
+        let current = locked
+            .then(|| self.counters.get(name).cloned())
+            .flatten()
+            .or_else(|| self.values.get(name).filter(|v| !v.is_empty()).cloned());
         let next = match current {
             Some(current) => next_value(&current),
             None => match seed {

@@ -248,6 +248,9 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   from its first non-blank line to its last. The substitutions apply in the usual order,
   not in the order the attribute lists them. Callouts are looked for in each piece of text.
   An indented (literal) paragraph keeps its lines whatever its `subs`.
+* `max-include-depth` (64) and `user-home` (`$HOME`) are set and locked as the API sets
+  them (`Document#initialize`). A counter on a locked attribute counts from its counter,
+  or else from its value, and leaves the attribute as it is (`Document#counter`).
 * `{counter:name}` and `{set:name:value}` take effect in attribute entry values and block
   attribute lists too, once each (`sub_attributes` runs on them when they are read), so a
   `:seq: {counter:seq}` entry steps the counter.
@@ -503,7 +506,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 891 of 905 corpus files, 3201 of 3214 test suite inputs.
+  2026-12-14: 891 of 905 corpus files, 3205 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
