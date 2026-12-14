@@ -1583,7 +1583,25 @@ impl Lowering<'_> {
         let name = name.as_deref();
         let text = m
             .text()
-            .map(|t| self.inlines_with(&t.inlines(), true, replace));
+            .map(|t| self.inlines_with(&t.inlines(), true, replace))
+            .map(|text| {
+                // text taken from an attribute list is read on one line
+                // (`extract_attributes_from_text`)
+                let content = m.bracket_content().unwrap_or_default();
+                let list_char = if name == Some("mailto:") { ',' } else { '=' };
+                let compat = self.attributes.is_some_and(|a| {
+                    a.get("compat-mode", usize::from(m.syntax().text_range().start()))
+                        .is_some()
+                });
+                let whole = m
+                    .text()
+                    .is_some_and(|t| t.syntax().text() == content.as_str());
+                if !compat && content.contains(list_char) && !whole {
+                    one_line(text)
+                } else {
+                    text
+                }
+            });
         let (variant, target, inlines) = if m.is_xref() {
             let mut target = xref_refid(&raw, name.is_some());
             // a fragment that isn't an id but looks like reference text (a space or an
@@ -1841,11 +1859,14 @@ impl Lowering<'_> {
                 text
             }
             INLINE_IMAGE => {
+                // the attribute list is read on one line (`parse_attributes` with
+                // `unescape_input`)
                 if m.text().is_some() {
-                    return inlines();
+                    return one_line(inlines());
                 }
-                let list =
-                    crate::attrlist::AttrList::parse(&m.bracket_content().unwrap_or_default());
+                let list = crate::attrlist::AttrList::parse(
+                    &m.bracket_content().unwrap_or_default().replace('\n', " "),
+                );
                 match list.get("alt") {
                     Some(alt) => plain(alt.to_owned()),
                     None => plain(default_alt(&self.macro_target(m))),

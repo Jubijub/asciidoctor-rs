@@ -1094,3 +1094,13 @@ fn an_anchor_ending_a_section_title_gives_its_id() {
     assert_eq!(doc["blocks"][1]["title"][0]["value"], json!("C "));
     assert!(doc["blocks"][2].get("id").is_none());
 }
+
+#[test]
+fn text_read_from_an_attribute_list_is_on_one_line() {
+    let doc = full("https://e.com[Foo\nBar,role=x] https://e.com[Foo\nBar] image:t.png[A\nB]");
+    let inlines = &doc["blocks"][0]["inlines"];
+    assert_eq!(inlines[0]["inlines"][0]["value"], json!("Foo Bar"));
+    assert_eq!(inlines[2]["inlines"][0]["value"], json!("Foo\nBar"));
+    // the alt text of the image joins the space before it
+    assert_eq!(inlines[3]["value"], json!(" A B"));
+}
