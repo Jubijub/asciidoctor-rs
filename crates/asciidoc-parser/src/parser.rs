@@ -2317,7 +2317,7 @@ impl TextMap {
 }
 
 /// `sub_specialchars`: `&`, `<` and `>` as character references.
-fn escape_specialchars(text: &str) -> String {
+pub(crate) fn escape_specialchars(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

@@ -1032,3 +1032,20 @@ fn callouts_follow_the_line_comment_of_their_block() {
     // the document attribute doesn't count
     assert_eq!(doc["blocks"][2]["inlines"][0]["value"], json!("c ; <1>"));
 }
+
+#[test]
+fn the_doctitle_attribute_gives_the_document_title() {
+    let doc = full(":doctitle: The *Title*\n\ntext");
+    assert_eq!(doc["header"]["title"][0]["value"], json!("The "));
+    assert_eq!(doc["header"]["title"][1]["variant"], json!("strong"));
+    let doc = full("= Real\n:doctitle: Over\n\ntext");
+    assert_eq!(
+        doc["header"]["title"],
+        json!([{"name": "text", "type": "string", "value": "Over"}])
+    );
+    let doc = full("= Real\n:doctitle!:\n\ntext");
+    assert_eq!(
+        doc["header"]["title"],
+        json!([{"name": "text", "type": "string", "value": "Real"}])
+    );
+}

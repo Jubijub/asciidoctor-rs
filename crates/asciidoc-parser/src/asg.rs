@@ -109,7 +109,6 @@ fn header_attributes(
         let mut value = (!entry.is_unset()).then(|| entry.value());
         // The value as Asciidoctor stores it, which the parser worked out: special characters
         // escaped and attribute references substituted, or the content of `pass:[...]`.
-        // NOTE: it only reads the first line of a value that continues on the next ones.
         if let Some(v) = &mut value
             && let Some(Some(resolved)) =
                 entry_values.get(&usize::from(entry.syntax().text_range().start()))
@@ -407,18 +406,24 @@ impl Lowering<'_> {
                 header_attributes(&entries, &self.entry_values),
             );
         }
+        let doctitle = self.doctitle(header.as_ref(), &entries);
+        if header.as_ref().is_none_or(|h| h.title().is_none())
+            && let Some(title) = &doctitle
+        {
+            // the header is only the title the `doctitle` attribute gives
+            out.insert("header".into(), json!({ "title": title }));
+        }
         if let Some(header) = header {
             if let Some(title) = header.title() {
                 let mut h = Map::new();
-                h.insert(
-                    "title".into(),
-                    Value::Array(
-                        title
-                            .inlines()
-                            .map(|i| self.inlines(&i.inlines()))
-                            .unwrap_or_default(),
-                    ),
-                );
+                let title = match doctitle {
+                    Some(doctitle) => doctitle,
+                    None => title
+                        .inlines()
+                        .map(|i| self.inlines(&i.inlines()))
+                        .unwrap_or_default(),
+                };
+                h.insert("title".into(), Value::Array(title));
                 // the authors the header attributes give (`Document#authors`)
                 let authors: Vec<Value> = self
                     .authors
@@ -1549,7 +1554,60 @@ impl Lowering<'_> {
         if !has_macro {
             return None;
         }
-        let root = ast::InlineRoot::cast(parse.syntax())?;
+        let location = self.location(start_of(token), end_of(token));
+        Some(self.parsed_inlines(&parse, &location))
+    }
+
+    /// The title the `doctitle` attribute gives the document (`Parser.parse_document_header`),
+    /// from the attribute entries of its header or, without a document title, of the
+    /// metadata lines at its top; `None` when it keeps the title it has, or has none.
+    /// An entry above the document title replaces it; one below only when its value
+    /// differs from the title (with special characters escaped).
+    fn doctitle(
+        &self,
+        header: Option<&ast::Header>,
+        entries: &[ast::AttributeEntry],
+    ) -> Option<Vec<Value>> {
+        let entry = entries.iter().rev().find(|e| {
+            e.name()
+                .chars()
+                .filter(|&c| crate::lines::is_word_char(c) || c == '-')
+                .collect::<String>()
+                .eq_ignore_ascii_case("doctitle")
+        })?;
+        if entry.is_unset() {
+            return None;
+        }
+        let offset = usize::from(entry.syntax().text_range().start());
+        let value = match self.entry_values.get(&offset) {
+            Some(Some(stored)) => stored.clone(),
+            _ => entry.value(),
+        };
+        if value.is_empty() {
+            return None;
+        }
+        if let Some(title) = header.and_then(|h| h.title())
+            && usize::from(title.syntax().text_range().start()) < offset
+            && let Some(inlines) = title.inlines()
+            && crate::parser::escape_specialchars(&inlines.syntax().text().to_string()) == value
+        {
+            return None;
+        }
+        let context = crate::inline::Context {
+            subs: crate::inline::Subs::NORMAL,
+            ..Default::default()
+        };
+        let parse = crate::parser::parse_inline_in(&value, context);
+        let (s, e) = content_range(entry.syntax())?;
+        Some(self.parsed_inlines(&parse, &self.location(s, e)))
+    }
+
+    /// The inlines of `parse` (text parsed as inline markup on its own), with the `location`
+    /// of the text they come from.
+    fn parsed_inlines(&self, parse: &crate::Parse, location: &Value) -> Vec<Value> {
+        let Some(root) = ast::InlineRoot::cast(parse.syntax()) else {
+            return Vec::new();
+        };
         let lx = Lowering {
             index: LineIndex::new(&parse.source),
             book: self.book,
@@ -1567,7 +1625,6 @@ impl Lowering<'_> {
         };
         let mut values = lx.inlines(&root.inlines());
         self.footnotes.replace(lx.footnotes.take());
-        let location = self.location(start_of(token), end_of(token));
         fn relocate(v: &mut Value, location: &Value) {
             match v {
                 Value::Object(o) => {
@@ -1580,8 +1637,8 @@ impl Lowering<'_> {
                 _ => {}
             }
         }
-        values.iter_mut().for_each(|v| relocate(v, &location));
-        Some(values)
+        values.iter_mut().for_each(|v| relocate(v, location));
+        values
     }
 
     /// Lowers the macros the ASG has no node for to the text HTML shows: the alt text of an

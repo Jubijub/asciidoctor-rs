@@ -251,6 +251,11 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
 * `{counter:name}` and `{set:name:value}` take effect in attribute entry values and block
   attribute lists too, once each (`sub_attributes` runs on them when they are read), so a
   `:seq: {counter:seq}` entry steps the counter.
+* The `doctitle` attribute gives the document its title (`parse_document_header`): set in
+  the attribute entries at the top of a document without a title, it makes a header of its
+  own; set above the document title, it replaces it; set below it, it replaces it when its
+  value differs from the title with special characters escaped. The title is its stored
+  value, with the normal substitutions; its nodes have the location of the entry.
 * A block image gets the `imagesdir` in effect where it is as an attribute, unless it has its
   own (`next_block`, `Parse::imagesdir`).
 * A listing, source or literal block (delimited, or a paragraph with that style) lays out its
@@ -471,7 +476,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 884 of 905 corpus files, 3190 of 3214 test suite inputs.
+  2026-12-14: 885 of 905 corpus files, 3193 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
