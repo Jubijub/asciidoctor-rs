@@ -772,3 +772,27 @@ fn list_item_lines_lose_their_common_indentation() {
     // only when the first of the lines is indented
     assert_eq!(principal("* x\ny\n  z"), json!([text("x\ny\n  z")]));
 }
+
+#[test]
+fn header_lines_set_attributes() {
+    let doc = full(
+        "= The Title\nKismet R. Lee <k@x.org>; B_C Steppenwolf\nv8.3, July 29, 2025: Summer\n\n\
+         {doctitle}: {author} {firstname} {middlename} {lastname} {authorinitials} \
+         {author_2} {authorcount} {revnumber} {revdate} {revremark}",
+    );
+    assert_eq!(
+        doc["blocks"][0]["inlines"],
+        json!([text(
+            "The Title: Kismet R. Lee Kismet R. Lee KRL B C Steppenwolf 2 8.3 \
+             July 29, 2025 Summer"
+        )])
+    );
+    assert_eq!(doc["header"]["authors"][0]["address"], json!("k@x.org"));
+    assert_eq!(
+        doc["header"]["authors"][1]["fullname"],
+        json!("B C Steppenwolf")
+    );
+    let doc = full("= T\n:author: Kismet Lee\n\n{firstname} {lastname}");
+    assert_eq!(doc["blocks"][0]["inlines"], json!([text("Kismet Lee")]));
+    assert_eq!(doc["header"]["authors"][0]["initials"], json!("KL"));
+}

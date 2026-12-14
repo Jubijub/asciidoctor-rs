@@ -12,6 +12,7 @@ use rowan::{Checkpoint, GreenNode};
 
 use crate::attributes::Attributes;
 use crate::attrlist::AttrList;
+use crate::header;
 use crate::include::{self, Includes, SourceMap};
 use crate::inline::{self, Inline};
 use crate::lines::{self, DelimiterKind, DelimiterLine, DlistLine, ListItemLine, SectionTitleLine};
@@ -40,6 +41,9 @@ pub struct Parse {
     /// The value each attribute entry sets, by the offset of the entry, its attribute
     /// references substituted (`None`: it unsets).
     pub entry_values: HashMap<usize, Option<String>>,
+    /// The authors, from the attributes the header leaves (the author line, or the `author`
+    /// and `authors` attribute entries).
+    pub authors: Vec<crate::header::Author>,
     /// The text of the tree: the source, with the included text spliced in.
     pub source: String,
     /// Where the pieces of `source` inserted by include directives come from.
@@ -100,6 +104,7 @@ fn parse_expanded(
     };
     p.sink.start(DOCUMENT, 0);
     p.header();
+    let authors = header::authors(&p.attributes);
     let doctype = p.attributes.get("doctype").unwrap_or("article").to_owned();
     p.blocks(Ctx {
         sections: Some(None),
@@ -119,6 +124,7 @@ fn parse_expanded(
         section_levels,
         reference_values,
         entry_values,
+        authors,
         source: text,
         source_map: map,
     }
@@ -153,6 +159,7 @@ pub(crate) fn parse_inline_in(src: &str, context: inline::Context) -> Parse {
         section_levels: HashMap::new(),
         reference_values,
         entry_values: HashMap::new(),
+        authors: Vec::new(),
         source: src.to_owned(),
         source_map: SourceMap::default(),
     }
@@ -325,6 +332,15 @@ impl<'s> Parser<'s> {
             self.sink.start(HEADER, start.offset);
             self.metadata(k);
             self.sink.start(DOCUMENT_TITLE, first.offset);
+            let title = match &atx {
+                Some(title) => &first.text[title.title.clone()],
+                None => first.text,
+            };
+            // `doctitle`, unless set already (`parse_document_header`)
+            if self.attributes.get("doctitle").is_none() {
+                let value = self.attributes.substitute(title);
+                self.attributes.set_from_document("doctitle", Some(&value));
+            }
             match &atx {
                 Some(title) => {
                     self.heading_tokens(first, title);
@@ -335,6 +351,7 @@ impl<'s> Parser<'s> {
             self.sink.finish();
             self.sink.eol();
             self.header_entries();
+            let mut implicit = Vec::new();
             if self.peek().is_some_and(|l| !l.text.is_empty()) {
                 let l = self.peek().unwrap();
                 self.sink.start(AUTHOR_LINE, l.offset);
@@ -342,6 +359,8 @@ impl<'s> Parser<'s> {
                 self.sink.finish();
                 self.sink.eol();
                 self.i += 1;
+                implicit = header::process_authors(l.text, false, true);
+                self.set_header_attributes(&implicit);
                 self.header_entries();
                 if self.peek().is_some_and(|l| !l.text.is_empty()) {
                     let l = self.peek().unwrap();
@@ -350,9 +369,11 @@ impl<'s> Parser<'s> {
                     self.sink.finish();
                     self.sink.eol();
                     self.i += 1;
+                    self.set_header_attributes(&header::revision(l.text));
                     self.header_entries();
                 }
             }
+            self.author_attributes(&implicit);
             self.sink.finish();
         } else if lines::attribute_entry(start.text).is_some() {
             // A header without a title: the attribute entries at the top of the document.
@@ -372,7 +393,67 @@ impl<'s> Parser<'s> {
                     _ => break,
                 }
             }
+            self.author_attributes(&[]);
             self.sink.finish();
+        } else {
+            self.author_attributes(&[]);
+        }
+    }
+
+    /// Sets the attributes derived from a header line, those not set already, with their
+    /// attribute references substituted (`apply_header_subs`).
+    fn set_header_attributes(&mut self, derived: &[(String, String)]) {
+        for (name, value) in derived {
+            if name == "authorcount" {
+                if value != "0" {
+                    self.attributes.set_from_document(name, Some(value));
+                }
+                continue;
+            }
+            if self.attributes.get(name).is_none() {
+                let value = self.attributes.substitute(value);
+                self.attributes.set_from_document(name, Some(&value));
+            }
+        }
+    }
+
+    /// The author attributes from an `author` or `authors` attribute entry that differs from
+    /// the author line (`implicit`), as `parse_header_metadata` gives them.
+    fn author_attributes(&mut self, implicit: &[(String, String)]) {
+        let get = |name: &str| {
+            implicit
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let author = self.attributes.get("author").map(str::to_owned);
+        let authors = self.attributes.get("authors").map(str::to_owned);
+        let mut derived = match (author, authors) {
+            (Some(author), _) if Some(author.as_str()) != get("author") => {
+                let mut derived = header::process_authors(&author, true, false);
+                if self.attributes.get("authorinitials") != get("authorinitials") {
+                    derived.retain(|(k, _)| k != "authorinitials");
+                }
+                derived
+            }
+            (_, Some(authors)) if Some(authors.as_str()) != get("authors") => {
+                header::process_authors(&authors, true, true)
+            }
+            _ => return,
+        };
+        if derived.iter().any(|(k, v)| k == "authorcount" && v == "0") {
+            return;
+        }
+        if self.attributes.get("email").is_none()
+            && let Some(email) = derived
+                .iter()
+                .find(|(k, _)| k == "email_1")
+                .map(|(_, v)| v.clone())
+        {
+            derived.push(("email".to_owned(), email));
+        }
+        for (name, value) in derived {
+            self.attributes.set_from_document(&name, Some(&value));
         }
     }
 

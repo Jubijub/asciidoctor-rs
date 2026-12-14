@@ -214,6 +214,7 @@ pub fn document(parse: &crate::Parse) -> Value {
         entry_values: parse.entry_values.clone(),
         footnotes: Default::default(),
         callouts: Default::default(),
+        authors: parse.authors.clone(),
     };
     lx.document(&doc)
 }
@@ -229,6 +230,7 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         entry_values: Default::default(),
         footnotes: Default::default(),
         callouts: Default::default(),
+        authors: Vec::new(),
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
@@ -250,6 +252,8 @@ struct Lowering<'s> {
     footnotes: std::cell::RefCell<std::collections::HashMap<String, Vec<Value>>>,
     /// The callouts found in verbatim blocks, for the callout lists.
     callouts: std::cell::RefCell<Callouts>,
+    /// `Parse::authors`.
+    authors: Vec<crate::Author>,
 }
 
 /// The callouts of the document, as Asciidoctor's `Callouts` registers them: by callout list,
@@ -353,21 +357,29 @@ impl Lowering<'_> {
                             .unwrap_or_default(),
                     ),
                 );
-                // An `author` (or else `authors`) entry overrides the author line
-                // (`Parser.parse_header_metadata`).
-                let entry = |name: &str| {
-                    entries
-                        .iter()
-                        .rev()
-                        .find(|e| e.name() == name)
-                        .filter(|e| !e.is_unset())
-                        .map(|e| e.value())
-                };
-                let author_text = entry("author")
-                    .or_else(|| entry("authors"))
-                    .or_else(|| header.author_line().map(|a| a.text()));
-                if let Some(text) = author_text {
-                    h.insert("authors".into(), Value::Array(authors(&text)));
+                // the authors the header attributes give (`Document#authors`)
+                let authors: Vec<Value> = self
+                    .authors
+                    .iter()
+                    .map(|a| {
+                        let mut author = Map::new();
+                        for (key, value) in [
+                            ("fullname", &a.name),
+                            ("initials", &a.initials),
+                            ("firstname", &a.firstname),
+                            ("middlename", &a.middlename),
+                            ("lastname", &a.lastname),
+                            ("address", &a.email),
+                        ] {
+                            if let Some(value) = value {
+                                author.insert(key.into(), json!(value));
+                            }
+                        }
+                        Value::Object(author)
+                    })
+                    .collect();
+                if !authors.is_empty() {
+                    h.insert("authors".into(), Value::Array(authors));
                 }
                 if let Some((s, e)) = content_range(header.syntax()) {
                     h.insert("location".into(), self.location(s, e));
@@ -1321,6 +1333,7 @@ impl Lowering<'_> {
             entry_values: Default::default(),
             footnotes: std::cell::RefCell::new(self.footnotes.take()),
             callouts: Default::default(),
+            authors: Vec::new(),
         };
         let mut values = lx.inlines(&root.inlines());
         self.footnotes.replace(lx.footnotes.take());
@@ -1649,62 +1662,4 @@ fn kbd_keys(keys: &str) -> Vec<String> {
         }
         _ => vec![keys.to_owned()],
     }
-}
-
-/// Parses an author line (`AuthorInfoLineRx`, `Parser.process_authors`): authors separated
-/// by `;`, each `First [Middle] [Last] [<email>]`.
-fn authors(line: &str) -> Vec<Value> {
-    line.split(';')
-        .map(str::trim)
-        .filter(|a| !a.is_empty())
-        .map(|entry| {
-            let (names, address) = match entry.find('<') {
-                Some(i) if entry.ends_with('>') => {
-                    (entry[..i].trim(), Some(&entry[i + 1..entry.len() - 1]))
-                }
-                _ => (entry, None),
-            };
-            let parts: Vec<String> = names
-                .split_whitespace()
-                .map(|p| p.replace('_', " "))
-                .collect();
-            let mut out = Map::new();
-            let (first, middle, last) = match parts.len() {
-                0 => (None, None, None),
-                1 => (Some(parts[0].clone()), None, None),
-                2 => (Some(parts[0].clone()), None, Some(parts[1].clone())),
-                3 => (
-                    Some(parts[0].clone()),
-                    Some(parts[1].clone()),
-                    Some(parts[2].clone()),
-                ),
-                // More than three names: Asciidoctor keeps the whole line as the first name.
-                _ => (Some(parts.join(" ")), None, None),
-            };
-            let fullname = [&first, &middle, &last]
-                .iter()
-                .filter_map(|p| p.as_deref())
-                .collect::<Vec<_>>()
-                .join(" ");
-            let initials: String = [&first, &middle, &last]
-                .iter()
-                .filter_map(|p| p.as_deref()?.chars().next())
-                .collect();
-            out.insert("fullname".into(), json!(fullname));
-            out.insert("initials".into(), json!(initials));
-            if let Some(f) = first {
-                out.insert("firstname".into(), json!(f));
-            }
-            if let Some(m) = middle {
-                out.insert("middlename".into(), json!(m));
-            }
-            if let Some(l) = last {
-                out.insert("lastname".into(), json!(l));
-            }
-            if let Some(a) = address {
-                out.insert("address".into(), json!(a));
-            }
-            Value::Object(out)
-        })
-        .collect()
 }

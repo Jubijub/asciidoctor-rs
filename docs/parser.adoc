@@ -26,6 +26,7 @@ crates/
 │   │   ├── sink.rs                # tree builder that puts the trivia back in place
 │   │   ├── attributes.rs          # document attributes (API vs document, references)
 │   │   ├── attrlist.rs            # attribute lists ([style#id.role%opt,a,b=c])
+│   │   ├── header.rs              # attributes derived from the author and revision lines
 │   │   ├── ast.rs                 # typed view of the tree (Document, Section, List, ...)
 │   │   └── asg.rs                 # lowering to the ASG JSON, with locations
 │   ├── tests/
@@ -198,6 +199,15 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   item, not to the nested item before it.
 * After a blank line in a list item, an indented line starts a literal paragraph that runs to
   the next blank line or list continuation, even over list item lines.
+* The header lines set attributes, those not set already, their references substituted
+  (`parse_document_header`, `parse_header_metadata`): the title `doctitle`, the author line
+  `author`, `firstname`, `middlename`, `lastname`, `authorinitials`, `email` (`_2`, ... for
+  the next authors, `_1` too when there are several), `authors` and `authorcount`
+  (`Parser.process_authors`), the revision line `revnumber`, `revdate`, `revremark`
+  (`RevisionInfoLineRx`); an `author` or `authors` entry that differs from the author line
+  sets them from its value (`header.rs`).
+  The ASG header's `authors` come from these attributes (`Document#authors`,
+  `Parse::authors`); the ASG `attributes` leave them out, as the TCK expects.
 * The lines of a list item's text after the item line are a block of their own in
   `Parser.parse_list_item` (`next_block`), folded into the text: if the first of them is
   indented, their common indentation goes (`adjust_indentation!`). The tree has it as
@@ -395,9 +405,8 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 733 of 905 corpus files, 3165 of 3214 test suite inputs.
-  The main remaining causes: tables, block metadata (captions, `imagesdir`), the attributes
-  derived from the header (`doctitle`, `firstname`, `revnumber`...).
+  2026-12-13: 738 of 905 corpus files, 3165 of 3214 test suite inputs.
+  The main remaining causes: tables, block metadata (captions, `imagesdir`).
 
 === Not implemented yet
 

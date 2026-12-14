@@ -22,6 +22,7 @@ pub mod asg;
 pub mod ast;
 pub mod attributes;
 pub mod attrlist;
+mod header;
 pub mod include;
 mod inline;
 pub mod lines;
@@ -32,6 +33,7 @@ pub mod subs;
 pub mod syntax;
 
 pub use attributes::Attributes;
+pub use header::Author;
 pub use include::{FsLoader, Includes, Loader};
 pub use parser::{Parse, parse_document, parse_document_with_includes, parse_inline};
 pub use preprocessor::{Diagnostic, Severity, preprocess};
