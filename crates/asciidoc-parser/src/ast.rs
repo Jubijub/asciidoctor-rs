@@ -168,6 +168,11 @@ pub struct BlockMetadata {
 impl Block {
     /// The block attribute lines, anchors and titles in front of the block.
     pub fn metadata(&self) -> BlockMetadata {
+        self.metadata_with(&raw_text)
+    }
+
+    /// [`Self::metadata`], with `text` giving the text of the attribute lists.
+    pub fn metadata_with(&self, text: TokenText<'_>) -> BlockMetadata {
         let mut meta = BlockMetadata::default();
         for element in self.syntax().children_with_tokens() {
             if !is_metadata_element(&element) {
@@ -178,7 +183,7 @@ impl Block {
             };
             match child.kind() {
                 BLOCK_ATTRIBUTE_LINE => {
-                    let list = BlockAttributeLine(child).attributes();
+                    let list = BlockAttributeLine(child).attributes_with(text);
                     let sh = list.shorthand();
                     if sh.style.is_some() {
                         meta.shorthand.style = sh.style;
@@ -347,8 +352,27 @@ fn heading_level(node: &SyntaxNode) -> usize {
 
 impl BlockAttributeLine {
     pub fn attributes(&self) -> AttrList {
-        AttrList::parse(token(&self.0, ATTRLIST).as_ref().map_or("", |t| t.text()))
+        self.attributes_with(&raw_text)
     }
+
+    /// The attributes, with `text` giving the text of the attribute list (its attribute
+    /// references substituted, as Asciidoctor does before parsing it).
+    pub fn attributes_with(&self, text: TokenText<'_>) -> AttrList {
+        AttrList::parse(
+            &token(&self.0, ATTRLIST)
+                .as_ref()
+                .map_or(String::new(), text),
+        )
+    }
+}
+
+/// Gives the text of a token as it is to be read: as written ([`raw_text`]), or with its
+/// attribute references substituted (`Parse::reference_values`).
+pub type TokenText<'a> = &'a dyn Fn(&SyntaxToken) -> String;
+
+/// The text of a token as written.
+pub fn raw_text(token: &SyntaxToken) -> String {
+    token.text().to_owned()
 }
 
 impl BlockAnchor {
@@ -566,11 +590,25 @@ impl BlockMacro {
     }
 
     pub fn target(&self) -> Option<String> {
-        token(&self.0, MACRO_TARGET).map(|t| t.text().to_owned())
+        self.target_with(&raw_text)
     }
 
     pub fn attributes(&self) -> AttrList {
-        AttrList::parse(token(&self.0, ATTRLIST).as_ref().map_or("", |t| t.text()))
+        self.attributes_with(&raw_text)
+    }
+
+    /// The target, with `text` giving the text of its token.
+    pub fn target_with(&self, text: TokenText<'_>) -> Option<String> {
+        token(&self.0, MACRO_TARGET).as_ref().map(text)
+    }
+
+    /// The attributes, with `text` giving the text of the attribute list.
+    pub fn attributes_with(&self, text: TokenText<'_>) -> AttrList {
+        AttrList::parse(
+            &token(&self.0, ATTRLIST)
+                .as_ref()
+                .map_or(String::new(), text),
+        )
     }
 }
 

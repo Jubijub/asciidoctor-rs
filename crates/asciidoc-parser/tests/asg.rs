@@ -694,3 +694,25 @@ fn macros_in_attribute_values_are_found() {
         json!([text("see "), link, text("Note. now")])
     );
 }
+
+#[test]
+fn block_attribute_lists_substitute_references_and_merge_like_asciidoctor() {
+    let doc = full(
+        ":r: big\n:u: http://x\n\n[.{r},role=b]\ntext\n\n\
+         [.r]\nimage::{u}/my_cool-pic.png[role=s,opts=inline]\n\n[A tiger]\nimage::x.png[]",
+    );
+    assert_eq!(doc["blocks"][0]["metadata"]["roles"], json!(["b", "big"]));
+    let image = &doc["blocks"][1];
+    assert_eq!(image["target"], json!("http://x/my_cool-pic.png"));
+    assert_eq!(image["metadata"]["roles"], json!(["s"]));
+    assert_eq!(image["metadata"]["options"], json!(["inline"]));
+    assert_eq!(image["metadata"]["attributes"]["alt"], json!("my cool pic"));
+    assert_eq!(
+        image["metadata"]["attributes"]["default-alt"],
+        json!("my cool pic")
+    );
+    assert_eq!(
+        doc["blocks"][2]["metadata"]["attributes"]["alt"],
+        json!("A tiger")
+    );
+}

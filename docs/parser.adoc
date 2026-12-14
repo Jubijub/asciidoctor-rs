@@ -209,6 +209,17 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   `$1: source`); quote and verse blocks name `$2`, `$3` `attribution` and `citetitle`; image
   macros name their positional attributes `alt`, `width`, `height` (video: `poster`, `width`,
   `height`).
+* Block attribute lists, and the targets and attribute lists of block macros, have their
+  attribute references substituted before they're parsed (`[.{role}]`, `image::{uri}[]`).
+  The tree keeps them as written; the parser records the substituted text by token in
+  `Parse::reference_values`, and the AST reads it through `Block::metadata_with`.
+* The shorthand of the first positional attribute (`parse_style_attribute`) only applies
+  when it has no space (`[A tiger.png]` is a style); its id wins over a named `id`, its roles
+  and options come after a named `role` and `options`.
+  The attributes of a block macro go in with those of its attribute lines: a `role` there
+  replaces the roles, options add up.
+* A block image without `alt` gets the style of its attribute line, or the file name without
+  extension, `_` and `-` as spaces (also as `default-alt`).
 
 === Where the spec disagrees with Asciidoctor
 
@@ -363,7 +374,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 653 of 905 corpus files, 3125 of 3214 test suite inputs.
+  2026-12-13: 674 of 905 corpus files, 3145 of 3214 test suite inputs.
   The main remaining causes: tables, block metadata (image `alt`, captions), checklists, hard line breaks.
 
 === Not implemented yet

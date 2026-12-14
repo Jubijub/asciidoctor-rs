@@ -32,7 +32,10 @@ pub struct Parse {
     pub section_levels: HashMap<usize, usize>,
     /// What each attribute reference in inline text gives, by the offset of its token, with
     /// the attributes in effect where it is (may be [`crate::attributes::DROP`]). A reference
-    /// that isn't there stays as written.
+    /// that isn't there stays as written. Also, by the offset of their token, the attribute
+    /// lists of block attribute lines and block macros and the targets of block macros that
+    /// hold references, with these substituted (Asciidoctor substitutes them before it parses
+    /// the list).
     pub reference_values: HashMap<usize, String>,
     /// The value each attribute entry sets, by the offset of the entry, its attribute
     /// references substituted (`None`: it unsets).
@@ -613,7 +616,7 @@ impl<'s> Parser<'s> {
                 meta.any = true;
             } else if let Some(r) = lines::block_attribute_list(text) {
                 meta.any = true;
-                let shorthand = AttrList::parse(&text[r]).shorthand();
+                let shorthand = AttrList::parse(&self.attributes.substitute(&text[r])).shorthand();
                 if shorthand.style.is_some() {
                     meta.style = shorthand.style;
                 }
@@ -697,6 +700,7 @@ impl<'s> Parser<'s> {
                 self.tok(R_BRACKET, l, inner.end..text.len());
             } else if let Some(inner) = lines::block_attribute_list(text) {
                 self.sink.start(BLOCK_ATTRIBUTE_LINE, l.offset);
+                self.record_substituted(l, inner.clone());
                 self.tok(L_BRACKET, l, 0..1);
                 self.tok(ATTRLIST, l, inner.clone());
                 self.tok(R_BRACKET, l, inner.end..text.len());
@@ -711,6 +715,18 @@ impl<'s> Parser<'s> {
             self.i += 1;
         }
         checkpoint
+    }
+
+    /// Records the text of `range` in line `l` with its attribute references substituted, if
+    /// it has any (see `Parse::reference_values`).
+    fn record_substituted(&mut self, l: Line<'s>, range: Range<usize>) {
+        let text = &l.text[range.clone()];
+        if text.contains('{') {
+            let value = self.attributes.substitute(text);
+            if value != text {
+                self.reference_values.insert(l.offset + range.start, value);
+            }
+        }
     }
 
     fn start_block(
@@ -805,8 +821,10 @@ impl<'s> Parser<'s> {
             self.start_block(checkpoint, BLOCK_MACRO, b);
             self.tok(MACRO_NAME, b, m.name.clone());
             if let Some(target) = m.target {
+                self.record_substituted(b, target.clone());
                 self.tok(MACRO_TARGET, b, target);
             }
+            self.record_substituted(b, m.attrlist.clone());
             self.tok(L_BRACKET, b, m.attrlist.start - 1..m.attrlist.start);
             self.tok(ATTRLIST, b, m.attrlist.clone());
             self.tok(R_BRACKET, b, m.attrlist.end..text.len());

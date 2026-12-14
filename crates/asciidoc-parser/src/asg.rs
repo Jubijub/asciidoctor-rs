@@ -417,7 +417,7 @@ impl Lowering<'_> {
             .take_while(|(b, ..)| !matches!(b, Block::Section(_)))
             .count();
         let is_intro = |b: &Block| {
-            let style = b.metadata().shorthand.style;
+            let style = b.metadata_with(&|t| self.token_text(t)).shorthand.style;
             style.as_deref() == Some("partintro")
                 || matches!(b, Block::Delimited(d) if d.delimiter_kind().is_some_and(|k| {
                     k.block_context(style.as_deref()) == "open"
@@ -452,7 +452,7 @@ impl Lowering<'_> {
     }
 
     fn block(&self, block: &Block) -> Option<(Value, (usize, usize))> {
-        let meta = block.metadata();
+        let meta = block.metadata_with(&|t| self.token_text(t));
         let style = meta.shorthand.style.clone();
         let range = self.own_range(block)?;
         let mut out = Map::new();
@@ -675,7 +675,7 @@ impl Lowering<'_> {
                 set(&mut out, "name", json!(m.name()));
                 set(&mut out, "type", json!("block"));
                 set(&mut out, "form", json!("macro"));
-                if let Some(target) = m.target() {
+                if let Some(target) = m.target_with(&|t| self.token_text(t)) {
                     set(&mut out, "target", json!(target));
                 }
             }
@@ -695,7 +695,11 @@ impl Lowering<'_> {
                     "video" => &["poster", "width", "height"],
                     _ => &[],
                 };
-                (names, Some((m.attributes(), m.target())))
+                let text = |t: &SyntaxToken| self.token_text(t);
+                (
+                    names,
+                    Some((m.attributes_with(&text), m.target_with(&text))),
+                )
             }
             _ if matches!(style.as_deref(), Some("quote" | "verse")) => {
                 (&["attribution", "citetitle"], None)
@@ -703,6 +707,26 @@ impl Lowering<'_> {
             _ => (&[], None),
         };
         let mut metadata = self.metadata(&meta, positional_names, macro_attrs);
+        if let Block::BlockMacro(m) = block
+            && m.name() == "image"
+            && let Some(attributes) = metadata
+                .as_mut()
+                .and_then(|m| m["attributes"].as_object_mut())
+            && !attributes.contains_key("alt")
+        {
+            // the style of the attribute line, or the file name (`next_block`)
+            match &meta.shorthand.style {
+                Some(style) => {
+                    attributes.insert("alt".into(), json!(style));
+                }
+                None => {
+                    let target = m.target_with(&|t| self.token_text(t));
+                    let alt = default_alt(&target.unwrap_or_default());
+                    attributes.insert("alt".into(), json!(alt));
+                    attributes.insert("default-alt".into(), json!(alt));
+                }
+            }
+        }
         let attribution = match block {
             Block::MarkdownQuote(q) => q.attribution(),
             Block::QuotedParagraph(q) => q.attribution(),
@@ -740,7 +764,8 @@ impl Lowering<'_> {
         let mut attributes = Map::new();
         let named_from = |attributes: &mut Map<String, Value>,
                           list: &crate::attrlist::AttrList,
-                          first: usize| {
+                          first: usize,
+                          positional_names: &[&str]| {
             for (n, value) in list.positional.iter().enumerate() {
                 let Some(value) = value else { continue };
                 if n == 0 && first == 1 {
@@ -763,18 +788,33 @@ impl Lowering<'_> {
         };
         match &macro_attrs {
             Some((list, target)) => {
-                named_from(&mut attributes, list, 0);
+                // the attributes of the attribute lines, then those of the macro
+                named_from(&mut attributes, &meta.attributes, 1, &[]);
+                named_from(&mut attributes, list, 0, positional_names);
                 if let Some(target) = target {
                     attributes.insert("target".into(), json!(target));
                 }
             }
-            None => named_from(&mut attributes, &meta.attributes, 1),
+            None => named_from(&mut attributes, &meta.attributes, 1, positional_names),
         }
         let sh = &meta.shorthand;
-        if attributes.is_empty() && sh.roles.is_empty() && sh.options.is_empty() {
+        let (mut roles, mut options) = (sh.roles.clone(), sh.options.clone());
+        if let Some((list, _)) = &macro_attrs {
+            // the attributes of a block macro go in with those of its attribute lines: a
+            // `role` replaces the roles, options add up
+            if let Some(role) = list.get("role") {
+                roles = role.split_whitespace().map(str::to_owned).collect();
+            }
+            for option in list.named_options() {
+                if !options.contains(&option) {
+                    options.push(option);
+                }
+            }
+        }
+        if attributes.is_empty() && roles.is_empty() && options.is_empty() {
             return None;
         }
-        Some(json!({ "attributes": attributes, "options": sh.options, "roles": sh.roles }))
+        Some(json!({ "attributes": attributes, "options": options, "roles": roles }))
     }
 
     fn list_item(&self, item: &ast::ListItem, variant: ast::ListVariant) -> Value {
@@ -1060,6 +1100,15 @@ impl Lowering<'_> {
     }
 
     /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
+    /// The text of a token, with its attribute references substituted if the parser recorded
+    /// that (`Parse::reference_values`).
+    fn token_text(&self, token: &SyntaxToken) -> String {
+        self.reference_values
+            .get(&start_of(token))
+            .cloned()
+            .unwrap_or_else(|| token.text().to_owned())
+    }
+
     /// The target of a macro, attribute references resolved, as the macro sees it.
     fn macro_target(&self, m: &ast::InlineMacro) -> String {
         let raw: String = m

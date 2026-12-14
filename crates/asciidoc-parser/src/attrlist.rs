@@ -63,27 +63,63 @@ impl AttrList {
     }
 
     /// The style, id, roles and options, from the shorthand of the first positional value
-    /// and from the `id`, `role`, `options`/`opts` named values.
+    /// and from the `id`, `role`, `options`/`opts` named values (`parse_style_attribute`): the
+    /// shorthand id wins over the named one, its roles and options come after the named
+    /// ones. A first positional value with a space in it is a style, not a shorthand.
     pub fn shorthand(&self) -> Shorthand {
-        let mut sh = Shorthand::default();
+        let mut sh = Shorthand {
+            id: self.get("id").map(str::to_owned),
+            roles: self
+                .get("role")
+                .map(|r| r.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            options: self.named_options(),
+            ..Default::default()
+        };
         if let Some(Some(first)) = self.positional.first() {
-            parse_shorthand(first, &mut sh);
-        }
-        if let Some(id) = self.get("id") {
-            sh.id = Some(id.to_owned());
-        }
-        if let Some(roles) = self.get("role") {
-            sh.roles.extend(roles.split_whitespace().map(str::to_owned));
-        }
-        if let Some(opts) = self.get("options").or_else(|| self.get("opts")) {
-            sh.options.extend(
-                opts.split(',')
-                    .map(str::trim)
-                    .filter(|o| !o.is_empty())
-                    .map(str::to_owned),
-            );
+            if first.contains(' ') {
+                sh.style = Some(first.clone());
+            } else {
+                let mut parsed = Shorthand::default();
+                parse_shorthand(first, &mut parsed);
+                sh.style = parsed.style;
+                if parsed.id.is_some() {
+                    sh.id = parsed.id;
+                }
+                sh.roles.extend(parsed.roles);
+                for option in parsed.options {
+                    if !sh.options.contains(&option) {
+                        sh.options.push(option);
+                    }
+                }
+            }
         }
         sh
+    }
+
+    /// The options the `options` and `opts` named values set, in order.
+    pub fn named_options(&self) -> Vec<String> {
+        let mut options: Vec<String> = Vec::new();
+        for (name, value) in &self.named {
+            if name != "options" && name != "opts" {
+                continue;
+            }
+            let values: Vec<String> = if value.contains(',') {
+                value
+                    .replace(' ', "")
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                vec![value.clone()]
+            };
+            for option in values {
+                if !option.is_empty() && !options.contains(&option) {
+                    options.push(option);
+                }
+            }
+        }
+        options
     }
 }
 
@@ -202,9 +238,17 @@ mod tests {
         let sh = AttrList::parse("quote#id.r1.r2%o1,role=r3").shorthand();
         assert_eq!(sh.style.as_deref(), Some("quote"));
         assert_eq!(sh.id.as_deref(), Some("id"));
-        assert_eq!(sh.roles, ["r1", "r2", "r3"]);
+        // the named role comes first, as in Asciidoctor
+        assert_eq!(sh.roles, ["r3", "r1", "r2"]);
         assert_eq!(sh.options, ["o1"]);
         assert_eq!(AttrList::parse(".role").shorthand().style, None);
+        // with a space, the first value is a style, not a shorthand
+        let sh = AttrList::parse("A tiger.png").shorthand();
+        assert_eq!(sh.style.as_deref(), Some("A tiger.png"));
+        assert!(sh.roles.is_empty());
+        let sh = AttrList::parse(r#"#a,id=b,options="x, y""#).shorthand();
+        assert_eq!(sh.id.as_deref(), Some("a"));
+        assert_eq!(sh.options, ["x", "y"]);
     }
 
     #[test]
