@@ -1082,3 +1082,15 @@ fn a_setext_document_title_implies_compat_mode() {
     let doc = full("Title\n=====\n\n'emphasis'\n");
     assert_eq!(doc["blocks"][0]["inlines"][0]["variant"], json!("emphasis"));
 }
+
+#[test]
+fn an_anchor_ending_a_section_title_gives_its_id() {
+    let doc = full("== Install [[installation]]\n\n[#z]\n== C [[c]]\n\n[id=]\n== E\n");
+    let install = &doc["blocks"][0];
+    assert_eq!(install["id"], json!("installation"));
+    assert_eq!(install["title"][0]["value"], json!("Install"));
+    // the block's own id wins, and the anchor stays in the title
+    assert_eq!(doc["blocks"][1]["id"], json!("z"));
+    assert_eq!(doc["blocks"][1]["title"][0]["value"], json!("C "));
+    assert!(doc["blocks"][2].get("id").is_none());
+}

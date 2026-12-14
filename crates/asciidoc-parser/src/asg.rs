@@ -331,12 +331,27 @@ impl Refs {
                 continue;
             };
             let meta = block.metadata();
-            let Some(id) = meta
+            let title_inlines = match &block {
+                Block::Section(s) => s.title().and_then(|t| t.inlines()),
+                Block::DiscreteHeading(h) => h.inlines(),
+                _ => None,
+            };
+            let own_id = meta
                 .shorthand
                 .id
                 .clone()
                 .or_else(|| meta.attributes.get("id").map(str::to_owned))
-            else {
+                .filter(|id| !id.is_empty());
+            if own_id.is_none()
+                && let Some(inlines) = &title_inlines
+                && let Some((id, reftext)) = title_anchor(inlines)
+            {
+                let text = inlines.syntax().text().to_string();
+                let title = text[..text.rfind(" [[").unwrap_or(text.len())].to_owned();
+                add(id, reftext.or(Some(title)));
+                continue;
+            }
+            let Some(id) = own_id else {
                 continue;
             };
             let anchor_reftext = block
@@ -346,12 +361,9 @@ impl Refs {
                 .filter_map(|n| token_of(&n, ATTRLIST))
                 .filter_map(|t| t.text().split_once(',').map(|(_, r)| r.trim().to_owned()))
                 .last();
-            let title = match &block {
-                Block::Section(s) => s
-                    .title()
-                    .and_then(|t| t.inlines())
-                    .map(|i| i.syntax().text().to_string()),
-                _ => meta.title.as_ref().map(|t| t.syntax().text().to_string()),
+            let title = match &title_inlines {
+                Some(inlines) => Some(inlines.syntax().text().to_string()),
+                None => meta.title.as_ref().map(|t| t.syntax().text().to_string()),
             };
             let reftext = meta
                 .attributes
@@ -501,7 +513,7 @@ impl Lowering<'_> {
                     Some(doctitle) => doctitle,
                     None => title
                         .inlines()
-                        .map(|i| self.inlines(&i.inlines()))
+                        .map(|i| self.title_inlines(&i, true))
                         .unwrap_or_default(),
                 };
                 h.insert("title".into(), Value::Array(title));
@@ -664,7 +676,7 @@ impl Lowering<'_> {
                 let title = s
                     .title()
                     .and_then(|t| t.inlines())
-                    .map(|i| self.inlines(&i.inlines()))
+                    .map(|i| self.title_inlines(&i, meta.shorthand.id.is_none()))
                     .unwrap_or_default();
                 set(&mut out, "title", Value::Array(title));
                 // The parser applied `leveloffset`, which the tree doesn't record.
@@ -695,7 +707,7 @@ impl Lowering<'_> {
                 set(&mut out, "type", json!("block"));
                 let title = h
                     .inlines()
-                    .map(|i| self.inlines(&i.inlines()))
+                    .map(|i| self.title_inlines(&i, meta.shorthand.id.is_none()))
                     .unwrap_or_default();
                 set(&mut out, "title", Value::Array(title));
                 set(&mut out, "level", json!(h.level()));
@@ -893,7 +905,21 @@ impl Lowering<'_> {
                 }
             }
         }
-        if let Some(id) = &meta.shorthand.id {
+        // an empty id is none; a section or heading without one takes that of an inline
+        // anchor ending its title
+        let title_anchor = match block {
+            Block::Section(s) => s.title().and_then(|t| t.inlines()),
+            Block::DiscreteHeading(h) => h.inlines(),
+            _ => None,
+        }
+        .and_then(|i| title_anchor(&i));
+        if let Some(id) = meta
+            .shorthand
+            .id
+            .clone()
+            .filter(|id| !id.is_empty())
+            .or_else(|| title_anchor.map(|(id, _)| id))
+        {
             out.insert("id".into(), json!(id));
         }
         if let Some(title) = &meta.title
@@ -1667,6 +1693,28 @@ impl Lowering<'_> {
         Some(self.parsed_inlines(&parse, &location))
     }
 
+    /// The inlines of a section title or document title; with `anchored` (the block has no
+    /// id of its own), without the inline anchor ending it, which gives the id, and the space
+    /// before it (`Parser.parse_section_title`).
+    fn title_inlines(&self, inlines: &ast::Inlines, anchored: bool) -> Vec<Value> {
+        let mut values = self.inlines(&inlines.inlines());
+        if anchored && title_anchor(inlines).is_some() {
+            // the anchor has no node; the text before it ends with the space
+            if let Some(last) = values.last_mut()
+                && last["name"] == "text"
+                && let Some(text) = last["value"].as_str()
+            {
+                let text = text.strip_suffix(' ').unwrap_or(text).to_owned();
+                if text.is_empty() {
+                    values.pop();
+                } else {
+                    last["value"] = json!(text);
+                }
+            }
+        }
+        values
+    }
+
     /// The title the `doctitle` attribute gives the document (`Parser.parse_document_header`),
     /// from the attribute entries of its header or, without a document title, of the
     /// metadata lines at its top; `None` when it keeps the title it has, or has none.
@@ -2178,4 +2226,30 @@ fn without_uri_scheme(target: &str) -> &str {
     let rest = &target[colon + 1..];
     let slashes = rest.len() - rest.trim_start_matches('/').len();
     &rest[slashes.min(2)..]
+}
+
+/// The id and reference text of the inline anchor that ends a title after a space
+/// (`InlineSectionAnchorRx`), which gives a section or the document its id.
+fn title_anchor(inlines: &ast::Inlines) -> Option<(String, Option<String>)> {
+    let last = inlines.syntax().children_with_tokens().last()?;
+    let node = last.as_node()?;
+    if node.kind() != INLINE_ANCHOR || token_of(node, MACRO_TARGET).is_some() {
+        return None;
+    }
+    let before = node.prev_sibling_or_token()?;
+    let before = before.as_token()?;
+    if before.kind() != TEXT || !before.text().ends_with(' ') {
+        return None;
+    }
+    let list = token_of(node, ATTRLIST)?;
+    let (id, reftext) = match list.text().split_once(',') {
+        Some((id, reftext)) => (id, Some(reftext.trim_start().to_owned())),
+        None => (list.text(), None),
+    };
+    let mut chars = id.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | ':'))
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'));
+    valid.then(|| (id.to_owned(), reftext.filter(|r| !r.is_empty())))
 }

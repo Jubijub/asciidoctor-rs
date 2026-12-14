@@ -260,6 +260,11 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   effect at any offset: those the document starts with, then what each attribute entry
   that took effect sets. The attributes the header line derives (author, revision) aren't
   in it yet.
+* An inline anchor ending a section title, a discrete heading or the document title after
+  a space (`== Install [[install]]`, `InlineSectionAnchorRx`) gives it its id and
+  reference text, and leaves its title with the space before it, unless the block has an
+  id of its own (`parse_section_title`). The tree keeps the anchor in the title's inlines.
+  An empty `id` attribute is no id.
 * A cross reference to a fragment that isn't an id but looks like reference text (it has a
   space or an uppercase letter: `<<API entrypoints>>`) targets the first id with that text
   (`Document#resolve_id`), except in compat mode: the `reftext` of a block (or of its
@@ -488,7 +493,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 891 of 905 corpus files, 3193 of 3214 test suite inputs.
+  2026-12-14: 891 of 905 corpus files, 3196 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
