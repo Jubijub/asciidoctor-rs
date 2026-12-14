@@ -214,7 +214,8 @@ impl Attributes {
     /// Replaces attribute references (`{name}`) with the value of the attribute.
     /// A reference to a missing attribute is left as is (`attribute-missing: skip`).
     ///
-    /// NOTE: this does not handle `{set:...}`, `{counter:...}`, nor escaped references yet.
+    /// NOTE: this does not handle `{set:...}`, `{counter:...}`, nor escaped references (the
+    /// parser substitutes attribute entry values and attribute lists with them).
     pub fn substitute(&self, text: &str) -> String {
         self.substitute_by(text, &|name| self.reference(name).map(str::to_owned))
     }

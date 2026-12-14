@@ -1012,7 +1012,7 @@ fn references(
 }
 
 /// The end (after the `}`) of an attribute reference whose name starts at `start`.
-fn reference_end(ch: &dyn Fn(usize) -> Option<char>, start: usize) -> Option<usize> {
+pub(crate) fn reference_end(ch: &dyn Fn(usize) -> Option<char>, start: usize) -> Option<usize> {
     let close = |k: usize| match (ch(k), ch(k + 1)) {
         (Some('\\'), Some('}')) => Some(k + 2),
         (Some('}'), _) => Some(k + 1),

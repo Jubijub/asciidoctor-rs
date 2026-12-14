@@ -930,3 +930,15 @@ fn block_images_get_the_imagesdir_where_they_are() {
         (json!("img"), json!("x"), Value::Null)
     );
 }
+
+#[test]
+fn counters_in_attribute_entries_and_lists_count_once() {
+    let doc = full(
+        ":n: {counter:n}\n== S{n}\n\n:n: {counter:n}\n== S{n}\n\n.T\n[caption=\"Ex {counter:x:A}: \"]\n====\na\n====\n\n.U\n[caption=\"Ex {counter:x:A}: \"]\n====\nb\n====",
+    );
+    let title = |k: usize| doc["blocks"][k]["title"][0]["value"].clone();
+    assert_eq!((title(0), title(1)), (json!("S1"), json!("S2")));
+    let blocks = doc["blocks"][1]["blocks"].clone();
+    let caption = |k: usize| blocks[k]["metadata"]["attributes"]["caption"].clone();
+    assert_eq!((caption(0), caption(1)), (json!("Ex A: "), json!("Ex B: ")));
+}

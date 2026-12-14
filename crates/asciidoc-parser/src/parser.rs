@@ -620,6 +620,67 @@ impl<'s> Parser<'s> {
         content
     }
 
+    /// The value of an attribute entry: as the text gets it, and as Asciidoctor stores it
+    /// (`apply_header_subs` escapes the special characters before it substitutes the
+    /// references; a reference to an attribute an entry set gives what that entry stored).
+    /// `{counter:...}` and `{set:...}` take effect once.
+    fn entry_value(&mut self, v: &str) -> (String, String) {
+        if v.starts_with("pass:") {
+            let value = self.attribute_value_subs(v);
+            return (value.clone(), value);
+        }
+        self.substitute_references(v)
+    }
+
+    /// Substitutes the attribute references in `v` (`sub_attributes`), `{counter:...}` and
+    /// `{set:...}` taking effect: the result, and the result with the special characters
+    /// escaped first (see [`Self::entry_value`]).
+    fn substitute_references(&mut self, v: &str) -> (String, String) {
+        let chars: Vec<(usize, char)> = v.char_indices().collect();
+        let ch = |k: usize| chars.get(k).map(|&(_, c)| c);
+        let at = |k: usize| chars.get(k).map_or(v.len(), |&(i, _)| i);
+        let (mut plain, mut stored) = (String::new(), String::new());
+        let mut lit = 0;
+        let mut k = 0;
+        while k < chars.len() {
+            let end = (ch(k) == Some('{'))
+                .then(|| inline::reference_end(&ch, k + 1))
+                .flatten();
+            let Some(end) = end else {
+                k += 1;
+                continue;
+            };
+            let text = &v[at(lit)..at(k)];
+            plain.push_str(text);
+            stored.push_str(&escape_specialchars(text));
+            let body = &v[at(k + 1)..at(end - 1)];
+            let key = body.to_lowercase();
+            let from_entry = self
+                .stored_values
+                .get(&key)
+                .filter(|_| self.attributes.get(&key).is_some())
+                .cloned();
+            match self.attributes.resolve_reference(body) {
+                Some(r) => {
+                    let r = r.replace(crate::attributes::DROP, "");
+                    stored.push_str(from_entry.as_deref().unwrap_or(&r));
+                    plain.push_str(&r);
+                }
+                None => {
+                    let raw = &v[at(k)..at(end)];
+                    plain.push_str(raw);
+                    stored.push_str(&escape_specialchars(raw));
+                }
+            }
+            k = end;
+            lit = end;
+        }
+        let text = &v[at(lit)..];
+        plain.push_str(text);
+        stored.push_str(&escape_specialchars(text));
+        (plain, stored)
+    }
+
     /// An attribute entry, with any value continuation lines.
     fn attribute_entry(&mut self, l: Line<'s>) {
         let e = lines::attribute_entry(l.text).expect("attribute entry");
@@ -634,25 +695,10 @@ impl<'s> Parser<'s> {
             (None, None) => Some(""),
         };
         let name = &l.text[e.name.clone()];
-        // what Asciidoctor stores: `apply_header_subs` escapes the special characters
-        // before it substitutes the references (the tree keeps the text as written)
-        let stored = value.map(|v| {
-            if v.starts_with("pass:") {
-                self.attribute_value_subs(v)
-            } else {
-                // a reference to an attribute an entry set gives what that entry stored
-                let lookup = |name: &str| {
-                    let key = name.to_lowercase();
-                    match self.stored_values.get(&key) {
-                        Some(v) if self.attributes.get(&key).is_some() => Some(v.clone()),
-                        _ => self.attributes.reference(name).map(str::to_owned),
-                    }
-                };
-                self.attributes
-                    .substitute_by(&escape_specialchars(v), &lookup)
-            }
-        });
-        let value = value.map(|v| self.attribute_value_subs(v));
+        let (value, stored) = match value.map(|v| self.entry_value(v)) {
+            Some((value, stored)) => (Some(value), Some(stored)),
+            None => (None, None),
+        };
         // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
         let value = match value {
             Some(v) if name == "leveloffset" && v.starts_with(['+', '-']) => {
@@ -880,7 +926,7 @@ impl<'s> Parser<'s> {
     fn record_substituted(&mut self, l: Line<'s>, range: Range<usize>) {
         let text = &l.text[range.clone()];
         if text.contains('{') {
-            let value = self.attributes.substitute(text);
+            let (value, _) = self.substitute_references(text);
             if value != text {
                 self.reference_values.insert(l.offset + range.start, value);
             }
