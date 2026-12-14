@@ -843,6 +843,37 @@ impl Lowering<'_> {
                 metadata.unwrap_or_else(|| json!({ "attributes": {}, "options": [], "roles": [] })),
             ));
         }
+        let collapsible = metadata.as_ref().is_some_and(|m| {
+            m["options"]
+                .as_array()
+                .is_some_and(|o| o.iter().any(|x| x == "collapsible"))
+        });
+        if let Some(attributes) = metadata
+            .as_mut()
+            .and_then(|m| m["attributes"].as_object_mut())
+        {
+            // `caption`, as `Parser.next_block` leaves it: an admonition takes it as its label;
+            // a titled table or image takes it as its caption, after the block got its
+            // attributes (the others get theirs first, so keep it); a collapsible example
+            // has none
+            let name = out.get("name").and_then(Value::as_str).unwrap_or_default();
+            let titled = meta.title.is_some();
+            let is_image = matches!(block, Block::BlockMacro(m) if m.name() == "image");
+            if name == "admonition" || (titled && (name == "table" || is_image)) {
+                attributes.remove("caption");
+            }
+            if name == "example" && collapsible {
+                attributes.insert("caption".into(), json!(""));
+            }
+        }
+        if metadata.as_ref().is_some_and(|m| {
+            ["attributes", "options", "roles"].iter().all(|k| {
+                m[*k].as_object().is_some_and(Map::is_empty)
+                    || m[*k].as_array().is_some_and(Vec::is_empty)
+            })
+        }) {
+            metadata = None;
+        }
         if let Block::List(l) = block
             && l.variant() == Some(ast::ListVariant::Ordered)
             && let Some(marker) = l.items().next().and_then(|i| i.marker())

@@ -225,6 +225,10 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   which rows they fall into, after spans and repeats, is in `Parse::tables`. The ASG
   metadata gets `tablepcwidth`, `orientation`, `colcount` and `rowcount` (`rowcount` counts
   the header and footer rows), then the attribute lines' attributes.
+* `caption` as `Parser.next_block` leaves it: an admonition takes it as its label (it is gone
+  from the attributes); a titled table or block image takes it as its caption after the block
+  got its attributes, so it is gone too, while other blocks keep it; a collapsible example
+  gets an empty one.
 * An attribute list doesn't need a comma after a quoted value (`SkipRx`):
   `[cols="1,2" options="header"]` sets both.
 * A description list term with no description is grouped with the next term into one item.
@@ -422,8 +426,9 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 826 of 905 corpus files, 3183 of 3214 test suite inputs.
-  The main remaining causes: block metadata (captions, `imagesdir`).
+  2026-12-14: 837 of 905 corpus files, 3183 of 3214 test suite inputs.
+  The main remaining causes: inline markup in some contexts, counters (`{counter:name}`),
+  `imagesdir` on block images, special characters in header attribute values.
 
 === Not implemented yet
 

@@ -858,3 +858,23 @@ fn table_cells_are_in_the_tree() {
         .collect();
     assert_eq!(cells, ["|a ", "2+|b\n// c\n", "|d\n"]);
 }
+
+#[test]
+fn captions_follow_asciidoctor() {
+    let caption = |src: &str| full(src)["blocks"][0]["metadata"]["attributes"]["caption"].clone();
+    // a titled table or image takes it as its caption; other blocks keep the attribute
+    assert_eq!(caption(".T\n[caption=\"A \"]\n|===\n|a\n|==="), Value::Null);
+    assert_eq!(caption("[caption=\"A \"]\n|===\n|a\n|==="), json!("A "));
+    assert_eq!(caption(".T\n[caption=\"A \"]\nimage::a.png[]"), Value::Null);
+    assert_eq!(caption(".T\n[caption=\"A \"]\n----\nx\n----"), json!("A "));
+    // an admonition takes it as its label
+    assert_eq!(
+        full("[caption=\"A \"]\nNOTE: x")["blocks"][0]["metadata"],
+        Value::Null
+    );
+    // a collapsible example has none
+    assert_eq!(
+        caption("[%collapsible,caption=A]\n====\nx\n===="),
+        json!("")
+    );
+}
