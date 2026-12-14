@@ -95,6 +95,8 @@ pub enum SyntaxKind {
     /// The marks around an inline macro that has no name: `((` and `))` (or `(((` and
     /// `)))`) around an index term, `"` around a menu path (`"File > Save"`).
     MACRO_MARK,
+    /// The `[ ]`, `[x]` or `[*]` at the start of the text of a checklist item.
+    CHECKBOX,
 
     // ----------------------------------------------------------------- nodes
     /// The root of a document.

@@ -213,6 +213,7 @@ pub fn document(parse: &crate::Parse) -> Value {
         reference_values: parse.reference_values.clone(),
         entry_values: parse.entry_values.clone(),
         footnotes: Default::default(),
+        callouts: Default::default(),
     };
     lx.document(&doc)
 }
@@ -227,6 +228,7 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         reference_values: parse.reference_values.clone(),
         entry_values: Default::default(),
         footnotes: Default::default(),
+        callouts: Default::default(),
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
@@ -246,6 +248,42 @@ struct Lowering<'s> {
     entry_values: std::collections::HashMap<usize, Option<String>>,
     /// The text of each footnote with an id, for the footnotes that refer to it.
     footnotes: std::cell::RefCell<std::collections::HashMap<String, Vec<Value>>>,
+    /// The callouts found in verbatim blocks, for the callout lists.
+    callouts: std::cell::RefCell<Callouts>,
+}
+
+/// The callouts of the document, as Asciidoctor's `Callouts` registers them: by callout list,
+/// each with its number and id (`CO<list>-<index>`).
+#[derive(Default)]
+struct Callouts {
+    /// The callouts found since the previous callout list.
+    current: Vec<(usize, String)>,
+    /// The 1-based index of the current callout list.
+    list: usize,
+}
+
+impl Callouts {
+    fn register(&mut self, number: &str) {
+        let list = self.list + 1;
+        let id = format!("CO{list}-{}", self.current.len() + 1);
+        self.current.push((number.parse().unwrap_or(0), id));
+    }
+
+    /// The ids of the callouts with this number, space separated (`callout_ids`).
+    fn ids(&self, ordinal: usize) -> String {
+        self.current
+            .iter()
+            .filter(|(n, _)| *n == ordinal)
+            .map(|(_, id)| id.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Moves on past a callout list.
+    fn next_list(&mut self) {
+        self.list += 1;
+        self.current.clear();
+    }
 }
 
 /// The source range of a node without the trivia (and line terminators) at its end.
@@ -638,8 +676,12 @@ impl Lowering<'_> {
                 let variant = l.variant()?;
                 let items: Vec<Value> = l
                     .items()
-                    .map(|item| self.list_item(&item, variant))
+                    .enumerate()
+                    .map(|(k, item)| self.list_item(&item, variant, k + 1))
                     .collect();
+                if variant == ast::ListVariant::Callout {
+                    self.callouts.borrow_mut().next_list();
+                }
                 let marker = items
                     .first()
                     .and_then(|i| i.get("marker"))
@@ -725,6 +767,18 @@ impl Lowering<'_> {
                     attributes.insert("alt".into(), json!(alt));
                     attributes.insert("default-alt".into(), json!(alt));
                 }
+            }
+        }
+        if let Block::List(l) = block
+            && l.items().any(|item| item.checkbox().is_some())
+        {
+            // `checklist-option`, set by the items before the block attributes are merged in
+            let metadata = metadata
+                .get_or_insert_with(|| json!({ "attributes": {}, "options": [], "roles": [] }));
+            if let Some(options) = metadata["options"].as_array_mut()
+                && !options.contains(&json!("checklist"))
+            {
+                options.insert(0, json!("checklist"));
             }
         }
         let attribution = match block {
@@ -817,7 +871,8 @@ impl Lowering<'_> {
         Some(json!({ "attributes": attributes, "options": options, "roles": roles }))
     }
 
-    fn list_item(&self, item: &ast::ListItem, variant: ast::ListVariant) -> Value {
+    /// Lowers the `ordinal`-th item of a list.
+    fn list_item(&self, item: &ast::ListItem, variant: ast::ListVariant, ordinal: usize) -> Value {
         let mut out = Map::new();
         let marker = item
             .marker()
@@ -860,6 +915,26 @@ impl Lowering<'_> {
         let (blocks, _) = self.blocks(&children);
         if !blocks.is_empty() {
             out.insert("blocks".into(), Value::Array(blocks));
+        }
+        // the attributes Asciidoctor gives an item: the ids of its callouts, its checkbox
+        let mut attributes = Map::new();
+        if variant == ast::ListVariant::Callout {
+            let ids = self.callouts.borrow().ids(ordinal);
+            if !ids.is_empty() {
+                attributes.insert("coids".into(), json!(ids));
+            }
+        }
+        if let Some(checkbox) = item.checkbox() {
+            attributes.insert("checkbox".into(), json!(""));
+            if checkbox.text() != "[ ]" {
+                attributes.insert("checked".into(), json!(""));
+            }
+        }
+        if !attributes.is_empty() {
+            out.insert(
+                "metadata".into(),
+                json!({ "attributes": attributes, "options": [], "roles": [] }),
+            );
         }
         if let Some((start, end)) = content_range(item.syntax()) {
             out.insert("location".into(), self.location(start, end));
@@ -905,7 +980,12 @@ impl Lowering<'_> {
             .collect::<Vec<_>>()
             .join("\n");
         let value = if callouts {
-            subs::callouts(&value)
+            let (value, found) = subs::callouts_found(&value);
+            let mut registry = self.callouts.borrow_mut();
+            for number in found {
+                registry.register(&number);
+            }
+            value
         } else {
             value
         };
@@ -1237,6 +1317,7 @@ impl Lowering<'_> {
             reference_values: parse.reference_values.clone(),
             entry_values: Default::default(),
             footnotes: std::cell::RefCell::new(self.footnotes.take()),
+            callouts: Default::default(),
         };
         let mut values = lx.inlines(&root.inlines());
         self.footnotes.replace(lx.footnotes.take());

@@ -276,14 +276,23 @@ fn entity(chars: &[char], i: usize) -> Option<(usize, String)> {
 /// after a line comment `//`, `#`, `--` or `;;`) is `<n>`, as the reference adapters give it;
 /// `<.>` is numbered in order. An escaped one (`\<1>`) stays, without the backslash.
 pub fn callouts(text: &str) -> String {
-    let mut autonum = 0;
-    text.split('\n')
-        .map(|line| callouts_in_line(line, &mut autonum))
-        .collect::<Vec<_>>()
-        .join("\n")
+    callouts_found(text).0
 }
 
-fn callouts_in_line(line: &str, autonum: &mut usize) -> String {
+/// [`callouts`], and the numbers of the callouts found, in order (escaped ones left out), as
+/// `catalog_callouts` registers them.
+pub fn callouts_found(text: &str) -> (String, Vec<String>) {
+    let mut autonum = 0;
+    let mut found = Vec::new();
+    let text = text
+        .split('\n')
+        .map(|line| callouts_in_line(line, &mut autonum, &mut found))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (text, found)
+}
+
+fn callouts_in_line(line: &str, autonum: &mut usize, found: &mut Vec<String>) -> String {
     if !line.contains('<') {
         return line.to_owned();
     }
@@ -308,6 +317,7 @@ fn callouts_in_line(line: &str, autonum: &mut usize) -> String {
                     out.push('<');
                     out.push_str(&number);
                     out.push('>');
+                    found.push(number);
                 }
                 p = m.end;
             }

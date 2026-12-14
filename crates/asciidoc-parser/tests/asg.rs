@@ -716,3 +716,32 @@ fn block_attribute_lists_substitute_references_and_merge_like_asciidoctor() {
         json!("A tiger")
     );
 }
+
+#[test]
+fn checklists_and_callout_ids() {
+    let doc = full(
+        "* [x] done\n* [ ] todo\n* plain\n\n\
+         ----\na <1>\nb <2> <1>\n----\n<1> one\n<2> two",
+    );
+    let list = &doc["blocks"][0];
+    assert_eq!(list["metadata"]["options"], json!(["checklist"]));
+    assert_eq!(
+        list["items"][0]["metadata"]["attributes"],
+        json!({"checkbox": "", "checked": ""})
+    );
+    assert_eq!(list["items"][0]["principal"], json!([text("done")]));
+    assert_eq!(
+        list["items"][1]["metadata"]["attributes"],
+        json!({"checkbox": ""})
+    );
+    assert!(list["items"][2].get("metadata").is_none());
+    let colist = &doc["blocks"][2];
+    assert_eq!(
+        colist["items"][0]["metadata"]["attributes"]["coids"],
+        json!("CO1-1 CO1-3")
+    );
+    assert_eq!(
+        colist["items"][1]["metadata"]["attributes"]["coids"],
+        json!("CO1-2")
+    );
+}

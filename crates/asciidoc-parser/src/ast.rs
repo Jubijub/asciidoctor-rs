@@ -557,6 +557,11 @@ impl ListItem {
         token(&self.0, LIST_MARKER).or_else(|| self.terms().next().and_then(|t| t.marker()))
     }
 
+    /// The checkbox of a checklist item (`[ ]`, `[x]` or `[*]`).
+    pub fn checkbox(&self) -> Option<SyntaxToken> {
+        token(&self.0, CHECKBOX)
+    }
+
     /// The terms of a description list item.
     pub fn terms(&self) -> impl Iterator<Item = DlistTerm> {
         children(&self.0)

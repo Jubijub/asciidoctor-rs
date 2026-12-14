@@ -1276,7 +1276,19 @@ impl<'s> Parser<'s> {
             self.tok(WHITESPACE, line, 0..item.marker.start);
             self.tok(LIST_MARKER, line, item.marker.clone());
             self.tok(WHITESPACE, line, item.marker.end..item.text);
-            self.principal(line, item.text, true);
+            // `Parser.parse_list_item`: an unordered list item whose text starts with a
+            // checkbox is a checklist item
+            let rest = &line.text[item.text..];
+            let checkbox = matches!(line.text.as_bytes()[item.marker.start], b'*' | b'-')
+                && !self.bibliography_items
+                && ["[ ] ", "[x] ", "[*] "].iter().any(|c| rest.starts_with(c));
+            if checkbox {
+                self.tok(CHECKBOX, line, item.text..item.text + 3);
+                self.tok(WHITESPACE, line, item.text + 3..item.text + 4);
+                self.principal(line, item.text + 4, true);
+            } else {
+                self.principal(line, item.text, true);
+            }
             self.attachments(false, false);
             self.sink.finish();
             // The next item may follow after blank lines and comment lines.

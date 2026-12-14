@@ -220,6 +220,13 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   replaces the roles, options add up.
 * A block image without `alt` gets the style of its attribute line, or the file name without
   extension, `_` and `-` as spaces (also as `default-alt`).
+* An unordered list item whose text starts with `[ ] `, `[x] ` or `[*] ` is a checklist item
+  (`Parser.parse_list_item`), unless the list is a bibliography: the tree has a `CHECKBOX`
+  token, the ASG item the `checkbox` (and `checked`) attributes, and the list the
+  `checklist` option, first.
+* The items of a callout list have the ids of their callouts (`coids`, `CO1-1 CO1-3`): the
+  callouts of the verbatim blocks since the previous callout list, numbered by list and
+  order (Asciidoctor's `Callouts`).
 
 === Where the spec disagrees with Asciidoctor
 
@@ -374,8 +381,8 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 674 of 905 corpus files, 3145 of 3214 test suite inputs.
-  The main remaining causes: tables, block metadata (image `alt`, captions), checklists, hard line breaks.
+  2026-12-13: 718 of 905 corpus files, 3157 of 3214 test suite inputs.
+  The main remaining causes: tables, block metadata (captions, `imagesdir`), hard line breaks.
 
 === Not implemented yet
 
@@ -387,7 +394,7 @@ footnote with that id, or the id).
   `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.
-* Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on
+* Tables (the content is kept verbatim), bibliography lists, `[%reversed]` on
   ordered lists.
 * A paragraph styled as a parent block reads its lines as a normal paragraph would, but
   Asciidoctor doesn't stop it at list item lines in a list item.
