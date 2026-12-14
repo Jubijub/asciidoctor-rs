@@ -180,6 +180,8 @@ struct Meta {
     /// Whether there is a block title.
     title: bool,
     style: Option<String>,
+    /// The options of the attribute lines (`%hardbreaks`).
+    options: Vec<String>,
 }
 
 impl Meta {
@@ -400,6 +402,9 @@ impl<'s> Parser<'s> {
     /// [`Self::inline`], in a [`inline::Context`].
     fn inline_in(&mut self, segments: &[(usize, &str)], mut context: inline::Context) {
         context.experimental = self.attributes.get("experimental").is_some();
+        // `:hardbreaks:` is `hardbreaks-option` (`Parser.store_attribute`)
+        context.hardbreaks |= self.attributes.get("hardbreaks-option").is_some()
+            || self.attributes.get("hardbreaks").is_some();
         let attributes = &mut self.attributes;
         emit_inline_content(
             &mut self.sink,
@@ -620,6 +625,7 @@ impl<'s> Parser<'s> {
                 if shorthand.style.is_some() {
                     meta.style = shorthand.style;
                 }
+                meta.options.extend(shorthand.options);
             } else if lines::block_title(text).is_some() {
                 meta.any = true;
                 meta.title = true;
@@ -1041,7 +1047,14 @@ impl<'s> Parser<'s> {
             }
             self.sink.finish();
         } else {
-            self.inline(&segments);
+            let hardbreaks = meta.options.iter().any(|o| o == "hardbreaks");
+            self.inline_in(
+                &segments,
+                inline::Context {
+                    hardbreaks,
+                    ..Default::default()
+                },
+            );
         }
         self.sink.eol();
         self.sink.finish();
@@ -1645,6 +1658,9 @@ fn emit_inlines(
         emit_gap(sink, map, escapes, cur, r.start);
         match item {
             Inline::Text(r) => sink.token(TEXT, map.to_source(r.start), map.to_source(r.end)),
+            Inline::Break(r) => {
+                sink.token(HARD_BREAK, map.to_source(r.start), map.to_source(r.end));
+            }
             Inline::Reference(r) => {
                 sink.token(
                     ATTRIBUTE_REFERENCE,

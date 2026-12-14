@@ -635,6 +635,8 @@ pub enum Inline {
     /// An inline macro: a link, cross reference, anchor, passthrough, image, index term,
     /// footnote, keyboard shortcut, button or menu.
     Macro(InlineMacro),
+    /// A hard line break (` +` at the end of a line); the line break follows it.
+    Break(SyntaxToken),
 }
 
 /// A link (`LINK`), cross reference (`XREF`), inline anchor (`INLINE_ANCHOR`),
@@ -925,6 +927,7 @@ fn collect_inlines(node: &SyntaxNode) -> Vec<Inline> {
             SyntaxElement::Token(t) if t.kind() == ATTRIBUTE_REFERENCE => {
                 out.push(Inline::Reference(t));
             }
+            SyntaxElement::Token(t) if t.kind() == HARD_BREAK => out.push(Inline::Break(t)),
             SyntaxElement::Token(t) => {
                 let text = match t.kind() {
                     TEXT => t.text().to_owned(),

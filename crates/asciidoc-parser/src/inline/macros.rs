@@ -122,7 +122,7 @@ impl View {
                 Atom::Span(s) if PASSES[s.pass].entities => view.push(k, "&;", false),
                 // the placeholder of a passthrough: `PASS_START`, index, `PASS_END`
                 Atom::Macro(m) if m.kind == PASS => view.push(k, "\u{96}0\u{97}", false),
-                Atom::Span(_) | Atom::Macro(_) => view.push(k, "<>", false),
+                Atom::Span(_) | Atom::Macro(_) | Atom::Break(_) => view.push(k, "<>", false),
                 Atom::Ref(r) => match cx.values.get(&r.start) {
                     Some(v) => view.push(k, v, escape),
                     None => view.push(k, &cx.text[r.clone()], escape),

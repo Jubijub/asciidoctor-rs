@@ -1058,6 +1058,9 @@ impl Lowering<'_> {
                         _ => None,
                     }
                 }
+                // A hard line break shows as a line break, which follows it in the text: the
+                // ASG text has the line break alone, as the reference adapters give it.
+                Inline::Break(token) => Some((String::new(), token.clone(), token.clone())),
                 Inline::Span(_) | Inline::Macro(_) => None,
             };
             if let Some((value, first, last)) = piece {
@@ -1086,7 +1089,7 @@ impl Lowering<'_> {
                 self.push_run(&mut out, r, Edge::Tag);
             }
             match inline {
-                Inline::Text { .. } | Inline::Reference(_) => unreachable!(),
+                Inline::Text { .. } | Inline::Reference(_) | Inline::Break(_) => unreachable!(),
                 Inline::Macro(m) if m.is_pass() => {
                     for value in self.passthrough(m) {
                         push_text(&mut out, value);

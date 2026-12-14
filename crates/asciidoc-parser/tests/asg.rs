@@ -745,3 +745,18 @@ fn checklists_and_callout_ids() {
         json!("CO1-2")
     );
 }
+
+#[test]
+fn hard_line_breaks_drop_their_plus() {
+    let doc = full("Roses are red, +\nviolets *blue +\nand* x +\nend +\n\n[%hardbreaks]\na +\nb +");
+    let strong = json!({
+        "name": "span", "type": "inline", "variant": "strong", "form": "constrained",
+        "inlines": [text("blue\nand")],
+    });
+    assert_eq!(
+        doc["blocks"][0]["inlines"],
+        json!([text("Roses are red,\nviolets "), strong, text(" x\nend")])
+    );
+    // with the option, the last line keeps its ` +`
+    assert_eq!(doc["blocks"][1]["inlines"], json!([text("a\nb +")]));
+}

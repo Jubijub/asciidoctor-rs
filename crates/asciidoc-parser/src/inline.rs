@@ -17,15 +17,18 @@
 //! Attribute references (`{name}`) are found after the quote passes, as Asciidoctor
 //! substitutes them after quotes: an attribute value is never parsed for spans.
 //!
-//! Macros (links, email addresses, cross references) are found last, in `macros.rs`: they
-//! see the values of the attribute references.
+//! Macros (links, cross references, images, footnotes...) are found after them, in
+//! `macros.rs`: they see the values of the attribute references.
 //!
 //! Passthroughs (`+text+`, `+++text+++`, `pass:[text]`, ...) are taken out first, as
 //! Asciidoctor does: to the other passes they are opaque atoms, and their content gets the
 //! substitutions of the passthrough (none, special characters, or those `pass:q[]` names).
 //!
-//! NOTE: not handled yet: the other macros, hard line breaks, the order of the substitutions
-//! `pass:a,q[]` names (they always run in the usual order).
+//! Hard line breaks (` +` at the end of a line) are found after the macros, as Asciidoctor's
+//! post replacements.
+//!
+//! NOTE: not handled yet: the order of the substitutions `pass:a,q[]` names (they always run
+//! in the usual order).
 //! Replacements are applied to the text of the ASG (`subs.rs`).
 
 mod macros;
@@ -45,8 +48,10 @@ pub enum Inline {
     /// An attribute reference, braces included: `{name}`, `{set:name:value}`,
     /// `{counter:name}`.
     Reference(Range<usize>),
-    /// A link or a cross reference.
+    /// An inline macro: a link, a cross reference, an image...
     Macro(Macro),
+    /// A hard line break: the ` +` at the end of a line.
+    Break(Range<usize>),
 }
 
 /// A link (`LINK`) or cross reference (`XREF`): a URL, a `link:`, `mailto:` or `xref:`
@@ -95,7 +100,7 @@ impl Inline {
         match self {
             Inline::Text(r) => r.clone(),
             Inline::Span(s) => s.attrlist.as_ref().map_or(s.open.start, |a| a.start)..s.close.end,
-            Inline::Reference(r) => r.clone(),
+            Inline::Reference(r) | Inline::Break(r) => r.clone(),
             Inline::Macro(m) => {
                 m.parts.first().map_or(0, |p| p.range().start)
                     ..m.parts.last().map_or(0, |p| p.range().end)
@@ -125,6 +130,8 @@ enum Atom {
     Ref(Range<usize>),
     /// A link or cross reference.
     Macro(Box<MacroAtom>),
+    /// A hard line break: the ` +` at the end of a line, at this offset.
+    Break(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -163,7 +170,7 @@ impl Atom {
     fn ch(&self) -> Option<char> {
         match self {
             Atom::Ch(_, c) | Atom::Edge(c) => Some(*c),
-            Atom::Span(_) | Atom::Ref(_) | Atom::Macro(_) => None,
+            Atom::Span(_) | Atom::Ref(_) | Atom::Macro(_) | Atom::Break(_) => None,
         }
     }
 
@@ -176,7 +183,8 @@ impl Atom {
             Atom::Span(s) if PASSES[s.pass].entities => ';',
             // `PASS_END`, the end of the placeholder of a passthrough
             Atom::Macro(m) if m.kind == PASS => '\u{97}',
-            Atom::Span(_) | Atom::Macro(_) => '>',
+            // `<br>`
+            Atom::Span(_) | Atom::Macro(_) | Atom::Break(_) => '>',
             Atom::Ref(_) => '}',
         }
     }
@@ -191,6 +199,7 @@ impl Atom {
             Atom::Span(s) => s.attrlist.as_ref().map_or(s.open.start, |a| a.start),
             Atom::Ref(r) => r.start,
             Atom::Macro(m) => m.parts[0].range().start,
+            Atom::Break(o) => *o,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -201,6 +210,7 @@ impl Atom {
             Atom::Span(s) => s.close.end,
             Atom::Ref(r) => r.end,
             Atom::Macro(m) => m.parts[m.parts.len() - 1].range().end,
+            Atom::Break(o) => o + 2,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -452,6 +462,8 @@ pub struct Context {
     /// The text is the value of an attribute reference, put in the text it is in after the
     /// passthroughs were taken out of that: it has none.
     pub value: bool,
+    /// The `hardbreaks` option: every line ends with a hard line break.
+    pub hardbreaks: bool,
     /// The substitutions the text gets.
     pub subs: Subs,
 }
@@ -462,6 +474,7 @@ impl Default for Context {
             bibliography: false,
             experimental: false,
             value: false,
+            hardbreaks: false,
             subs: Subs::NORMAL,
         }
     }
@@ -484,6 +497,7 @@ pub fn parse(
         bibliography: context.bibliography,
         experimental: context.experimental,
         value: context.value,
+        hardbreaks: context.hardbreaks,
     };
     let atoms = state.substitute(atoms, context.subs);
     let mut escapes = state.escapes;
@@ -503,6 +517,7 @@ struct State<'a> {
     bibliography: bool,
     experimental: bool,
     value: bool,
+    hardbreaks: bool,
 }
 
 impl State<'_> {
@@ -539,6 +554,9 @@ impl State<'_> {
                 self.experimental,
                 &mut self.escapes,
             );
+        }
+        if subs.post_replacements {
+            atoms = hard_breaks(atoms, !self.hardbreaks);
         }
         self.pass_contents(atoms)
     }
@@ -940,6 +958,48 @@ fn reference_end(ch: &dyn Fn(usize) -> Option<char>, start: usize) -> Option<usi
     close(k)
 }
 
+/// Finds the hard line breaks (`sub_post_replacements`, `HardLineBreakRx`): ` +` at the end
+/// of a line of Asciidoctor's output, so also in the text of a span or link that a line ends
+/// in. `at_end`: also at the end of the text (the last line), which the `hardbreaks` option
+/// leaves alone.
+fn hard_breaks(atoms: Vec<Atom>, at_end: bool) -> Vec<Atom> {
+    let mut atoms: Vec<Atom> = atoms
+        .into_iter()
+        .map(|atom| match atom {
+            Atom::Span(mut s) => {
+                s.children = hard_breaks(std::mem::take(&mut s.children), false);
+                Atom::Span(s)
+            }
+            // the content of a passthrough is put back after the post replacements
+            Atom::Macro(m) if m.kind == PASS => Atom::Macro(m),
+            Atom::Macro(mut m) => {
+                for part in &mut m.parts {
+                    if let PartAtom::Text(_, children) = part {
+                        *children = hard_breaks(std::mem::take(children), false);
+                    }
+                }
+                Atom::Macro(m)
+            }
+            atom => atom,
+        })
+        .collect();
+    let mut i = 0;
+    while i + 1 < atoms.len() {
+        let line_end = match atoms.get(i + 2) {
+            Some(next) => next.is('\n'),
+            None => at_end,
+        };
+        if let (Atom::Ch(o, ' '), Atom::Ch(_, '+')) = (&atoms[i], &atoms[i + 1])
+            && line_end
+        {
+            let o = *o;
+            atoms.splice(i..i + 2, [Atom::Break(o)]);
+        }
+        i += 1;
+    }
+    atoms
+}
+
 fn to_inlines(atoms: Vec<Atom>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
     for atom in atoms {
@@ -965,6 +1025,7 @@ fn to_inlines(atoms: Vec<Atom>) -> Vec<Inline> {
                     })
                     .collect(),
             })),
+            Atom::Break(o) => out.push(Inline::Break(o..o + 2)),
             Atom::Edge(_) => {}
         }
     }

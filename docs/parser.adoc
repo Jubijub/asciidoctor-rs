@@ -327,6 +327,16 @@ decoded where the special characters aren't escaped, as HTML shows them); the ol
 NOTE: the substitutions a `pass:` names always run in the usual order, and in an attribute
 entry only the special characters and attribute references apply.
 
+Hard line breaks::
+Asciidoctor's post replacements turn ` +` at the end of a line into a line break
+(`HardLineBreakRx`, over its output: so also inside a span or a link's text that a line
+ends in, and at the end of the text); with the `hardbreaks` option (`[%hardbreaks]`, or the
+`hardbreaks` or `hardbreaks-option` document attribute) every line ends with one, and a
+` +` at the end of a line but the last goes.
+The tree has a `HARD_BREAK` token for the ` +`, and the AST an `Inline::Break`.
+The ASG has no node for it: its text keeps the line break and drops the ` +`, as the
+reference adapters give it.
+
 Callouts::
 In listing and literal blocks (and `[source]`, `[listing]`, `[literal]` and indented
 paragraphs), Asciidoctor's `callouts` substitution turns `<1>`, `<.>` (numbered in order in
@@ -381,15 +391,17 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 718 of 905 corpus files, 3157 of 3214 test suite inputs.
-  The main remaining causes: tables, block metadata (captions, `imagesdir`), hard line breaks.
+  2026-12-13: 728 of 905 corpus files, 3165 of 3214 test suite inputs.
+  The main remaining causes: tables, block metadata (captions, `imagesdir`), the attributes
+  derived from the header (`doctitle`, `firstname`, `revnumber`...), the continuation lines
+  of list items (Asciidoctor strips their indentation).
 
 === Not implemented yet
 
 * Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
-* Inline markup: hard line breaks, macros partly in an attribute value, inline macro
+* Inline markup: macros partly in an attribute value, inline macro
   extensions,
   `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation

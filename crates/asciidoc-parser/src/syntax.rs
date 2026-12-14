@@ -97,6 +97,8 @@ pub enum SyntaxKind {
     MACRO_MARK,
     /// The `[ ]`, `[x]` or `[*]` at the start of the text of a checklist item.
     CHECKBOX,
+    /// A hard line break: the ` +` at the end of a line of inline text.
+    HARD_BREAK,
 
     // ----------------------------------------------------------------- nodes
     /// The root of a document.
