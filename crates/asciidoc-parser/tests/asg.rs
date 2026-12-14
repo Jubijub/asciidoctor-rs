@@ -522,3 +522,26 @@ mod includes {
         assert_eq!(doc["blocks"][1]["level"], json!(1));
     }
 }
+
+#[test]
+fn attribute_references_take_the_value_in_effect_where_they_are() {
+    let doc = full(
+        ":a: one\n:b: {a} two\n\n{a} {b} {missing} \\{a} {A}\n\n:a: three\n\n{a} {sp}x\n\n{set:s:1}\n{s} {counter:n} {counter:n}",
+    );
+    let texts: Vec<&Value> = doc["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| &b["inlines"][0]["value"])
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            &json!("one one two {missing} {a} one"),
+            &json!("three  x"),
+            &json!("1 1 2"),
+        ]
+    );
+    // the value of an attribute entry has its references substituted
+    assert_eq!(doc["attributes"]["b"], json!("one two"));
+}

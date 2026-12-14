@@ -587,6 +587,8 @@ pub enum Inline {
         last: SyntaxToken,
     },
     Span(Span),
+    /// An attribute reference (`{name}`).
+    Reference(SyntaxToken),
 }
 
 /// An inline span (strong, emphasis, code, mark).
@@ -697,6 +699,9 @@ fn collect_inlines(node: &SyntaxNode) -> Vec<Inline> {
                 if let Some(span) = Span::cast(n) {
                     out.push(Inline::Span(span));
                 }
+            }
+            SyntaxElement::Token(t) if t.kind() == ATTRIBUTE_REFERENCE => {
+                out.push(Inline::Reference(t));
             }
             SyntaxElement::Token(t) => {
                 let text = match t.kind() {

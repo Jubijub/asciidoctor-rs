@@ -241,6 +241,22 @@ HTML tags of a span, which Ruby's regexes see.
 The reference adapters decode the numeric character references in Asciidoctor's output to
 match.
 
+Attribute references::
+Asciidoctor substitutes them after the quote passes, so a value is never parsed for spans,
+but replacements and macros see it.
+The tree has an `ATTRIBUTE_REFERENCE` token for each `{name}`, `{set:...}` and
+`{counter:...}` (an escaped one, `\{name}`, is text after a `BACKSLASH`).
+The parser resolves each one as it reads the text, with the attributes in effect there
+(`{set:...}` and counters change them), and records the value in
+`Parse::reference_values`; a reference to a missing attribute stays as written
+(`attribute-missing: skip`).
+The lowering joins the text around references before applying replacements, and drops a
+line left with only `{set:...}` or `{counter2:...}` references, as Ruby does.
+Attribute entries have their references substituted when they're read
+(`Parse::entry_values`).
+Intrinsic attributes (`{sp}`, `{nbsp}`, ...) are what a reference gives when they aren't set;
+they aren't document attributes, so `ifdef::sp[]` doesn't hold, as in Ruby.
+
 Superscript, subscript and curved quotes::
 The ASG has no node for them.
 The tree has spans (`SUPERSCRIPT_SPAN`, `SUBSCRIPT_SPAN`, `DOUBLE_QUOTED_SPAN`,
@@ -269,9 +285,10 @@ The tree has spans (`SUPERSCRIPT_SPAN`, `SUBSCRIPT_SPAN`, `DOUBLE_QUOTED_SPAN`,
 * Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
-* Inline markup: passthroughs, attribute references, macros (links, xrefs, images, footnotes,
-  ...), inline anchors, hard line breaks, callout numbers in verbatim blocks.
-* Attribute references in block content; header attribute values are kept raw.
+* Inline markup: passthroughs, macros (links, xrefs, images, footnotes, ...), inline anchors,
+  hard line breaks, callout numbers in verbatim blocks.
+* `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
+  lines of a multi-line attribute value.
 * Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on
   ordered lists.
 * A paragraph styled as a parent block reads its lines as a normal paragraph would, but

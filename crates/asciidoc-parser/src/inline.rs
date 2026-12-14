@@ -14,7 +14,10 @@
 //! curved quotes character references (`&#8220;...&#8221;`). So the character before a span
 //! is `>` or `;`, and inside a span, the text starts after `>` or `;` (not at a line start).
 //!
-//! NOTE: not handled yet: passthroughs, attribute references, macros, hard line breaks.
+//! Attribute references (`{name}`) are found after the quote passes, as Asciidoctor
+//! substitutes them after quotes: an attribute value is never parsed for spans.
+//!
+//! NOTE: not handled yet: passthroughs, macros, hard line breaks.
 //! Replacements are applied to the text of the ASG (`subs.rs`).
 
 use std::ops::Range;
@@ -28,6 +31,9 @@ pub enum Inline {
     /// Plain text: a run of consecutive characters.
     Text(Range<usize>),
     Span(Span),
+    /// An attribute reference, braces included: `{name}`, `{set:name:value}`,
+    /// `{counter:name}`.
+    Reference(Range<usize>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +55,7 @@ impl Inline {
         match self {
             Inline::Text(r) => r.clone(),
             Inline::Span(s) => s.attrlist.as_ref().map_or(s.open.start, |a| a.start)..s.close.end,
+            Inline::Reference(r) => r.clone(),
         }
     }
 }
@@ -68,6 +75,8 @@ enum Atom {
     /// What precedes or follows the content of a span in Asciidoctor's output, put around
     /// the children of a span while a pass runs over them.
     Edge(char),
+    /// An attribute reference.
+    Ref(Range<usize>),
 }
 
 #[derive(Debug, Clone)]
@@ -83,7 +92,7 @@ impl Atom {
     fn ch(&self) -> Option<char> {
         match self {
             Atom::Ch(_, c) | Atom::Edge(c) => Some(*c),
-            Atom::Span(_) => None,
+            Atom::Span(_) | Atom::Ref(_) => None,
         }
     }
 
@@ -95,6 +104,7 @@ impl Atom {
             Atom::Ch(_, c) | Atom::Edge(c) => *c,
             Atom::Span(s) if PASSES[s.pass].entities => ';',
             Atom::Span(_) => '>',
+            Atom::Ref(_) => '}',
         }
     }
 
@@ -106,6 +116,7 @@ impl Atom {
         match self {
             Atom::Ch(o, _) => *o,
             Atom::Span(s) => s.attrlist.as_ref().map_or(s.open.start, |a| a.start),
+            Atom::Ref(r) => r.start,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -114,6 +125,7 @@ impl Atom {
         match self {
             Atom::Ch(o, c) => o + c.len_utf8(),
             Atom::Span(s) => s.close.end,
+            Atom::Ref(r) => r.end,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -268,6 +280,7 @@ pub fn parse(text: &str) -> Parsed {
     for (index, pass) in PASSES.iter().enumerate() {
         atoms = apply(atoms, index, pass, &mut escapes);
     }
+    atoms = references(atoms, &mut escapes);
     escapes.sort_unstable();
     Parsed {
         inlines: to_inlines(atoms),
@@ -547,6 +560,96 @@ fn unconstrained_body(atoms: &[Atom], b: usize, pass: &Pass) -> Option<Body> {
     None
 }
 
+/// `AttributeReferenceRx = /(\\)?\{(\p{Word}[\p{Word}-]*|(set|counter2?):.+?)(\\)?\}/`: the
+/// attribute references, in the text and in spans. An escaped one (a backslash before the `{`
+/// or the `}`) is text, without the backslash.
+fn references(atoms: Vec<Atom>, escapes: &mut Vec<usize>) -> Vec<Atom> {
+    let mut out = Vec::with_capacity(atoms.len());
+    let mut i = 0;
+    let ch = |k: usize| match atoms.get(k) {
+        Some(Atom::Ch(_, c)) => Some(*c),
+        _ => None,
+    };
+    while i < atoms.len() {
+        let escaped = ch(i) == Some('\\');
+        let open = i + usize::from(escaped);
+        let Some(end) = (ch(open) == Some('{'))
+            .then(|| reference_end(&ch, open + 1))
+            .flatten()
+        else {
+            out.push(atoms[i].clone());
+            i += 1;
+            continue;
+        };
+        // `end` is after the `}`; a backslash before it escapes the reference too
+        let escaped_close = ch(end - 2) == Some('\\') && end - 2 > open + 1;
+        if escaped || escaped_close {
+            for (k, atom) in atoms.iter().enumerate().take(end).skip(i) {
+                if (escaped && k == i) || (escaped_close && k == end - 2) {
+                    escapes.push(atom.offset());
+                } else {
+                    out.push(atom.clone());
+                }
+            }
+        } else {
+            out.push(Atom::Ref(atoms[open].offset()..atoms[end - 1].end()));
+        }
+        i = end;
+    }
+    out.into_iter()
+        .map(|atom| match atom {
+            Atom::Span(mut s) => {
+                s.children = references(std::mem::take(&mut s.children), escapes);
+                Atom::Span(s)
+            }
+            atom => atom,
+        })
+        .collect()
+}
+
+/// The end (after the `}`) of an attribute reference whose name starts at `start`.
+fn reference_end(ch: &dyn Fn(usize) -> Option<char>, start: usize) -> Option<usize> {
+    let close = |k: usize| match (ch(k), ch(k + 1)) {
+        (Some('\\'), Some('}')) => Some(k + 2),
+        (Some('}'), _) => Some(k + 1),
+        _ => None,
+    };
+    let starts = |prefix: &str| {
+        prefix
+            .chars()
+            .enumerate()
+            .all(|(n, c)| ch(start + n) == Some(c))
+    };
+    for prefix in ["set:", "counter:", "counter2:"] {
+        if starts(prefix) {
+            // `.+?`: at least one character, no line break, up to the first `}`
+            let mut k = start + prefix.len();
+            if ch(k).is_none_or(|c| c == '\n') {
+                return None;
+            }
+            k += 1;
+            while let Some(c) = ch(k) {
+                if let Some(end) = close(k) {
+                    return Some(end);
+                }
+                if c == '\n' {
+                    return None;
+                }
+                k += 1;
+            }
+            return None;
+        }
+    }
+    if !ch(start).is_some_and(is_word_char) {
+        return None;
+    }
+    let mut k = start + 1;
+    while ch(k).is_some_and(|c| is_word_char(c) || c == '-') {
+        k += 1;
+    }
+    close(k)
+}
+
 fn to_inlines(atoms: Vec<Atom>) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
     for atom in atoms {
@@ -559,6 +662,7 @@ fn to_inlines(atoms: Vec<Atom>) -> Vec<Inline> {
                 }
             }
             Atom::Span(s) => out.push(Inline::Span(*s.into_span())),
+            Atom::Ref(r) => out.push(Inline::Reference(r)),
             Atom::Edge(_) => {}
         }
     }

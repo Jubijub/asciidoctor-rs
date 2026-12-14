@@ -7,6 +7,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::ast::{self, AstNode, Block, Inline};
+use crate::attributes::DROP;
 use crate::subs::{self, Edge};
 use crate::syntax::{SyntaxElement, SyntaxKind::*, SyntaxNode, SyntaxToken};
 
@@ -91,7 +92,10 @@ impl<'s> LineIndex<'s> {
 /// them: names sanitized, `numbered` and `hardbreaks` under their current names, `showtitle`
 /// also (un)setting `notitle`, a relative `leveloffset` resolved. Attributes derived from the
 /// header lines (`doctitle`, `author`, `revnumber`, ...) are left out, as the TCK expects.
-fn header_attributes(entries: &[ast::AttributeEntry]) -> Value {
+fn header_attributes(
+    entries: &[ast::AttributeEntry],
+    entry_values: &std::collections::HashMap<usize, Option<String>>,
+) -> Value {
     let mut attributes = Map::new();
     let mut leveloffset = 0i64;
     for entry in entries {
@@ -102,6 +106,15 @@ fn header_attributes(entries: &[ast::AttributeEntry]) -> Value {
             .collect::<String>()
             .to_lowercase();
         let mut value = (!entry.is_unset()).then(|| entry.value());
+        // The parser substituted the attribute references in the value.
+        // NOTE: it only reads the first line of a value that continues on the next ones.
+        if let Some(v) = &mut value
+            && v.contains('{')
+            && let Some(Some(resolved)) =
+                entry_values.get(&usize::from(entry.syntax().text_range().start()))
+        {
+            *v = resolved.clone();
+        }
         let name = match name.as_str() {
             "numbered" => "sectnums".to_owned(),
             "hardbreaks" => "hardbreaks-option".to_owned(),
@@ -196,19 +209,23 @@ pub fn document(parse: &crate::Parse) -> Value {
         book: parse.doctype == "book",
         manpage: parse.doctype == "manpage",
         section_levels: parse.section_levels.clone(),
+        reference_values: parse.reference_values.clone(),
+        entry_values: parse.entry_values.clone(),
     };
     lx.document(&doc)
 }
 
 /// Lowers inline markup parsed on its own to its ASG (an array of inlines).
-pub fn inlines(root: &SyntaxNode, src: &str) -> Value {
+pub fn inlines(parse: &crate::Parse) -> Value {
     let lx = Lowering {
-        index: LineIndex::new(src),
+        index: LineIndex::new(&parse.source),
         book: false,
         manpage: false,
         section_levels: Default::default(),
+        reference_values: parse.reference_values.clone(),
+        entry_values: Default::default(),
     };
-    let root = ast::InlineRoot::cast(root.clone()).expect("an INLINE_ROOT node");
+    let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
 }
 
@@ -220,6 +237,10 @@ struct Lowering<'s> {
     manpage: bool,
     /// The level of each section by the offset of its title line (`Parse::section_levels`).
     section_levels: std::collections::HashMap<usize, usize>,
+    /// `Parse::reference_values`.
+    reference_values: std::collections::HashMap<usize, String>,
+    /// `Parse::entry_values`.
+    entry_values: std::collections::HashMap<usize, Option<String>>,
 }
 
 /// The source range of a node without the trivia (and line terminators) at its end.
@@ -272,7 +293,10 @@ impl Lowering<'_> {
             entries.extend(first.metadata().attribute_entries);
         }
         if header.is_some() || !entries.is_empty() {
-            out.insert("attributes".into(), header_attributes(&entries));
+            out.insert(
+                "attributes".into(),
+                header_attributes(&entries, &self.entry_values),
+            );
         }
         if let Some(header) = header {
             if let Some(title) = header.title() {
@@ -836,26 +860,51 @@ impl Lowering<'_> {
     /// renders between HTML tags.
     fn inlines_in(&self, inlines: &[Inline], nested: bool) -> Vec<Value> {
         let mut out: Vec<Value> = Vec::new();
-        let last_index = inlines.len().saturating_sub(1);
+        let edge = |at_edge: bool| {
+            if at_edge && !nested {
+                Edge::Text
+            } else {
+                Edge::Tag
+            }
+        };
+        // Text and attribute references make one string, as in Asciidoctor, where the
+        // replacements run after the references are substituted.
+        let mut run: Option<TextRun> = None;
         for (i, inline) in inlines.iter().enumerate() {
-            match inline {
-                Inline::Text { value, first, last } => {
-                    let edge = |at_end: bool| {
-                        if at_end && !nested {
-                            Edge::Text
-                        } else {
-                            Edge::Tag
-                        }
-                    };
-                    let value = subs::replacements(value, edge(i == 0), edge(i == last_index));
-                    push_text(
-                        &mut out,
-                        json!({
-                            "name": "text", "type": "string", "value": value,
-                            "location": self.location(start_of(first), end_of(last)),
-                        }),
-                    )
+            let piece = match inline {
+                Inline::Text { value, first, last } => Some((value.clone(), first, last)),
+                Inline::Reference(token) => {
+                    let value = self
+                        .reference_values
+                        .get(&start_of(token))
+                        .cloned()
+                        .unwrap_or_else(|| token.text().to_owned());
+                    Some((value, token, token))
                 }
+                Inline::Span(_) => None,
+            };
+            if let Some((value, first, last)) = piece {
+                match &mut run {
+                    Some(r) => {
+                        r.value.push_str(&value);
+                        r.last = last.clone();
+                    }
+                    None => {
+                        run = Some(TextRun {
+                            value,
+                            first: first.clone(),
+                            last: last.clone(),
+                            before: edge(i == 0),
+                        })
+                    }
+                }
+                continue;
+            }
+            if let Some(r) = run.take() {
+                self.push_run(&mut out, r, Edge::Tag);
+            }
+            match inline {
+                Inline::Text { .. } | Inline::Reference(_) => unreachable!(),
                 // Superscript, subscript and curved quotes have no ASG node: their text is
                 // kept, with the quotation marks of curved quotes.
                 Inline::Span(span)
@@ -929,8 +978,50 @@ impl Lowering<'_> {
                 }
             }
         }
+        if let Some(r) = run.take() {
+            self.push_run(&mut out, r, edge(true));
+        }
         out
     }
+
+    /// Lowers a run of text: drops the lines that held only references that give nothing
+    /// (`{set:...}`), then applies the replacements.
+    fn push_run(&self, out: &mut Vec<Value>, run: TextRun, after: Edge) {
+        let mut value = run.value;
+        if value.contains(DROP) {
+            // `sub_attributes`: a line left with nothing but dropped references goes away. The
+            // first and last lines of the run are whole lines only at the edges of the text.
+            let lines: Vec<&str> = value.split('\n').collect();
+            let last = lines.len() - 1;
+            let kept: Vec<&str> = lines
+                .iter()
+                .enumerate()
+                .filter(|&(k, line)| {
+                    let whole =
+                        (k > 0 || run.before == Edge::Text) && (k < last || after == Edge::Text);
+                    !(whole && !line.is_empty() && line.chars().all(|c| c == DROP))
+                })
+                .map(|(_, line)| *line)
+                .collect();
+            value = kept.join("\n").replace(DROP, "");
+        }
+        let value = subs::replacements(&value, run.before, after);
+        push_text(
+            out,
+            json!({
+                "name": "text", "type": "string", "value": value,
+                "location": self.location(start_of(&run.first), end_of(&run.last)),
+            }),
+        );
+    }
+}
+
+/// Consecutive text and attribute references, lowered as one text.
+struct TextRun {
+    value: String,
+    first: SyntaxToken,
+    last: SyntaxToken,
+    before: Edge,
 }
 
 /// Appends an inline, merging it into the previous one when both are text.

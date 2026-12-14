@@ -46,6 +46,8 @@ pub enum SyntaxKind {
     ATTRIBUTE_NAME,
     /// The value of an attribute entry (one line of it).
     ATTRIBUTE_VALUE,
+    /// An attribute reference in inline text: `{name}`.
+    ATTRIBUTE_REFERENCE,
     /// A ` \` line continuation at the end of an attribute entry value line.
     LINE_CONTINUATION,
     /// `[`, `]`, `[[` or `]]` around an attribute list or an anchor.

@@ -30,6 +30,13 @@ pub struct Parse {
     /// before a style changes it: the level as written, offset by `leveloffset`. The tree
     /// keeps only the level as written.
     pub section_levels: HashMap<usize, usize>,
+    /// What each attribute reference in inline text gives, by the offset of its token, with
+    /// the attributes in effect where it is (may be [`crate::attributes::DROP`]). A reference
+    /// that isn't there stays as written.
+    pub reference_values: HashMap<usize, String>,
+    /// The value each attribute entry sets, by the offset of the entry, its attribute
+    /// references substituted (`None`: it unsets).
+    pub entry_values: HashMap<usize, Option<String>>,
     /// The text of the tree: the source, with the included text spliced in.
     pub source: String,
     /// Where the pieces of `source` inserted by include directives come from.
@@ -83,6 +90,8 @@ fn parse_expanded(
         limit: pre.lines.len(),
         attributes,
         section_levels: HashMap::new(),
+        reference_values: HashMap::new(),
+        entry_values: HashMap::new(),
     };
     p.sink.start(DOCUMENT, 0);
     p.header();
@@ -96,11 +105,15 @@ fn parse_expanded(
     let green = p.sink.finish_tree();
     diagnostics.extend(p.diagnostics);
     let section_levels = p.section_levels;
+    let reference_values = p.reference_values;
+    let entry_values = p.entry_values;
     Parse {
         green,
         diagnostics,
         doctype,
         section_levels,
+        reference_values,
+        entry_values,
         source: text,
         source_map: map,
     }
@@ -110,9 +123,15 @@ fn parse_expanded(
 /// `inline` tests do.
 pub fn parse_inline(src: &str) -> Parse {
     let mut sink = Sink::new(src, []);
+    let mut reference_values = HashMap::new();
     sink.start(INLINE_ROOT, 0);
     if !src.is_empty() {
-        emit_inline_content(&mut sink, &[(0, src)]);
+        let mut attributes = Attributes::with_defaults();
+        emit_inline_content(&mut sink, &[(0, src)], &mut |offset, body| {
+            if let Some(v) = attributes.resolve_reference(body) {
+                reference_values.insert(offset, v);
+            }
+        });
     }
     sink.finish();
     Parse {
@@ -120,6 +139,8 @@ pub fn parse_inline(src: &str) -> Parse {
         diagnostics: Vec::new(),
         doctype: "article".to_owned(),
         section_levels: HashMap::new(),
+        reference_values,
+        entry_values: HashMap::new(),
         source: src.to_owned(),
         source_map: SourceMap::default(),
     }
@@ -170,6 +191,10 @@ struct Parser<'s> {
     attributes: Attributes,
     /// The level of each section title, by the offset of its line, with `leveloffset` applied.
     section_levels: HashMap<usize, usize>,
+    /// See [`Parse::reference_values`].
+    reference_values: HashMap<usize, String>,
+    /// See [`Parse::entry_values`].
+    entry_values: HashMap<usize, Option<String>>,
 }
 
 impl<'s> Parser<'s> {
@@ -348,6 +373,18 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// Emits inline content, resolving its attribute references with the attributes in
+    /// effect here.
+    fn inline(&mut self, segments: &[(usize, &str)]) {
+        let attributes = &mut self.attributes;
+        let values = &mut self.reference_values;
+        emit_inline_content(&mut self.sink, segments, &mut |offset, body| {
+            if let Some(v) = attributes.resolve_reference(body) {
+                values.insert(offset, v);
+            }
+        });
+    }
+
     /// The current `leveloffset`, as `to_i` reads it.
     fn leveloffset(&self) -> i64 {
         self.attributes
@@ -413,14 +450,17 @@ impl<'s> Parser<'s> {
             (None, None) => Some(""),
         };
         let name = &l.text[e.name.clone()];
+        // `apply_header_subs`: the attribute references in the value are substituted.
+        let value = value.map(|v| self.attributes.substitute(v));
         // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
-        let relative = (name == "leveloffset")
-            .then_some(value)
-            .flatten()
-            .filter(|v| v.starts_with(['+', '-']))
-            .map(|v| (self.leveloffset() + preprocessor::leading_int(v)).to_string());
-        self.attributes
-            .set_from_document(name, relative.as_deref().or(value));
+        let value = match value {
+            Some(v) if name == "leveloffset" && v.starts_with(['+', '-']) => {
+                Some((self.leveloffset() + preprocessor::leading_int(&v)).to_string())
+            }
+            v => v,
+        };
+        self.attributes.set_from_document(name, value.as_deref());
+        self.entry_values.insert(l.offset, value);
         self.sink.start(ATTRIBUTE_ENTRY, l.offset);
         self.tok(COLON, l, 0..1);
         if let Some(b) = e.bang.clone().filter(|b| b.start < e.name.start) {
@@ -477,7 +517,7 @@ impl<'s> Parser<'s> {
     /// The title and underline of a setext title at the current line.
     fn setext_tokens(&mut self) {
         let (title, underline) = (self.peek().unwrap(), self.line_at(self.i + 1).unwrap());
-        emit_inline_content(&mut self.sink, &[(title.offset, title.text)]);
+        self.inline(&[(title.offset, title.text)]);
         self.sink.eol();
         self.tok(HEADING_UNDERLINE, underline, 0..underline.text.len());
         self.i += 2;
@@ -487,10 +527,7 @@ impl<'s> Parser<'s> {
     fn heading_tokens(&mut self, l: Line<'s>, t: &SectionTitleLine) {
         self.tok(HEADING_MARKER, l, t.marker.clone());
         self.tok(WHITESPACE, l, t.marker.end..t.title.start);
-        emit_inline_content(
-            &mut self.sink,
-            &[(l.offset + t.title.start, &l.text[t.title.clone()])],
-        );
+        self.inline(&[(l.offset + t.title.start, &l.text[t.title.clone()])]);
         if let Some(closing) = &t.closing {
             let marker_start = closing.end - t.marker.len();
             self.tok(WHITESPACE, l, closing.start..marker_start);
@@ -609,7 +646,7 @@ impl<'s> Parser<'s> {
                 let start = lines::block_title(text).expect("block title");
                 self.sink.start(BLOCK_TITLE, l.offset);
                 self.tok(DOT, l, 0..start);
-                emit_inline_content(&mut self.sink, &[(l.offset + start, &text[start..])]);
+                self.inline(&[(l.offset + start, &text[start..])]);
             }
             self.sink.finish();
             self.sink.eol();
@@ -914,7 +951,7 @@ impl<'s> Parser<'s> {
             }
             self.sink.finish();
         } else {
-            emit_inline_content(&mut self.sink, &segments);
+            self.inline(&segments);
         }
         self.sink.eol();
         self.sink.finish();
@@ -946,7 +983,7 @@ impl<'s> Parser<'s> {
         if meta.style_is(&["verse"]) {
             // verse keeps its lines, but its text has the normal substitutions
             let segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
-            emit_inline_content(&mut self.sink, &segments);
+            self.inline(&segments);
         } else {
             self.sink.start(VERBATIM_CONTENT, first.offset);
             for l in &content {
@@ -1055,7 +1092,7 @@ impl<'s> Parser<'s> {
                 (l.offset + start, &l.text[start..end])
             })
             .collect();
-        emit_inline_content(&mut self.sink, &segments);
+        self.inline(&segments);
         self.sink.eol();
         self.attribution(credit);
         self.sink.finish();
@@ -1065,7 +1102,7 @@ impl<'s> Parser<'s> {
     fn attribution(&mut self, l: Line<'s>) {
         self.sink.start(ATTRIBUTION, l.offset);
         self.tok(ATTRIBUTION_MARKER, l, 0..3);
-        emit_inline_content(&mut self.sink, &[(l.offset + 3, &l.text[3..])]);
+        self.inline(&[(l.offset + 3, &l.text[3..])]);
         self.sink.finish();
         self.sink.eol();
     }
@@ -1179,10 +1216,7 @@ impl<'s> Parser<'s> {
             }
             self.sink.start(DLIST_TERM, line.offset);
             self.tok(WHITESPACE, line, 0..d.term.start);
-            emit_inline_content(
-                &mut self.sink,
-                &[(line.offset + d.term.start, &line.text[d.term.clone()])],
-            );
+            self.inline(&[(line.offset + d.term.start, &line.text[d.term.clone()])]);
             self.tok(LIST_MARKER, line, d.marker.clone());
             self.sink.finish();
             let described = match d.text {
@@ -1266,7 +1300,7 @@ impl<'s> Parser<'s> {
         self.comment_trivia(&comments, content.last().unwrap().end());
         let mut segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
         segments[0] = (first.offset + text_start, &first.text[text_start..]);
-        emit_inline_content(&mut self.sink, &segments);
+        self.inline(&segments);
         self.sink.eol();
     }
 
@@ -1455,7 +1489,13 @@ impl<'s> Parser<'s> {
 
 /// Emits inline content made of line segments `(source offset, text)`, joined by line
 /// terminators, as an `INLINES` node.
-fn emit_inline_content(sink: &mut Sink<'_>, segments: &[(usize, &str)]) {
+/// Emits inline content. `reference` is called for each attribute reference, with the
+/// offset of its token and what is between its braces.
+fn emit_inline_content(
+    sink: &mut Sink<'_>,
+    segments: &[(usize, &str)],
+    reference: &mut dyn FnMut(usize, &str),
+) {
     let map = TextMap::new(segments);
     let parsed = inline::parse(&map.text);
     if map.text.is_empty() {
@@ -1469,6 +1509,7 @@ fn emit_inline_content(sink: &mut Sink<'_>, segments: &[(usize, &str)]) {
         &parsed.inlines,
         0,
         map.text.len(),
+        reference,
     );
     sink.finish();
 }
@@ -1480,6 +1521,7 @@ fn emit_inlines(
     items: &[Inline],
     start: usize,
     end: usize,
+    reference: &mut dyn FnMut(usize, &str),
 ) {
     let mut cur = start;
     for item in items {
@@ -1487,6 +1529,11 @@ fn emit_inlines(
         emit_gap(sink, map, escapes, cur, r.start);
         match item {
             Inline::Text(r) => sink.token(TEXT, map.to_source(r.start), map.to_source(r.end)),
+            Inline::Reference(r) => {
+                let offset = map.to_source(r.start);
+                sink.token(ATTRIBUTE_REFERENCE, offset, map.to_source(r.end));
+                reference(offset, &map.text[r.start + 1..r.end - 1]);
+            }
             Inline::Span(s) => {
                 sink.start(s.kind, map.to_source(r.start));
                 if let Some(a) = &s.attrlist {
@@ -1509,7 +1556,15 @@ fn emit_inlines(
                     map.to_source(s.open.start),
                     map.to_source(s.open.end),
                 );
-                emit_inlines(sink, map, escapes, &s.children, s.open.end, s.close.start);
+                emit_inlines(
+                    sink,
+                    map,
+                    escapes,
+                    &s.children,
+                    s.open.end,
+                    s.close.start,
+                    reference,
+                );
                 sink.token(
                     s.mark,
                     map.to_source(s.close.start),

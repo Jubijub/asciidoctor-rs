@@ -53,7 +53,7 @@ fn respond(request: &Value) -> Value {
     match request["type"].as_str() {
         Some("inline") => {
             let parse = parse_inline(contents);
-            asg::inlines(&parse.syntax(), contents)
+            asg::inlines(&parse)
         }
         Some("preprocessor") => {
             let (text, map, mut diagnostics) =

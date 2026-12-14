@@ -2,6 +2,46 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// `INTRINSIC_ATTRIBUTES`: what a reference to these gives when they are not set.
+const INTRINSIC: &[(&str, &str)] = &[
+    ("startsb", "["),
+    ("endsb", "]"),
+    ("vbar", "|"),
+    ("caret", "^"),
+    ("asterisk", "*"),
+    ("tilde", "~"),
+    ("plus", "&#43;"),
+    ("backslash", "\\"),
+    ("backtick", "`"),
+    ("blank", ""),
+    ("empty", ""),
+    ("sp", " "),
+    ("two-colons", "::"),
+    ("two-semicolons", ";;"),
+    ("nbsp", "&#160;"),
+    ("deg", "&#176;"),
+    ("zwsp", "&#8203;"),
+    ("quot", "&#34;"),
+    ("apos", "&#39;"),
+    ("lsquo", "&#8216;"),
+    ("rsquo", "&#8217;"),
+    ("ldquo", "&#8220;"),
+    ("rdquo", "&#8221;"),
+    ("wj", "&#8288;"),
+    ("brvbar", "&#166;"),
+    ("pp", "&#43;&#43;"),
+    ("cpp", "C&#43;&#43;"),
+    ("cxx", "C&#43;&#43;"),
+    ("amp", "&"),
+    ("lt", "<"),
+    ("gt", ">"),
+];
+
+/// Stands for a reference whose line is dropped when nothing else is on it (`{set:...}`,
+/// `{counter2:...}`, and a missing attribute with `attribute-missing: drop`), as `DEL` does
+/// in Asciidoctor.
+pub const DROP: char = '\u{7f}';
+
 /// The document attributes in effect, and which of them the API locked.
 ///
 /// Attributes passed through the API override (and lock) those set by attribute entries in
@@ -11,6 +51,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Attributes {
     values: BTreeMap<String, String>,
     locked: BTreeSet<String>,
+    /// The counters (`{counter:name}`), which a locked attribute doesn't hold.
+    counters: BTreeMap<String, String>,
 }
 
 impl Attributes {
@@ -37,35 +79,6 @@ impl Attributes {
             ("notitle", ""),
             ("attribute-missing", "skip"),
             ("attribute-undefined", "drop-line"),
-            ("empty", ""),
-            ("sp", " "),
-            ("nbsp", "&#160;"),
-            ("zwsp", "&#8203;"),
-            ("wj", "&#8288;"),
-            ("apos", "&#39;"),
-            ("quot", "&#34;"),
-            ("lsquo", "&#8216;"),
-            ("rsquo", "&#8217;"),
-            ("ldquo", "&#8220;"),
-            ("rdquo", "&#8221;"),
-            ("deg", "&#176;"),
-            ("plus", "&#43;"),
-            ("brvbar", "&#166;"),
-            ("vbar", "|"),
-            ("amp", "&"),
-            ("lt", "<"),
-            ("gt", ">"),
-            ("startsb", "["),
-            ("endsb", "]"),
-            ("caret", "^"),
-            ("asterisk", "*"),
-            ("tilde", "~"),
-            ("backslash", "\\"),
-            ("backtick", "`"),
-            ("two-colons", "::"),
-            ("two-semicolons", ";;"),
-            ("cpp", "C++"),
-            ("pp", "&#43;&#43;"),
         ] {
             attrs.values.insert(name.to_owned(), value.to_owned());
         }
@@ -123,6 +136,81 @@ impl Attributes {
         true
     }
 
+    /// What a reference to `name` gives: the attribute (names are case-insensitive), or an
+    /// intrinsic one.
+    pub fn reference(&self, name: &str) -> Option<&str> {
+        let key = name.to_lowercase();
+        self.values
+            .get(&key)
+            .map(String::as_str)
+            .or_else(|| INTRINSIC.iter().find(|(n, _)| *n == key).map(|&(_, v)| v))
+    }
+
+    /// Resolves an attribute reference in inline text, given what is between its braces
+    /// (`Substitutors#sub_attributes`): `None` leaves it as written (a missing attribute,
+    /// with `attribute-missing: skip`). `{set:...}` and `{counter:...}` change the attributes.
+    /// The result may be [`DROP`].
+    pub fn resolve_reference(&mut self, body: &str) -> Option<String> {
+        let mut args = body.splitn(3, ':');
+        let kind = args.next().unwrap_or("");
+        match kind {
+            "set" if body.contains(':') => {
+                let name = args.next().unwrap_or("");
+                let value = args.next().unwrap_or("");
+                // `Parser.store_attribute`: `name!` or `!name` unsets
+                match name.strip_suffix('!').or_else(|| name.strip_prefix('!')) {
+                    Some(name) => self.set_from_document(name, None),
+                    None => self.set_from_document(name, Some(value)),
+                };
+                Some(DROP.to_string())
+            }
+            "counter" | "counter2" if body.contains(':') => {
+                let name = args.next().unwrap_or("");
+                let seed = args.next();
+                let value = self.counter(name, seed);
+                Some(if kind == "counter" {
+                    value
+                } else {
+                    DROP.to_string()
+                })
+            }
+            _ => match self.reference(body) {
+                Some(v) => Some(v.to_owned()),
+                None => match self.get("attribute-missing") {
+                    Some("drop") => Some(DROP.to_string()),
+                    // NOTE: `drop-line` (dropping the whole line) is treated as `skip`
+                    _ => None,
+                },
+            },
+        }
+    }
+
+    /// `Document#counter`: the next value of the counter `name` (starting at `seed`, or 1).
+    pub fn counter(&mut self, name: &str, seed: Option<&str>) -> String {
+        let locked = self.locked.contains(name);
+        let current = if locked {
+            self.counters.get(name).cloned()
+        } else {
+            self.values.get(name).filter(|v| !v.is_empty()).cloned()
+        };
+        let next = match current {
+            Some(current) => next_value(&current),
+            None => match seed {
+                Some(seed) => seed
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| n.to_string() == seed)
+                    .map_or_else(|| seed.to_owned(), |n| n.to_string()),
+                None => "1".to_owned(),
+            },
+        };
+        self.counters.insert(name.to_owned(), next.clone());
+        if !locked {
+            self.values.insert(name.to_owned(), next.clone());
+        }
+        next
+    }
+
     /// Replaces attribute references (`{name}`) with the value of the attribute.
     /// A reference to a missing attribute is left as is (`attribute-missing: skip`).
     ///
@@ -147,7 +235,7 @@ impl Attributes {
                 .unwrap_or(0);
             if name_len > 0 && after[name_len..].starts_with('}') {
                 let name = &after[..name_len];
-                match self.get(name) {
+                match self.reference(name) {
                     Some(value) => out.push_str(value),
                     None => out.push_str(&rest[open..open + name_len + 2]),
                 }
@@ -160,6 +248,48 @@ impl Attributes {
         out.push_str(rest);
         out
     }
+}
+
+/// `Helpers.nextval`: an integer plus one, or the successor of a string (`String#succ`).
+fn next_value(current: &str) -> String {
+    if let Ok(n) = current.parse::<i64>()
+        && n.to_string() == current
+    {
+        return (n + 1).to_string();
+    }
+    succ(current)
+}
+
+/// `String#succ`, for the rightmost alphanumeric characters (with carry); a string without
+/// any gets its last character incremented.
+fn succ(s: &str) -> String {
+    let mut chars: Vec<char> = s.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    let Some(mut i) = chars.iter().rposition(|c| c.is_ascii_alphanumeric()) else {
+        let last = chars.len() - 1;
+        chars[last] = char::from_u32(chars[last] as u32 + 1).unwrap_or(chars[last]);
+        return chars.into_iter().collect();
+    };
+    loop {
+        let (next, carry) = match chars[i] {
+            'z' => ('a', Some('a')),
+            'Z' => ('A', Some('A')),
+            '9' => ('0', Some('1')),
+            c => (char::from_u32(c as u32 + 1).unwrap(), None),
+        };
+        chars[i] = next;
+        let Some(first) = carry else { break };
+        match chars[..i].iter().rposition(|c| c.is_ascii_alphanumeric()) {
+            Some(j) => i = j,
+            None => {
+                chars.insert(i, first);
+                break;
+            }
+        }
+    }
+    chars.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -176,6 +306,18 @@ mod tests {
             (attrs.get("a"), attrs.get("b"), attrs.get("c")),
             (Some("1"), Some("x"), None)
         );
+    }
+
+    #[test]
+    fn counters() {
+        let mut attrs = Attributes::default();
+        assert_eq!(attrs.counter("n", None), "1");
+        assert_eq!(attrs.counter("n", None), "2");
+        assert_eq!(attrs.counter("l", Some("a")), "a");
+        assert_eq!(attrs.counter("l", None), "b");
+        assert_eq!(succ("az"), "ba");
+        assert_eq!(succ("zz"), "aaa");
+        assert_eq!(succ("a9"), "b0");
     }
 
     #[test]
