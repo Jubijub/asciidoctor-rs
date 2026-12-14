@@ -297,10 +297,13 @@ Asciidoctor only has the merged attribute table.
 Derived attributes (`doctitle`, `author`, `email`, ...) are dropped.
 
 |block `form` and `delimiter`
-|Read from the source line at the block's `lineno`.
+|Read from the source line at the block's `lineno`, past any metadata or blank lines
+(inside a list item, `lineno` can point at the block's `[source]` line or at a blank line
+before it), and past a single-line `ifdef`/`ifndef` (`ifdef::x[--]`).
+Whether a parent block holds blocks or a paragraph comes from its content model.
 
 |`dlist` marker
-|Read from the source line of the first term.
+|Read from the source line of the first term, found the same way.
 
 |section `id`
 |Asciidoctor generates section IDs automatically.
@@ -320,9 +323,14 @@ so treat the adapter output for them as best-effort:
 * Block `metadata`.
   Positional attributes become `$1`, `$2`, ...
   Internal attributes (`style`, `id`, `role`, ...) are dropped, `*-option` attributes go to `options`, and the rest go to `attributes`.
-* Paragraph-form admonitions (`NOTE: text`).
-  These are emitted as `form: "paragraph"` with a single paragraph child.
+  Integer values (Asciidoctor turns `start` into one) are written as strings.
+* Paragraph-form parent blocks: admonitions (`NOTE: text`), and paragraphs styled `[quote]`,
+  `[sidebar]`, `[example]`, `[open]`, ... (and Markdown and air quotes).
+  Asciidoctor gives them simple content; they're emitted as `form: "paragraph"` with their
+  text as a single paragraph child, as SDR-003 describes.
   The schema currently only allows the `delimited` form.
+* A synthetic block (the `partintro` open block Asciidoctor adds to a part of a book) has no
+  source line, so it's emitted as `form: "paragraph"`.
 * Tables.
   These have no ASG definition, so they're emitted as a bare node.
 * Text.
@@ -331,3 +339,9 @@ so treat the adapter output for them as best-effort:
 * Inline nodes with no ASG definition are flattened to their text.
   This covers anchors, footnotes, kbd, menu, button, inline images, superscript/subscript, and curved quotes.
 * Includes resolve relative to the current directory, since the request content is passed as a string.
+
+=== Known limitations
+
+* Asciidoctor parses the content of a Markdown blockquote (`> text`) with a reader that has no
+  line information, so the `form` and `delimiter` of a block nested in one can be wrong
+  (the adapters read them from an unrelated line).

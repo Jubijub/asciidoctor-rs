@@ -28,7 +28,9 @@ module AsciidocTck
   MARKER_START_RX = /#{OPEN}(\d+)#{SEP}/
 
   QUOTE_VARIANTS = { strong: 'strong', emphasis: 'emphasis', monospaced: 'code', mark: 'mark' }
-  DELIMITER_RX = %r{^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|/{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$}
+  DELIMITER_RX = %r{^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|/{4,}|~{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$}
+  METADATA_LINE_RX = %r{^(?:|\[.*\]|\.[^.\s].*|//(?!/).*)$}
+  SINGLE_LINE_CONDITIONAL_RX = /^ifn?def::[^\[]*\[(.+)\]$/
   DLIST_TERM_RX = /^(?:.*?)(:{2,4}|;;)(?:[ \t]|$)/
   HEADER_DERIVED_ATTRS = /^(?:doctitle|authors|authorcount|(?:author|authorinitials|firstname|middlename|lastname|email)(?:_\d+)?|revnumber|revdate|revremark)$/
   INTERNAL_BLOCK_ATTRS = %w(style id role title reftext options attribute_entries cloaked-context subs tabsize linenums language name textlabel)
@@ -180,14 +182,21 @@ module AsciidocTck
       str.nil_or_empty? ? [] : (AsciidocTck.parse_inlines str, @doc.converter.nodes)
     end
 
+    # The line at which a block starts. Inside a list item, Asciidoctor's lineno can point at
+    # the block's metadata lines ([source,js], .Title) or a blank line before it, so skip those.
     def source_line node
-      (lineno = node.lineno) ? @source_lines[lineno - 1] : nil
+      return unless (lineno = node.lineno)
+      idx = lineno - 1
+      idx += 1 while (line = @source_lines[idx]) && METADATA_LINE_RX.match?(line.rstrip) && @source_lines[idx + 1]
+      @source_lines[idx]
     end
 
     # Asciidoctor does not keep the delimiter or the form of a block; recover
     # them from the source line at which the block starts.
     def form_of node
       if (line = source_line node)
+        # a delimiter given by a single-line conditional, e.g. ifdef::asciidoctor[--]
+        line = $1 if SINGLE_LINE_CONDITIONAL_RX =~ line.rstrip
         if (m = DELIMITER_RX.match line.rstrip) && !([:simple, :empty].include? node.content_model)
           return { 'form' => 'delimited', 'delimiter' => m[1] }
         end
@@ -248,8 +257,9 @@ module AsciidocTck
           options << (key.slice 0, key.length - 7)
         elsif /\A\d+\z/.match? key
           attributes[%($#{key})] = val.to_s
-        elsif !(INTERNAL_BLOCK_ATTRS.include? key) && String === val
-          attributes[key] = val
+        # Asciidoctor turns some values into numbers (e.g. the start of an ordered list)
+        elsif !(INTERNAL_BLOCK_ATTRS.include? key) && (String === val || Integer === val)
+          attributes[key] = val.to_s
         end
       end
       roles = node.roles
@@ -284,7 +294,7 @@ module AsciidocTck
         asg.update form
         asg['variant'] = node.attr 'name'
         common node, asg
-        asg['blocks'] = form['form'] == 'delimited' ?
+        asg['blocks'] = node.content_model == :compound ?
           (blocks node.blocks) :
           [{ 'name' => 'paragraph', 'type' => 'block', 'inlines' => (inlines node.content) }]
         asg
@@ -294,7 +304,7 @@ module AsciidocTck
         form = form_of node
         asg.update form
         common node, asg
-        asg['blocks'] = form['form'] == 'delimited' ?
+        asg['blocks'] = node.content_model == :compound ?
           (blocks node.blocks) :
           [{ 'name' => 'paragraph', 'type' => 'block', 'inlines' => (inlines node.content) }]
         asg

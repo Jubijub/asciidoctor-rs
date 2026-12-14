@@ -27,7 +27,9 @@ const CLOSE = ''
 const MARKER_START_RX = new RegExp(`${OPEN}(\\d+)${SEP}`)
 
 const QUOTE_VARIANTS = { strong: 'strong', emphasis: 'emphasis', monospaced: 'code', mark: 'mark' }
-const DELIMITER_RX = /^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|\/{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$/
+const DELIMITER_RX = /^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|\/{4,}|~{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$/
+const METADATA_LINE_RX = /^(?:|\[.*\]|\.[^.\s].*|\/\/(?!\/).*)$/
+const SINGLE_LINE_CONDITIONAL_RX = /^ifn?def::[^[]*\[(.+)\]$/
 const DLIST_TERM_RX = /^(?:.*?)(:{2,4}|;;)(?:[ \t]|$)/
 const HEADER_DERIVED_ATTRS =
   /^(?:doctitle|authors|authorcount|(?:author|authorinitials|firstname|middlename|lastname|email)(?:_\d+)?|revnumber|revdate|revremark)$/
@@ -175,16 +177,24 @@ class AsgBuilder {
     return str == null || str === '' ? [] : parseInlines(str, this.doc.converter.nodes)
   }
 
+  // The line at which a block starts. Inside a list item, Asciidoctor's lineno can point at
+  // the block's metadata lines ([source,js], .Title) or a blank line before it, so skip those.
   sourceLine (node) {
     const lineno = node.lineno
-    return lineno == null ? undefined : this.sourceLines[lineno - 1]
+    if (lineno == null) return undefined
+    let idx = lineno - 1
+    while (this.sourceLines[idx] != null && METADATA_LINE_RX.test(this.sourceLines[idx].trimEnd()) && this.sourceLines[idx + 1] != null) idx++
+    return this.sourceLines[idx]
   }
 
   // Asciidoctor does not keep the delimiter or the form of a block; recover
   // them from the source line at which the block starts.
   formOf (node) {
-    const line = this.sourceLine(node)
+    let line = this.sourceLine(node)
     if (line != null) {
+      // a delimiter given by a single-line conditional, e.g. ifdef::asciidoctor[--]
+      const conditional = SINGLE_LINE_CONDITIONAL_RX.exec(line.trimEnd())
+      if (conditional) line = conditional[1]
       const m = DELIMITER_RX.exec(line.trimEnd())
       if (m && !['simple', 'empty'].includes(node.contentModel)) return { form: 'delimited', delimiter: m[1] }
       if (node.context === 'literal' && /^[ \t]/.test(line)) return { form: 'indented' }
@@ -252,7 +262,8 @@ class AsgBuilder {
       if (val == null) continue
       if (key.endsWith('-option')) options.push(key.slice(0, -7))
       else if (/^\d+$/.test(key)) attributes[`$${key}`] = String(val)
-      else if (!INTERNAL_BLOCK_ATTRS.has(key) && typeof val === 'string') attributes[key] = val
+      // Asciidoctor turns some values into numbers (e.g. the start of an ordered list)
+      else if (!INTERNAL_BLOCK_ATTRS.has(key) && (typeof val === 'string' || Number.isInteger(val))) attributes[key] = String(val)
     }
     const roles = node.getRoles()
     if (!Object.keys(attributes).length && !options.length && !roles.length) return
@@ -290,7 +301,7 @@ class AsgBuilder {
         Object.assign(asg, form, { variant: node.getAttribute('name') })
         await this.common(node, asg)
         asg.blocks =
-          form.form === 'delimited'
+          node.getContentModel() === 'compound'
             ? await this.blocks(node.getBlocks())
             : [{ name: 'paragraph', type: 'block', inlines: this.inlines(await node.content()) }]
         return asg
@@ -306,7 +317,7 @@ class AsgBuilder {
         Object.assign(asg, form)
         await this.common(node, asg)
         asg.blocks =
-          form.form === 'delimited'
+          node.getContentModel() === 'compound'
             ? await this.blocks(node.getBlocks())
             : [{ name: 'paragraph', type: 'block', inlines: this.inlines(await node.content()) }]
         return asg
