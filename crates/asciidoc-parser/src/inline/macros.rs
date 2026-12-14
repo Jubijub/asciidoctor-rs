@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::{Atom, MacroAtom, PASSES, PartAtom};
+use super::{Atom, MacroAtom, PASSES, PartAtom, Subs};
 use crate::lines::is_word_char;
 use crate::syntax::SyntaxKind::{self, *};
 
@@ -34,7 +34,11 @@ pub(super) fn run(
     bibliography: bool,
     escapes: &mut Vec<usize>,
 ) -> Vec<Atom> {
-    let cx = Cx { text, values };
+    let cx = Cx {
+        text,
+        values,
+        raw: false,
+    };
     let mut matchers: Vec<Matcher> = vec![url, link_macro, email];
     if bibliography {
         matchers.push(biblio_anchor);
@@ -49,6 +53,28 @@ pub(super) fn run(
 struct Cx<'a> {
     text: &'a str,
     values: &'a HashMap<usize, String>,
+    /// The text has its special characters as written: passthroughs are found before
+    /// `specialcharacters`.
+    raw: bool,
+}
+
+/// Takes out the passthroughs (`extract_passthroughs`): `InlinePassMacroRx` (`+++`, `++`,
+/// `$$`, `pass:[]`), `InlinePassRx` (`+`) and `InlineStemMacroRx`.
+pub(super) fn passthroughs(
+    mut atoms: Vec<Atom>,
+    text: &str,
+    escapes: &mut Vec<usize>,
+) -> Vec<Atom> {
+    let values = HashMap::new();
+    let cx = Cx {
+        text,
+        values: &values,
+        raw: true,
+    };
+    for matcher in [pass_macro as Matcher, inline_pass, stem] {
+        atoms = pass(atoms, matcher, &cx, escapes);
+    }
+    atoms
 }
 
 /// Tries a regular expression at a position of the view; returns where the match ends and
@@ -79,16 +105,19 @@ impl View {
             atom: Vec::new(),
             starts: Vec::with_capacity(atoms.len() + 1),
         };
+        let escape = !cx.raw;
         for (k, atom) in atoms.iter().enumerate() {
             view.starts.push(view.chars.len());
             match atom {
-                Atom::Ch(_, c) | Atom::Edge(c) => view.push(k, c.encode_utf8(&mut [0; 4]), true),
+                Atom::Ch(_, c) | Atom::Edge(c) => view.push(k, c.encode_utf8(&mut [0; 4]), escape),
                 // what Asciidoctor puts in the text for a span: tags, or character references
                 Atom::Span(s) if PASSES[s.pass].entities => view.push(k, "&;", false),
+                // the placeholder of a passthrough: `PASS_START`, index, `PASS_END`
+                Atom::Macro(m) if m.kind == PASS => view.push(k, "\u{96}0\u{97}", false),
                 Atom::Span(_) | Atom::Macro(_) => view.push(k, "<>", false),
                 Atom::Ref(r) => match cx.values.get(&r.start) {
-                    Some(v) => view.push(k, v, true),
-                    None => view.push(k, &cx.text[r.clone()], true),
+                    Some(v) => view.push(k, v, escape),
+                    None => view.push(k, &cx.text[r.clone()], escape),
                 },
             }
         }
@@ -188,6 +217,8 @@ impl Scan<'_> {
             kind,
             parts: Vec::new(),
             escapes: Vec::new(),
+            drop: None,
+            subs: Subs::NONE,
             ok: true,
         }
     }
@@ -198,6 +229,10 @@ struct Build {
     kind: SyntaxKind,
     parts: Vec<PartAtom>,
     escapes: Vec<usize>,
+    /// An escaping backslash before the macro to drop (its view index).
+    drop: Option<usize>,
+    /// For a passthrough, the substitutions its content gets.
+    subs: Subs,
     /// Cleared when a part does not fall on atom boundaries, or holds what it may not.
     ok: bool,
 }
@@ -378,6 +413,8 @@ fn pass(atoms: Vec<Atom>, matcher: Matcher, cx: &Cx<'_>, escapes: &mut Vec<usize
                 s.children = nested(std::mem::take(&mut s.children), before, after);
                 Atom::Span(s)
             }
+            // the content of a passthrough gets its own substitutions, later
+            Atom::Macro(m) if m.kind == PASS => Atom::Macro(m),
             Atom::Macro(mut m) => {
                 for part in &mut m.parts {
                     if let PartAtom::Text(_, children) = part {
@@ -405,7 +442,12 @@ fn pass(atoms: Vec<Atom>, matcher: Matcher, cx: &Cx<'_>, escapes: &mut Vec<usize
                     Outcome::Keep => {}
                     Outcome::Escape(i) if view.is_boundary(i) => found.push((i..i + 1, None)),
                     Outcome::Escape(_) => {}
-                    Outcome::Macro(r, build) => found.push((r, Some(build))),
+                    Outcome::Macro(r, build) => {
+                        if let Some(d) = build.drop {
+                            found.push((d..d + 1, None));
+                        }
+                        found.push((r, Some(build)));
+                    }
                 }
             }
             None => p += 1,
@@ -433,6 +475,7 @@ fn pass(atoms: Vec<Atom>, matcher: Matcher, cx: &Cx<'_>, escapes: &mut Vec<usize
                 out.push(Atom::Macro(Box::new(MacroAtom {
                     kind: build.kind,
                     parts: build.parts,
+                    subs: build.subs,
                 })));
             }
         }
@@ -846,5 +889,339 @@ fn biblio_anchor(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
     build.token(scan, L_BRACKET, p..p + 3);
     build.token(scan, ATTRLIST, p + 3..end - 3);
     build.token(scan, R_BRACKET, end - 3..end);
+    Some((end, build.done(p..end)))
+}
+
+/// `\[([^\[\]]+)\]` at `i`: an attribute list; returns where its text ends (at the `]`).
+fn attrlist_at(scan: &Scan<'_>, i: usize) -> Option<usize> {
+    if scan.at(i) != Some('[') {
+        return None;
+    }
+    let mut k = i + 1;
+    while scan.is(k, |c| c != '[' && c != ']') {
+        k += 1;
+    }
+    (k > i + 1 && scan.at(k) == Some(']')).then_some(k)
+}
+
+/// `([a-z]+(?:,[a-z-]+)*)?\[` at `i`: the substitutions of a `pass:` or `stem:` macro; returns
+/// where they end (at the `[`).
+fn pass_subs_at(scan: &Scan<'_>, i: usize) -> Option<usize> {
+    if scan.at(i) == Some('[') {
+        return Some(i);
+    }
+    let mut k = i;
+    while scan.is(k, |c| c.is_ascii_lowercase()) {
+        k += 1;
+    }
+    if k == i {
+        return None;
+    }
+    while scan.at(k) == Some(',') && scan.is(k + 1, |c| c.is_ascii_lowercase() || c == '-') {
+        k += 1;
+        while scan.is(k, |c| c.is_ascii_lowercase() || c == '-') {
+            k += 1;
+        }
+    }
+    (scan.at(k) == Some('[')).then_some(k)
+}
+
+/// The substitutions a `pass:` or `stem:` macro names in `r`.
+fn named_subs(scan: &Scan<'_>, r: Range<usize>) -> Subs {
+    let spec: String = r.map(|k| scan.view.chars[k]).collect();
+    Subs::resolve_inline(&spec)
+}
+
+/// Whether an attribute list asks for the old behaviour of a passthrough (`x-`).
+fn is_legacy(scan: &Scan<'_>, r: &Range<usize>) -> bool {
+    let list: String = r.clone().map(|k| scan.view.chars[k]).collect();
+    list == "x-" || list.ends_with(" x-")
+}
+
+/// `InlinePassMacroRx`: `+++text+++`, `++text++`, `$$text$$` (with an optional attribute
+/// list), `pass:subs[text]`.
+///
+/// ```text
+/// (?:(?:(\\?)\[([^\[\]]+)\])?(\\{0,2})(\+\+\+?|\$\$)(.*?)\4|(\\?)pass:([a-z]+(?:,[a-z-]+)*)?\[(|.*?[^\\])\])
+/// ```
+fn pass_macro(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    // `(?:(\\?)\[([^\[\]]+)\])?`, tried with the attribute list first
+    let mut starts = Vec::with_capacity(2);
+    let escaped_list = scan.at(p) == Some('\\');
+    if let Some(close) = attrlist_at(scan, p + usize::from(escaped_list)) {
+        starts.push((Some((p + usize::from(escaped_list), close)), close + 1));
+    }
+    starts.push((None, p));
+    for (list, q) in starts {
+        // `(\\{0,2})`, greedy, then the boundary
+        let mut backslashes = 0;
+        while backslashes < 2 && scan.at(q + backslashes) == Some('\\') {
+            backslashes += 1;
+        }
+        for n in (0..=backslashes).rev() {
+            let b = q + n;
+            let boundaries: &[&str] = if scan.starts_with(b, "+++") {
+                &["+++", "++"]
+            } else if scan.starts_with(b, "++") {
+                &["++"]
+            } else if scan.starts_with(b, "$$") {
+                &["$$"]
+            } else {
+                &[]
+            };
+            for boundary in boundaries {
+                let c0 = b + boundary.len();
+                let Some(e) = (c0..scan.view.len()).find(|&e| scan.starts_with(e, boundary)) else {
+                    continue;
+                };
+                let end = e + boundary.len();
+                return Some(pass_macro_outcome(
+                    scan,
+                    p,
+                    list,
+                    escaped_list,
+                    q..b,
+                    boundary,
+                    c0..e,
+                    end,
+                ));
+            }
+        }
+        if list.is_none() {
+            break;
+        }
+    }
+
+    // `(\\?)pass:([a-z]+(?:,[a-z-]+)*)?\[(|.*?[^\\])\]`
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    if !scan.starts_with(q, "pass:") {
+        return None;
+    }
+    let l = pass_subs_at(scan, q + 5)?;
+    let (text, end) = scan.bracket_text(l + 1)?;
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let mut build = scan.new_build(PASS);
+    build.subs = if l > q + 5 {
+        named_subs(scan, q + 5..l)
+    } else {
+        Subs::NONE
+    };
+    build.token(scan, MACRO_NAME, q..q + 5);
+    build.token(scan, MACRO_TARGET, q + 5..l);
+    build.token(scan, L_BRACKET, l..l + 1);
+    build.text(scan, text.clone(), true);
+    build.token(scan, R_BRACKET, text.end..end);
+    Some((end, build.done(p..end)))
+}
+
+/// What `extract_passthroughs` does with a match of the first alternative of
+/// `InlinePassMacroRx`: `list` is the attribute list (its `[` and `]`), `escapes` the
+/// backslashes before the boundary.
+#[allow(clippy::too_many_arguments)]
+fn pass_macro_outcome(
+    scan: &Scan<'_>,
+    p: usize,
+    list: Option<(usize, usize)>,
+    escaped_list: bool,
+    escapes: Range<usize>,
+    boundary: &str,
+    content: Range<usize>,
+    end: usize,
+) -> (usize, Outcome) {
+    if !escapes.is_empty() {
+        // an escaped boundary: one backslash goes, the rest stays text
+        return (end, Outcome::Escape(escapes.start));
+    }
+    let b = escapes.end;
+    let mut build = scan.new_build(PASS);
+    build.subs = if boundary == "+++" {
+        Subs::NONE
+    } else {
+        Subs::BASIC
+    };
+    let mut start = b;
+    match list {
+        // `\[attrs]++text++`: the attribute list is text
+        Some(_) if escaped_list => build.drop = Some(p),
+        Some((open, close)) => {
+            if boundary == "++" && is_legacy(scan, &(open + 1..close)) {
+                build.subs = Subs::NORMAL;
+            }
+            build.token(scan, L_BRACKET, open..open + 1);
+            build.token(scan, ATTRLIST, open + 1..close);
+            build.token(scan, R_BRACKET, close..close + 1);
+            start = open;
+        }
+        None => {}
+    }
+    build.token(scan, PASS_MARK, b..content.start);
+    build.text(scan, content.clone(), false);
+    build.token(scan, PASS_MARK, content.end..end);
+    (end, build.done(start..end))
+}
+
+/// `InlinePassRx`: `+text+`, `[attrs]+text+`, and `[x-]+text+` or ``[x-]`text` `` (the old
+/// monospace).
+///
+/// ```text
+/// ((?:^|[^\p{Word};:\\])(?=(\[)|\+)|\\(?=\[)|(?=\\\+))
+/// (?:\2(x-|[^\[\]]+ x-)\]|(?:\[([^\[\]]+)\])?(?=(\\)?\+))
+/// (\5?(\+|`)(\S|\S.*?\S)\7)(?!\p{Word})
+/// ```
+fn inline_pass(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    // the alternatives of the first group: (where what follows starts, `\2` is set, it is `\`)
+    let mut preceding: Vec<(usize, bool, bool)> = Vec::with_capacity(3);
+    let line_start = p == 0 || scan.at(p - 1) == Some('\n');
+    let c = scan.at(p)?;
+    if line_start && (c == '[' || c == '+') {
+        preceding.push((p, c == '[', false));
+    }
+    if !is_word_char(c) && !matches!(c, ';' | ':' | '\\') {
+        match scan.at(p + 1) {
+            Some('[') => preceding.push((p + 1, true, false)),
+            Some('+') => preceding.push((p + 1, false, false)),
+            _ => {}
+        }
+    }
+    if c == '\\' && scan.at(p + 1) == Some('[') {
+        preceding.push((p + 1, false, true));
+    }
+    if c == '\\' && scan.at(p + 1) == Some('+') {
+        preceding.push((p, false, false));
+    }
+    for (r, bracket, backslash) in preceding {
+        // `\2(x-|[^\[\]]+ x-)\]`, then the mark is `+` or `` ` ``
+        if bracket
+            && let Some(close) = attrlist_at(scan, r)
+            && is_legacy(scan, &(r + 1..close))
+            && let Some(m) = pass_content(scan, close + 1, &['+', '`'])
+        {
+            return Some(inline_pass_outcome(
+                scan,
+                p,
+                r,
+                Some((r, close)),
+                backslash,
+                false,
+                m,
+            ));
+        }
+        // `(?:\[([^\[\]]+)\])?(?=(\\)?\+)`, then the mark is `+`
+        let mut lists = Vec::with_capacity(2);
+        if let Some(close) = attrlist_at(scan, r) {
+            lists.push((Some((r, close)), close + 1));
+        }
+        lists.push((None, r));
+        for (list, k) in lists {
+            let escaped = scan.at(k) == Some('\\');
+            if scan.at(k + usize::from(escaped)) != Some('+') {
+                continue;
+            }
+            if let Some(m) = pass_content(scan, k + usize::from(escaped), &['+']) {
+                return Some(inline_pass_outcome(scan, p, r, list, backslash, escaped, m));
+            }
+        }
+    }
+    None
+}
+
+/// `(\+|`)(\S|\S.*?\S)\7(?!\p{Word})` at `i`, the mark being one of `marks`; returns the
+/// range of the content (between the marks).
+fn pass_content(scan: &Scan<'_>, i: usize, marks: &[char]) -> Option<Range<usize>> {
+    let mark = scan.at(i).filter(|m| marks.contains(m))?;
+    let c0 = i + 1;
+    if !scan.is(c0, |c| !is_space(c)) {
+        return None;
+    }
+    (c0 + 1..scan.view.len())
+        .find(|&k| {
+            scan.at(k) == Some(mark)
+                && scan.is(k - 1, |c| !is_space(c))
+                && !scan.is(k + 1, is_word_char)
+        })
+        .map(|k| c0..k)
+}
+
+/// What `extract_passthroughs` does with a match of `InlinePassRx`. `r` is where the match
+/// starts after the preceding character, `list` the attribute list, `backslash` whether
+/// the preceding character is a `\` that escapes it, `escaped` whether a `\` escapes the
+/// mark, `content` what is between the marks.
+fn inline_pass_outcome(
+    scan: &Scan<'_>,
+    p: usize,
+    r: usize,
+    list: Option<(usize, usize)>,
+    backslash: bool,
+    escaped: bool,
+    content: Range<usize>,
+) -> (usize, Outcome) {
+    let end = content.end + 1;
+    let mark = content.start - 1;
+    if escaped {
+        // the mark is escaped: the backslash goes, the rest is text
+        return (end, Outcome::Escape(mark - 1));
+    }
+    let legacy = list.is_some_and(|(open, close)| is_legacy(scan, &(open + 1..close)));
+    let mut build = scan.new_build(PASS);
+    build.subs = Subs::BASIC;
+    let mut start = mark;
+    match list {
+        Some(_) if backslash => {
+            if legacy && scan.at(mark) == Some('`') {
+                return (end, Outcome::Keep);
+            }
+            // `\[attrs]+text+`: the attribute list is text
+            build.drop = Some(p);
+        }
+        Some((open, close)) => {
+            if legacy && scan.at(mark) == Some('+') {
+                build.subs = Subs::NORMAL;
+            }
+            build.token(scan, L_BRACKET, open..open + 1);
+            build.token(scan, ATTRLIST, open + 1..close);
+            build.token(scan, R_BRACKET, close..close + 1);
+            start = open;
+        }
+        None => {}
+    }
+    debug_assert!(start >= r);
+    build.token(scan, PASS_MARK, mark..mark + 1);
+    build.text(scan, content.clone(), false);
+    build.token(scan, PASS_MARK, content.end..end);
+    (end, build.done(start..end))
+}
+
+/// `InlineStemMacroRx`: `stem:[text]`, `latexmath:[text]`, `asciimath:[text]`.
+///
+/// ```text
+/// \\?(stem|(?:latex|ascii)math):([a-z]+(?:,[a-z-]+)*)?\[(.*?[^\\])\]
+/// ```
+fn stem(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    let name = ["stem:", "latexmath:", "asciimath:"]
+        .into_iter()
+        .find(|n| scan.starts_with(q, n))?;
+    let t = q + name.len();
+    let l = pass_subs_at(scan, t)?;
+    let (text, end) = scan.bracket_text(l + 1)?;
+    if text.is_empty() {
+        return None;
+    }
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let mut build = scan.new_build(PASS);
+    build.subs = if l > t {
+        named_subs(scan, t..l)
+    } else {
+        Subs::BASIC
+    };
+    build.token(scan, MACRO_NAME, q..t);
+    build.token(scan, MACRO_TARGET, t..l);
+    build.token(scan, L_BRACKET, l..l + 1);
+    build.text(scan, text.clone(), true);
+    build.token(scan, R_BRACKET, text.end..end);
     Some((end, build.done(p..end)))
 }

@@ -90,6 +90,8 @@ pub enum SyntaxKind {
     SUBSCRIPT_MARK,
     /// The two-character marks of a curved quote: `"\`` and `\`"`, or `'\`` and `\`'`.
     CURVED_QUOTE_MARK,
+    /// The marks of a passthrough: `+`, `++`, `+++`, `$$` (or `` ` `` after `[x-]`).
+    PASS_MARK,
 
     // ----------------------------------------------------------------- nodes
     /// The root of a document.
@@ -160,12 +162,18 @@ pub enum SyntaxKind {
     /// An inline anchor: `[[id]]` or `[[id,reftext]]` (`L_BRACKET`, `ATTRLIST`, `R_BRACKET`),
     /// `anchor:id[reftext]`, or in a bibliography list item `[[[id]]]`.
     INLINE_ANCHOR,
+    /// A passthrough: `+text+`, `++text++`, `+++text+++`, `$$text$$` (`PASS_MARK`s around
+    /// the content, maybe an attribute list before), `pass:subs[text]` or `stem:[text]`
+    /// (`MACRO_NAME`, the substitutions as `MACRO_TARGET`, the content in brackets).
+    PASS,
+    /// The content of a passthrough, with the inline markup its substitutions find.
+    PASS_CONTENT,
 }
 
 use SyntaxKind::*;
 
 impl SyntaxKind {
-    const LAST: SyntaxKind = INLINE_ANCHOR;
+    const LAST: SyntaxKind = PASS_CONTENT;
 
     /// Whether this kind is trivia: present in the source, but not part of the content
     /// of the construct it sits in.

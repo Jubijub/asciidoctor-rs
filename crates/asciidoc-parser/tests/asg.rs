@@ -621,3 +621,28 @@ fn inline_anchors_show_nothing_but_bibliography_anchors_their_label() {
         json!([text("[] Not")])
     );
 }
+
+#[test]
+fn passthroughs_keep_their_content_from_the_other_substitutions() {
+    let doc = full(
+        ":v: pass:[a < b]\n\n\
+         +*a*+ ++_b_++ +++<i>+++ $${x}$$ pass:[*c*] \\+d+ a--b +e--f+\n\n\
+         pass:q[*g*] [x-]+h+ stem:[x < y] {v}",
+    );
+    assert_eq!(
+        doc["blocks"][0]["inlines"],
+        json!([text("*a* _b_ <i> {x} *c* +d+ a\u{2014}\u{200b}b e--f")])
+    );
+    let strong = json!({
+        "name": "span", "type": "inline", "variant": "strong", "form": "constrained",
+        "inlines": [text("g")],
+    });
+    let code = json!({
+        "name": "span", "type": "inline", "variant": "code", "form": "constrained",
+        "inlines": [text("h")],
+    });
+    assert_eq!(
+        doc["blocks"][1]["inlines"],
+        json!([strong, text(" "), code, text(" x < y a < b")])
+    );
+}

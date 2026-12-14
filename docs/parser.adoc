@@ -289,6 +289,21 @@ Not done: a natural cross reference (`<<Section Title>>`) isn't resolved to the 
 section, and a path to the document itself isn't recognized (Ruby makes both `#id`).
 Replacements are not seen by the macro regexes (Ruby applies them first).
 
+Passthroughs::
+Asciidoctor takes them out before any other substitution and puts them back at the end,
+with the substitutions of their own: none for `+++text+++` and `pass:[text]`, the special
+characters for `+text+`, `++text++`, `$$text$$` and `stem:[text]`, those `pass:q,a[text]`
+names.
+The tree has a `PASS` node (`PASS_MARK`s, or `MACRO_NAME`, the substitutions as
+`MACRO_TARGET` and brackets; an attribute list before the marks), with a `PASS_CONTENT` node
+holding what those substitutions find (spans for `pass:q[]`).
+The ASG has the content as text (no replacements unless named; character references
+decoded where the special characters aren't escaped, as HTML shows them); the old
+`[x-]+text+` and ``[x-]`text` `` are code spans.
+`:name: pass:[value]` sets the attribute to the content (`apply_attribute_value_subs`).
+NOTE: the substitutions a `pass:` names always run in the usual order, and in an attribute
+entry only the special characters and attribute references apply.
+
 Inline anchors::
 `[[id]]`, `[[id,reftext]]` and `anchor:id[reftext]` are an `INLINE_ANCHOR` node (`L_BRACKET`,
 `ATTRLIST`, `R_BRACKET`, or `MACRO_NAME`, `MACRO_TARGET` and the brackets).
@@ -316,16 +331,17 @@ The reference adapters give the same (they used to show the reftext of `[[id,ref
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 589 of 905 corpus files, 3059 of 3214 test suite inputs.
-  The main remaining causes: table metadata, passthroughs, checklists, callout numbers.
+  2026-12-13: 630 of 905 corpus files, 3072 of 3214 test suite inputs.
+  The main remaining causes: table metadata, checklists, callout numbers.
 
 === Not implemented yet
 
 * Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
-* Inline markup: passthroughs, hard line breaks, the macros other than links, cross
-  references and anchors (images, footnotes, kbd, ...), callout numbers in verbatim blocks.
+* Inline markup: hard line breaks, the macros other than links, cross references, anchors
+  and passthroughs (images, footnotes, kbd, ...), callout numbers in verbatim blocks,
+  `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.
 * Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on

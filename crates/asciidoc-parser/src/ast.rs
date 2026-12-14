@@ -593,13 +593,14 @@ pub enum Inline {
     Macro(InlineMacro),
 }
 
-/// A link (`LINK`), cross reference (`XREF`) or inline anchor (`INLINE_ANCHOR`).
+/// A link (`LINK`), cross reference (`XREF`), inline anchor (`INLINE_ANCHOR`) or
+/// passthrough (`PASS`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InlineMacro(SyntaxNode);
 
 impl AstNode for InlineMacro {
     fn can_cast(kind: SyntaxKind) -> bool {
-        matches!(kind, LINK | XREF | INLINE_ANCHOR)
+        matches!(kind, LINK | XREF | INLINE_ANCHOR | PASS)
     }
     fn cast(node: SyntaxNode) -> Option<Self> {
         Self::can_cast(node.kind()).then(|| Self(node))
@@ -616,6 +617,38 @@ impl InlineMacro {
 
     pub fn is_anchor(&self) -> bool {
         self.0.kind() == INLINE_ANCHOR
+    }
+
+    pub fn is_pass(&self) -> bool {
+        self.0.kind() == PASS
+    }
+
+    /// For a passthrough: whether its attribute list asks for the old behaviour, a monospace
+    /// span (`[x-]+text+`).
+    pub fn is_legacy_pass(&self) -> bool {
+        self.is_pass()
+            && token(&self.0, ATTRLIST)
+                .is_some_and(|t| t.text() == "x-" || t.text().ends_with(" x-"))
+    }
+
+    /// For a passthrough: the substitutions its content gets (`extract_passthroughs`).
+    pub fn pass_subs(&self) -> crate::inline::Subs {
+        use crate::inline::Subs;
+        let spec = || token(&self.0, MACRO_TARGET).map(|t| Subs::resolve_inline(t.text()));
+        if let Some(name) = self.name() {
+            return match name.text() {
+                "pass:" => spec().unwrap_or(Subs::NONE),
+                _ => spec().unwrap_or(Subs::BASIC),
+            };
+        }
+        let mark = token(&self.0, PASS_MARK).map_or(String::new(), |t| t.text().to_owned());
+        if self.is_legacy_pass() && matches!(mark.as_str(), "+" | "++") {
+            Subs::NORMAL
+        } else if mark == "+++" {
+            Subs::NONE
+        } else {
+            Subs::BASIC
+        }
     }
 
     /// For an anchor: whether it is a bibliography anchor (`[[[id]]]`).
@@ -666,7 +699,7 @@ impl InlineMacro {
         tokens[..end].to_vec()
     }
 
-    /// The text of the link, if it has some.
+    /// The text of the link, or the content of the passthrough, if it has some.
     pub fn text(&self) -> Option<LinkText> {
         child(&self.0)
     }
@@ -688,13 +721,13 @@ impl InlineMacro {
     }
 }
 
-/// The text of a link or cross reference.
+/// The text of a link or cross reference, or the content of a passthrough.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LinkText(SyntaxNode);
 
 impl AstNode for LinkText {
     fn can_cast(kind: SyntaxKind) -> bool {
-        kind == LINK_TEXT
+        matches!(kind, LINK_TEXT | PASS_CONTENT)
     }
     fn cast(node: SyntaxNode) -> Option<Self> {
         Self::can_cast(node.kind()).then(|| Self(node))

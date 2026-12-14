@@ -22,6 +22,57 @@ pub enum Edge {
 /// Stands for the `<` or `>` of an HTML tag around a text node: no pattern matches it.
 const TAG: char = '\u{E000}';
 
+/// Decodes the character references HTML would show as characters: `&lt;`, `&gt;`, `&amp;`
+/// and numeric ones (`&#169;`, `&#xA9;`), as in text that no substitution escaped (a
+/// passthrough), and as the reference adapters decode Asciidoctor's output.
+pub fn decode_references(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let decoded = rest.find(';').and_then(|semi| {
+            let body = &rest[1..semi];
+            let c = match body {
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "amp" => Some('&'),
+                _ => {
+                    let number = body.strip_prefix('#')?;
+                    let code = match number.strip_prefix('x') {
+                        Some(hex)
+                            if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) =>
+                        {
+                            u32::from_str_radix(hex, 16).ok()
+                        }
+                        Some(_) => None,
+                        None if !number.is_empty()
+                            && number.chars().all(|c| c.is_ascii_digit()) =>
+                        {
+                            number.parse().ok()
+                        }
+                        None => None,
+                    };
+                    code.and_then(char::from_u32)
+                }
+            };
+            c.map(|c| (c, semi + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Applies the `replacements` substitution to a text node, `before` and `after` being what
 /// surrounds it.
 pub fn replacements(text: &str, before: Edge, after: Edge) -> String {

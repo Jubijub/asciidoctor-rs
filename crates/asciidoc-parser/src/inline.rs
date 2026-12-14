@@ -20,7 +20,12 @@
 //! Macros (links, email addresses, cross references) are found last, in `macros.rs`: they
 //! see the values of the attribute references.
 //!
-//! NOTE: not handled yet: passthroughs, the other macros, hard line breaks.
+//! Passthroughs (`+text+`, `+++text+++`, `pass:[text]`, ...) are taken out first, as
+//! Asciidoctor does: to the other passes they are opaque atoms, and their content gets the
+//! substitutions of the passthrough (none, special characters, or those `pass:q[]` names).
+//!
+//! NOTE: not handled yet: the other macros, hard line breaks, the order of the substitutions
+//! `pass:a,q[]` names (they always run in the usual order).
 //! Replacements are applied to the text of the ASG (`subs.rs`).
 
 mod macros;
@@ -59,7 +64,7 @@ pub enum Part {
     Token(SyntaxKind, Range<usize>),
     /// An attribute reference in the target.
     Reference(Range<usize>),
-    /// The text of the link (`LINK_TEXT`).
+    /// The text of a link (`LINK_TEXT`), or the content of a passthrough (`PASS_CONTENT`).
     Text(Range<usize>, Vec<Inline>),
 }
 
@@ -126,6 +131,8 @@ enum Atom {
 struct MacroAtom {
     kind: SyntaxKind,
     parts: Vec<PartAtom>,
+    /// For a passthrough, the substitutions its content gets.
+    subs: Subs,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +174,8 @@ impl Atom {
             Atom::Ch(_, '&' | '<' | '>') => ';',
             Atom::Ch(_, c) | Atom::Edge(c) => *c,
             Atom::Span(s) if PASSES[s.pass].entities => ';',
+            // `PASS_END`, the end of the placeholder of a passthrough
+            Atom::Macro(m) if m.kind == PASS => '\u{97}',
             Atom::Span(_) | Atom::Macro(_) => '>',
             Atom::Ref(_) => '}',
         }
@@ -339,11 +348,116 @@ const PASSES: [Pass; 12] = [
     ),
 ];
 
+/// A set of substitutions (`SUB_GROUPS` and `NORMAL_SUBS` in `substitutors.rb`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Subs {
+    pub specialchars: bool,
+    pub quotes: bool,
+    pub attributes: bool,
+    pub replacements: bool,
+    pub macros: bool,
+    pub post_replacements: bool,
+}
+
+impl Subs {
+    pub const NONE: Subs = Subs {
+        specialchars: false,
+        quotes: false,
+        attributes: false,
+        replacements: false,
+        macros: false,
+        post_replacements: false,
+    };
+    pub const BASIC: Subs = Subs {
+        specialchars: true,
+        ..Subs::NONE
+    };
+    pub const NORMAL: Subs = Subs {
+        specialchars: true,
+        quotes: true,
+        attributes: true,
+        replacements: true,
+        macros: true,
+        post_replacements: true,
+    };
+
+    /// The substitutions a `pass:` or `stem:` macro names (`resolve_pass_subs`): names,
+    /// one-letter hints (`q`, `a`, ...) and groups (`normal`, `none`, ...), with `+name`,
+    /// `name+` and `-name` modifiers (relative to none). Unknown names are left out.
+    pub fn resolve_inline(spec: &str) -> Subs {
+        let spec: String = spec.chars().filter(|&c| c != ' ').collect();
+        let modifiers = spec
+            .split(',')
+            .any(|k| k.starts_with('+') || k.starts_with('-') || k.ends_with('+'));
+        let mut subs = Subs::NONE;
+        for key in spec.split(',') {
+            let (key, remove) = match key {
+                k if modifiers && k.starts_with('-') => (&k[1..], true),
+                k if modifiers && k.starts_with('+') => (&k[1..], false),
+                k if modifiers && k.ends_with('+') => (&k[..k.len() - 1], false),
+                k => (k, false),
+            };
+            let named = match key {
+                "none" => Subs::NONE,
+                "normal" | "n" => Subs::NORMAL,
+                "verbatim" | "v" | "specialchars" | "specialcharacters" | "c" => Subs::BASIC,
+                "quotes" | "q" => Subs {
+                    quotes: true,
+                    ..Subs::NONE
+                },
+                "attributes" | "a" => Subs {
+                    attributes: true,
+                    ..Subs::NONE
+                },
+                "replacements" | "r" => Subs {
+                    replacements: true,
+                    ..Subs::NONE
+                },
+                "macros" | "m" => Subs {
+                    macros: true,
+                    ..Subs::NONE
+                },
+                "post_replacements" | "p" => Subs {
+                    post_replacements: true,
+                    ..Subs::NONE
+                },
+                _ => Subs::NONE,
+            };
+            subs = subs.with(named, !remove);
+        }
+        subs
+    }
+
+    /// `self` with the substitutions of `other` added (or removed).
+    fn with(self, other: Subs, add: bool) -> Subs {
+        let f = |a: bool, b: bool| if add { a || b } else { a && !b };
+        Subs {
+            specialchars: f(self.specialchars, other.specialchars),
+            quotes: f(self.quotes, other.quotes),
+            attributes: f(self.attributes, other.attributes),
+            replacements: f(self.replacements, other.replacements),
+            macros: f(self.macros, other.macros),
+            post_replacements: f(self.post_replacements, other.post_replacements),
+        }
+    }
+}
+
 /// Where inline markup is.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Context {
     /// In the text of a bibliography list item, where `[[[id]]]` is an anchor.
     pub bibliography: bool,
+    /// The substitutions the text gets.
+    pub subs: Subs,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Context {
+            bibliography: false,
+            subs: Subs::NORMAL,
+        }
+    }
 }
 
 /// Parses `text` as inline markup, in `context`. `resolve` gives the value of an attribute
@@ -354,23 +468,95 @@ pub fn parse(
     resolve: &mut dyn FnMut(&str) -> Option<String>,
     context: Context,
 ) -> Parsed {
-    let mut atoms: Vec<Atom> = text.char_indices().map(|(i, c)| Atom::Ch(i, c)).collect();
-    let mut escapes = Vec::new();
-    for (index, pass) in PASSES.iter().enumerate() {
-        atoms = apply(atoms, index, pass, &mut escapes);
-    }
-    let mut values = HashMap::new();
-    atoms = references(atoms, &mut escapes, &mut |r: Range<usize>| {
-        if let Some(v) = resolve(&text[r.start + 1..r.end - 1]) {
-            values.insert(r.start, v);
-        }
-    });
-    atoms = macros::run(atoms, text, &values, context.bibliography, &mut escapes);
+    let atoms: Vec<Atom> = text.char_indices().map(|(i, c)| Atom::Ch(i, c)).collect();
+    let mut state = State {
+        text,
+        resolve,
+        values: HashMap::new(),
+        escapes: Vec::new(),
+        bibliography: context.bibliography,
+    };
+    let atoms = state.substitute(atoms, context.subs);
+    let mut escapes = state.escapes;
     escapes.sort_unstable();
     Parsed {
         inlines: to_inlines(atoms),
         escapes,
-        values,
+        values: state.values,
+    }
+}
+
+struct State<'a> {
+    text: &'a str,
+    resolve: &'a mut dyn FnMut(&str) -> Option<String>,
+    values: HashMap<usize, String>,
+    escapes: Vec<usize>,
+    bibliography: bool,
+}
+
+impl State<'_> {
+    /// Applies `subs` to `atoms` (`apply_subs`).
+    fn substitute(&mut self, mut atoms: Vec<Atom>, subs: Subs) -> Vec<Atom> {
+        if subs.macros {
+            atoms = macros::passthroughs(atoms, self.text, &mut self.escapes);
+        }
+        if subs.quotes {
+            for (index, pass) in PASSES.iter().enumerate() {
+                atoms = apply(atoms, index, pass, &mut self.escapes);
+            }
+        }
+        if subs.attributes {
+            let State {
+                text,
+                resolve,
+                values,
+                escapes,
+                ..
+            } = self;
+            atoms = references(atoms, escapes, &mut |r: Range<usize>| {
+                if let Some(v) = resolve(&text[r.start + 1..r.end - 1]) {
+                    values.insert(r.start, v);
+                }
+            });
+        }
+        if subs.macros {
+            atoms = macros::run(
+                atoms,
+                self.text,
+                &self.values,
+                self.bibliography,
+                &mut self.escapes,
+            );
+        }
+        self.pass_contents(atoms)
+    }
+
+    /// Applies the substitutions of each passthrough to its content (`restore_passthroughs`).
+    fn pass_contents(&mut self, atoms: Vec<Atom>) -> Vec<Atom> {
+        atoms
+            .into_iter()
+            .map(|atom| match atom {
+                Atom::Span(mut s) => {
+                    s.children = self.pass_contents(std::mem::take(&mut s.children));
+                    Atom::Span(s)
+                }
+                Atom::Macro(mut m) => {
+                    let pass = m.kind == PASS;
+                    for part in &mut m.parts {
+                        if let PartAtom::Text(_, children) = part {
+                            let content = std::mem::take(children);
+                            *children = if pass {
+                                self.substitute(content, m.subs)
+                            } else {
+                                self.pass_contents(content)
+                            };
+                        }
+                    }
+                    Atom::Macro(m)
+                }
+                atom => atom,
+            })
+            .collect()
     }
 }
 

@@ -452,6 +452,43 @@ impl<'s> Parser<'s> {
         self.i += 1;
     }
 
+    /// The value an attribute entry sets (`Document#apply_attribute_value_subs`): the content
+    /// of `pass:subs[content]` with those substitutions, or otherwise the value with its
+    /// attribute references substituted (`apply_header_subs`).
+    ///
+    /// NOTE: of the substitutions a `pass:` names, only the special characters and the
+    /// attribute references are applied (the others give HTML in Asciidoctor).
+    fn attribute_value_subs(&self, value: &str) -> String {
+        let pass = value.strip_prefix("pass:").and_then(|rest| {
+            let open = rest.find('[')?;
+            let spec = &rest[..open];
+            let valid = spec.is_empty()
+                || (spec.starts_with(|c: char| c.is_ascii_lowercase())
+                    && spec.split(',').all(|k| {
+                        !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                    }));
+            (valid && rest.ends_with(']')).then(|| (spec, &rest[open + 1..rest.len() - 1]))
+        });
+        let Some((spec, content)) = pass else {
+            return self.attributes.substitute(value);
+        };
+        if spec.is_empty() {
+            return content.to_owned();
+        }
+        let subs = inline::Subs::resolve_inline(spec);
+        let mut content = content.to_owned();
+        if subs.specialchars {
+            content = content
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+        }
+        if subs.attributes {
+            content = self.attributes.substitute(&content);
+        }
+        content
+    }
+
     /// An attribute entry, with any value continuation lines.
     fn attribute_entry(&mut self, l: Line<'s>) {
         let e = lines::attribute_entry(l.text).expect("attribute entry");
@@ -466,8 +503,7 @@ impl<'s> Parser<'s> {
             (None, None) => Some(""),
         };
         let name = &l.text[e.name.clone()];
-        // `apply_header_subs`: the attribute references in the value are substituted.
-        let value = value.map(|v| self.attributes.substitute(v));
+        let value = value.map(|v| self.attribute_value_subs(v));
         // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
         let value = match value {
             Some(v) if name == "leveloffset" && v.starts_with(['+', '-']) => {
@@ -1340,6 +1376,7 @@ impl<'s> Parser<'s> {
             &segments,
             inline::Context {
                 bibliography: self.bibliography_items,
+                ..Default::default()
             },
         );
         self.sink.eol();
@@ -1597,7 +1634,12 @@ fn emit_inlines(
                             map.to_source(t.end),
                         ),
                         inline::Part::Text(t, children) => {
-                            sink.start(LINK_TEXT, map.to_source(t.start));
+                            let kind = if m.kind == PASS {
+                                PASS_CONTENT
+                            } else {
+                                LINK_TEXT
+                            };
+                            sink.start(kind, map.to_source(t.start));
                             emit_inlines(sink, map, escapes, children, t.start, t.end);
                             sink.finish();
                         }

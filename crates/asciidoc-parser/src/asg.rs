@@ -106,10 +106,11 @@ fn header_attributes(
             .collect::<String>()
             .to_lowercase();
         let mut value = (!entry.is_unset()).then(|| entry.value());
-        // The parser substituted the attribute references in the value.
+        // The parser substituted the attribute references in the value, or took the content
+        // of `pass:[...]`.
         // NOTE: it only reads the first line of a value that continues on the next ones.
         if let Some(v) = &mut value
-            && v.contains('{')
+            && (v.contains('{') || v.starts_with("pass:"))
             && let Some(Some(resolved)) =
                 entry_values.get(&usize::from(entry.syntax().text_range().start()))
         {
@@ -859,6 +860,12 @@ impl Lowering<'_> {
     /// Lowers inlines; `nested` when they are the content of a span, which Asciidoctor
     /// renders between HTML tags.
     fn inlines_in(&self, inlines: &[Inline], nested: bool) -> Vec<Value> {
+        self.inlines_with(inlines, nested, true)
+    }
+
+    /// [`Self::inlines_in`], with the replacements applied to the text if `replace` (they
+    /// are not in a passthrough without them).
+    fn inlines_with(&self, inlines: &[Inline], nested: bool, replace: bool) -> Vec<Value> {
         let mut out: Vec<Value> = Vec::new();
         let edge = |at_edge: bool| {
             if at_edge && !nested {
@@ -916,6 +923,7 @@ impl Lowering<'_> {
                             first,
                             last,
                             before: edge(i == 0),
+                            replace,
                         })
                     }
                 }
@@ -926,7 +934,12 @@ impl Lowering<'_> {
             }
             match inline {
                 Inline::Text { .. } | Inline::Reference(_) => unreachable!(),
-                Inline::Macro(m) => out.push(self.inline_macro(m)),
+                Inline::Macro(m) if m.is_pass() => {
+                    for value in self.passthrough(m) {
+                        push_text(&mut out, value);
+                    }
+                }
+                Inline::Macro(m) => out.push(self.inline_macro(m, replace)),
                 // Superscript, subscript and curved quotes have no ASG node: their text is
                 // kept, with the quotation marks of curved quotes.
                 Inline::Span(span)
@@ -960,7 +973,7 @@ impl Lowering<'_> {
                     if let Some(v) = quote(open, marks.first()) {
                         push_text(&mut out, v);
                     }
-                    for value in self.inlines_in(&span.inlines(), true) {
+                    for value in self.inlines_with(&span.inlines(), true, replace) {
                         push_text(&mut out, value);
                     }
                     if let Some(v) = quote(close, marks.last()) {
@@ -972,7 +985,7 @@ impl Lowering<'_> {
                 Inline::Span(span)
                     if span.variant() == ast::SpanVariant::Mark && span.attrlist().is_some() =>
                 {
-                    for value in self.inlines_in(&span.inlines(), true) {
+                    for value in self.inlines_with(&span.inlines(), true, replace) {
                         push_text(&mut out, value);
                     }
                 }
@@ -991,7 +1004,7 @@ impl Lowering<'_> {
                     );
                     node.insert(
                         "inlines".into(),
-                        Value::Array(self.inlines_in(&span.inlines(), true)),
+                        Value::Array(self.inlines_with(&span.inlines(), true, replace)),
                     );
                     if let Some(loc) = self.node_location(span.syntax()) {
                         node.insert("location".into(), loc);
@@ -1007,7 +1020,7 @@ impl Lowering<'_> {
     }
 
     /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
-    fn inline_macro(&self, m: &ast::InlineMacro) -> Value {
+    fn inline_macro(&self, m: &ast::InlineMacro, replace: bool) -> Value {
         let tokens = m.target();
         let raw: String = tokens
             .iter()
@@ -1040,7 +1053,9 @@ impl Lowering<'_> {
             }
         }
         let name = name.as_deref();
-        let text = m.text().map(|t| self.inlines_in(&t.inlines(), true));
+        let text = m
+            .text()
+            .map(|t| self.inlines_with(&t.inlines(), true, replace));
         let (variant, target, inlines) = if m.is_xref() {
             let target = xref_refid(&raw, name.is_some());
             ("xref", target, text.unwrap_or_default())
@@ -1090,6 +1105,55 @@ impl Lowering<'_> {
         Value::Object(node)
     }
 
+    /// Lowers a passthrough: its content, with the substitutions it gets, as text (or for the
+    /// old `[x-]+text+`, as a code span).
+    fn passthrough(&self, m: &ast::InlineMacro) -> Vec<Value> {
+        let subs = m.pass_subs();
+        let mut values = m.text().map_or_else(Vec::new, |t| {
+            self.inlines_with(&t.inlines(), false, subs.replacements)
+        });
+        if !subs.specialchars {
+            // the text is as written, character references included; HTML shows them
+            fn decode(v: &mut Value) {
+                match v {
+                    Value::Object(o) if o.get("name") == Some(&json!("text")) => {
+                        if let Some(Value::String(s)) = o.get_mut("value") {
+                            *s = subs::decode_references(s);
+                        }
+                    }
+                    Value::Object(o) => o.values_mut().for_each(decode),
+                    Value::Array(a) => a.iter_mut().for_each(decode),
+                    _ => {}
+                }
+            }
+            values.iter_mut().for_each(decode);
+        }
+        if m.name().is_some_and(|n| n.text() == "latexmath:") {
+            // `$...$` around latexmath is dropped, for AsciiDoc.py
+            if let [Value::Object(only)] = values.as_mut_slice()
+                && let Some(Value::String(s)) = only.get_mut("value")
+                && s.len() >= 2
+                && s.starts_with('$')
+                && s.ends_with('$')
+            {
+                *s = s[1..s.len() - 1].to_owned();
+            }
+        }
+        if !m.is_legacy_pass() {
+            return values;
+        }
+        let mut node = Map::new();
+        node.insert("name".into(), json!("span"));
+        node.insert("type".into(), json!("inline"));
+        node.insert("variant".into(), json!("code"));
+        node.insert("form".into(), json!("constrained"));
+        node.insert("inlines".into(), Value::Array(values));
+        if let Some(loc) = self.node_location(m.syntax()) {
+            node.insert("location".into(), loc);
+        }
+        vec![Value::Object(node)]
+    }
+
     /// Lowers a run of text: drops the lines that held only references that give nothing
     /// (`{set:...}`), then applies the replacements.
     fn push_run(&self, out: &mut Vec<Value>, run: TextRun, after: Edge) {
@@ -1111,7 +1175,14 @@ impl Lowering<'_> {
                 .collect();
             value = kept.join("\n").replace(DROP, "");
         }
-        let value = subs::replacements(&value, run.before, after);
+        if value.is_empty() {
+            return;
+        }
+        let value = if run.replace {
+            subs::replacements(&value, run.before, after)
+        } else {
+            value
+        };
         push_text(
             out,
             json!({
@@ -1128,6 +1199,8 @@ struct TextRun {
     first: SyntaxToken,
     last: SyntaxToken,
     before: Edge,
+    /// Whether the replacements apply.
+    replace: bool,
 }
 
 /// The id or path a cross reference refers to, as Asciidoctor computes its `refid`
