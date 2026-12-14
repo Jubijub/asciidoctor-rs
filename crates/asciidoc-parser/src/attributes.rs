@@ -42,6 +42,11 @@ const INTRINSIC: &[(&str, &str)] = &[
 /// in Asciidoctor.
 pub const DROP: char = '\u{7f}';
 
+/// Stands for a reference whose whole line is dropped (`{set:name!}` under
+/// `attribute-undefined: drop-line`, and a missing attribute under
+/// `attribute-missing: drop-line`), as `CAN` does in Asciidoctor.
+pub const DROP_LINE: char = '\u{18}';
+
 /// The document attributes in effect, and which of them the API locked.
 ///
 /// Attributes passed through the API override (and lock) those set by attribute entries in
@@ -149,7 +154,7 @@ impl Attributes {
     /// Resolves an attribute reference in inline text, given what is between its braces
     /// (`Substitutors#sub_attributes`): `None` leaves it as written (a missing attribute,
     /// with `attribute-missing: skip`). `{set:...}` and `{counter:...}` change the attributes.
-    /// The result may be [`DROP`].
+    /// The result may be [`DROP`] or [`DROP_LINE`].
     pub fn resolve_reference(&mut self, body: &str) -> Option<String> {
         let mut args = body.splitn(3, ':');
         let kind = args.next().unwrap_or("");
@@ -158,11 +163,22 @@ impl Attributes {
                 let name = args.next().unwrap_or("");
                 let value = args.next().unwrap_or("");
                 // `Parser.store_attribute`: `name!` or `!name` unsets
-                match name.strip_suffix('!').or_else(|| name.strip_prefix('!')) {
-                    Some(name) => self.set_from_document(name, None),
-                    None => self.set_from_document(name, Some(value)),
+                let unset = match name.strip_suffix('!').or_else(|| name.strip_prefix('!')) {
+                    Some(name) => {
+                        self.set_from_document(name, None);
+                        true
+                    }
+                    None => {
+                        self.set_from_document(name, Some(value));
+                        false
+                    }
                 };
-                Some(DROP.to_string())
+                // an unset (no value) drops the line under `attribute-undefined: drop-line`
+                if unset && self.get("attribute-undefined") == Some("drop-line") {
+                    Some(DROP_LINE.to_string())
+                } else {
+                    Some(DROP.to_string())
+                }
             }
             "counter" | "counter2" if body.contains(':') => {
                 let name = args.next().unwrap_or("");
@@ -178,7 +194,7 @@ impl Attributes {
                 Some(v) => Some(v.to_owned()),
                 None => match self.get("attribute-missing") {
                     Some("drop") => Some(DROP.to_string()),
-                    // NOTE: `drop-line` (dropping the whole line) is treated as `skip`
+                    Some("drop-line") => Some(DROP_LINE.to_string()),
                     _ => None,
                 },
             },

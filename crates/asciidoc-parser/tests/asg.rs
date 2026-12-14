@@ -1104,3 +1104,15 @@ fn text_read_from_an_attribute_list_is_on_one_line() {
     // the alt text of the image joins the space before it
     assert_eq!(inlines[3]["value"], json!(" A B"));
 }
+
+#[test]
+fn references_that_drop_their_line() {
+    let doc = full(
+        "Line 1\nLine 2: {set:a!}gone\nLine 3\n\n:attribute-missing: drop-line\n\nA\nB {nope} *x*\nC\n",
+    );
+    assert_eq!(
+        doc["blocks"][0]["inlines"][0]["value"],
+        json!("Line 1\nLine 3")
+    );
+    assert_eq!(doc["blocks"][1]["inlines"][0]["value"], json!("A\nC"));
+}

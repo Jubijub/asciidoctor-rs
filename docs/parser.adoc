@@ -376,6 +376,12 @@ The parser resolves each one as it reads the text, with the attributes in effect
 (`attribute-missing: skip`).
 The lowering joins the text around references before applying replacements, and drops a
 line left with only `{set:...}` or `{counter2:...}` references, as Ruby does.
+A `{set:name!}` (under the default `attribute-undefined: drop-line`) and a missing
+attribute under `attribute-missing: drop-line` drop their whole line, whatever else is on
+it (`CAN` in Ruby, `attributes::DROP_LINE` here); in an attribute entry value, they leave
+it empty.
+NOTE: Asciidoctor drops the line before it looks for quotes, so a span that crosses the
+dropped line keeps the rest of its text; here the span goes with the line.
 Attribute entries have their references substituted when they're read
 (`Parse::entry_values`).
 As Ruby looks for macros after it substitutes the references, a value can be a macro
@@ -497,7 +503,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 891 of 905 corpus files, 3198 of 3214 test suite inputs.
+  2026-12-14: 891 of 905 corpus files, 3201 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
@@ -508,8 +514,7 @@ footnote with that id, or the id).
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
 * Inline markup: macros partly in an attribute value, inline macro
   extensions, the effects of `compat-mode` on link text and cross references.
-* `attribute-missing: drop-line` (treated as `skip`); a hard line break (` +`) inside the
-  value of an attribute reference.
+* A hard line break (` +`) inside the value of an attribute reference.
 * The content of table cells (inline text, AsciiDoc `a` cells, which are documents of
   their own, literal cells), nested tables, `tableabswidth` (from `pagewidth`), column
   widths. Bibliography lists, `[%reversed]` on ordered lists.

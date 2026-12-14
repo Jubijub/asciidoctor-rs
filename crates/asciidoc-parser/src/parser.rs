@@ -754,6 +754,11 @@ impl<'s> Parser<'s> {
         let text = &v[at(lit)..];
         plain.push_str(text);
         stored.push_str(&escape_specialchars(text));
+        // a reference that drops its line leaves nothing of a value on one line
+        // (`sub_attributes`)
+        if plain.contains(crate::attributes::DROP_LINE) {
+            return (String::new(), String::new());
+        }
         (plain, stored)
     }
 

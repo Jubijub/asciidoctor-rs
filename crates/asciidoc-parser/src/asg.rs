@@ -7,7 +7,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::ast::{self, AstNode, Block, Inline};
-use crate::attributes::DROP;
+use crate::attributes::{DROP, DROP_LINE};
 use crate::inline::Subs;
 use crate::subs::{self, Edge};
 use crate::syntax::{SyntaxElement, SyntaxKind::*, SyntaxNode, SyntaxToken};
@@ -1529,7 +1529,7 @@ impl Lowering<'_> {
         if let Some(r) = run.take() {
             self.push_run(&mut out, r, edge(true));
         }
-        out
+        if nested { out } else { drop_lines(out) }
     }
 
     /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
@@ -2273,4 +2273,68 @@ fn title_anchor(inlines: &ast::Inlines) -> Option<(String, Option<String>)> {
         .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | ':'))
         && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'));
     valid.then(|| (id.to_owned(), reftext.filter(|r| !r.is_empty())))
+}
+
+/// Whether a lowered inline holds [`DROP_LINE`].
+fn holds_drop_line(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains(DROP_LINE),
+        Value::Object(o) => o.values().any(holds_drop_line),
+        Value::Array(a) => a.iter().any(holds_drop_line),
+        _ => false,
+    }
+}
+
+/// `values` without the lines that hold [`DROP_LINE`] (a reference that drops its line,
+/// `sub_attributes`), with their line breaks.
+fn drop_lines(values: Vec<Value>) -> Vec<Value> {
+    if !values.iter().any(holds_drop_line) {
+        return values;
+    }
+    let mut lines: Vec<Vec<Value>> = vec![Vec::new()];
+    for value in values {
+        if value["name"] != "text" {
+            lines.last_mut().unwrap().push(value);
+            continue;
+        }
+        let text = value["value"].as_str().unwrap_or_default().to_owned();
+        for (k, part) in text.split('\n').enumerate() {
+            if k > 0 {
+                lines.push(Vec::new());
+            }
+            if !part.is_empty() {
+                let mut piece = value.clone();
+                piece["value"] = json!(part);
+                lines.last_mut().unwrap().push(piece);
+            }
+        }
+    }
+    let mut out: Vec<Value> = Vec::new();
+    let mut first = true;
+    for line in lines.into_iter().filter(|l| !l.iter().any(holds_drop_line)) {
+        if !first {
+            match out.last_mut() {
+                Some(last) if last["name"] == "text" => {
+                    let joined = format!("{}\n", last["value"].as_str().unwrap_or_default());
+                    last["value"] = json!(joined);
+                }
+                _ => out.push(json!({"name": "text", "type": "string", "value": "\n"})),
+            }
+        }
+        first = false;
+        for value in line {
+            match (out.last_mut(), value["name"] == "text") {
+                (Some(last), true) if last["name"] == "text" => {
+                    let joined = format!(
+                        "{}{}",
+                        last["value"].as_str().unwrap_or_default(),
+                        value["value"].as_str().unwrap_or_default()
+                    );
+                    last["value"] = json!(joined);
+                }
+                _ => out.push(value),
+            }
+        }
+    }
+    out
 }
