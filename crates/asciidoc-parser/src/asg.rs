@@ -260,6 +260,7 @@ pub fn document(parse: &crate::Parse) -> Value {
         callouts: Default::default(),
         authors: parse.authors.clone(),
         tables: Some(&parse.tables),
+        imagesdir: Some(&parse.imagesdir),
     };
     lx.document(&doc)
 }
@@ -277,6 +278,7 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         callouts: Default::default(),
         authors: Vec::new(),
         tables: None,
+        imagesdir: None,
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
@@ -302,6 +304,8 @@ struct Lowering<'s> {
     authors: Vec<crate::Author>,
     /// `Parse::tables`.
     tables: Option<&'s std::collections::HashMap<usize, crate::table::Table>>,
+    /// `Parse::imagesdir`.
+    imagesdir: Option<&'s std::collections::HashMap<usize, String>>,
 }
 
 /// The callouts of the document, as Asciidoctor's `Callouts` registers them: by callout list,
@@ -810,6 +814,20 @@ impl Lowering<'_> {
             _ => (&[], None),
         };
         let mut metadata = self.metadata(&meta, positional_names, macro_attrs);
+        if let Block::BlockMacro(m) = block
+            && m.name() == "image"
+            && let Some(name) = token_of(m.syntax(), MACRO_NAME)
+            && let Some(dir) = self
+                .imagesdir
+                .and_then(|d| d.get(&usize::from(name.text_range().start())))
+        {
+            // the `imagesdir` where it is, unless it has its own (`next_block`)
+            let metadata = metadata
+                .get_or_insert_with(|| json!({ "attributes": {}, "options": [], "roles": [] }));
+            if let Some(attributes) = metadata["attributes"].as_object_mut() {
+                attributes.entry("imagesdir").or_insert_with(|| json!(dir));
+            }
+        }
         if let Block::BlockMacro(m) = block
             && m.name() == "image"
             && let Some(attributes) = metadata
@@ -1443,6 +1461,7 @@ impl Lowering<'_> {
             callouts: Default::default(),
             authors: Vec::new(),
             tables: None,
+            imagesdir: None,
         };
         let mut values = lx.inlines(&root.inlines());
         self.footnotes.replace(lx.footnotes.take());
@@ -1826,4 +1845,11 @@ fn kbd_keys(keys: &str) -> Vec<String> {
         }
         _ => vec![keys.to_owned()],
     }
+}
+
+/// The first token of `kind` among the children of `node`.
+fn token_of(node: &SyntaxNode, kind: crate::syntax::SyntaxKind) -> Option<SyntaxToken> {
+    node.children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == kind)
 }

@@ -240,6 +240,8 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   escaped, then references substituted (a reference to an attribute an entry set gives what
   that entry stored, so it is escaped too). The ASG header `attributes` show that; the text
   gets the value as written.
+* A block image gets the `imagesdir` in effect where it is as an attribute, unless it has its
+  own (`next_block`, `Parse::imagesdir`).
 * An attribute list doesn't need a comma after a quoted value (`SkipRx`):
   `[cols="1,2" options="header"]` sets both.
 * A description list term with no description is grouped with the next term into one item.
@@ -437,9 +439,9 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 856 of 905 corpus files, 3185 of 3214 test suite inputs.
+  2026-12-14: 861 of 905 corpus files, 3185 of 3214 test suite inputs.
   The main remaining causes: substitutions of verbatim blocks (`subs`), counters
-  (`{counter:name}`), `imagesdir` on block images.
+  (`{counter:name}`).
 
 === Not implemented yet
 

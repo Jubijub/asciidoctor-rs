@@ -918,3 +918,15 @@ fn header_attribute_values_are_stored_escaped() {
     assert_eq!(attributes["b"], json!("x&lt;y &"));
     assert_eq!(attributes["c"], json!("x<y"));
 }
+
+#[test]
+fn block_images_get_the_imagesdir_where_they_are() {
+    let doc = full(
+        ":imagesdir: img\n\nimage::a.png[]\n\nimage::b.png[imagesdir=x]\n\n:imagesdir!:\n\nimage::c.png[]",
+    );
+    let dir = |k: usize| doc["blocks"][k]["metadata"]["attributes"]["imagesdir"].clone();
+    assert_eq!(
+        (dir(0), dir(1), dir(2)),
+        (json!("img"), json!("x"), Value::Null)
+    );
+}

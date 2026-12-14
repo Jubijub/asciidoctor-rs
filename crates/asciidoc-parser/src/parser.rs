@@ -48,6 +48,9 @@ pub struct Parse {
     /// The tables, by the offset of their opening delimiter: their cells and rows as
     /// Asciidoctor splits them.
     pub tables: HashMap<usize, crate::table::Table>,
+    /// The `imagesdir` in effect at each block image, by the offset of its macro name
+    /// (Asciidoctor gives the block that attribute, unless it has its own).
+    pub imagesdir: HashMap<usize, String>,
     /// The text of the tree: the source, with the included text spliced in.
     pub source: String,
     /// Where the pieces of `source` inserted by include directives come from.
@@ -107,6 +110,7 @@ fn parse_expanded(
         entry_values: HashMap::new(),
         stored_values: HashMap::new(),
         tables: HashMap::new(),
+        imagesdir: HashMap::new(),
         compat_mode: false,
     };
     p.compat_mode = p.attributes.get("compat-mode").is_some();
@@ -135,6 +139,7 @@ fn parse_expanded(
         entry_values,
         authors,
         tables: p.tables,
+        imagesdir: p.imagesdir,
         source: text,
         source_map: map,
     }
@@ -171,6 +176,7 @@ pub(crate) fn parse_inline_in(src: &str, context: inline::Context) -> Parse {
         entry_values: HashMap::new(),
         authors: Vec::new(),
         tables: HashMap::new(),
+        imagesdir: HashMap::new(),
         source: src.to_owned(),
         source_map: SourceMap::default(),
     }
@@ -243,6 +249,8 @@ struct Parser<'s> {
     stored_values: HashMap<String, String>,
     /// See [`Parse::tables`].
     tables: HashMap<usize, crate::table::Table>,
+    /// See [`Parse::imagesdir`].
+    imagesdir: HashMap<usize, String>,
     /// `Document#compat_mode`: whether `compat-mode` is set by the API or the header (an
     /// attribute entry in the body doesn't change it).
     compat_mode: bool,
@@ -969,6 +977,12 @@ impl<'s> Parser<'s> {
             self.i += 1;
         } else if let Some(m) = lines::block_macro(text) {
             self.start_block(checkpoint, BLOCK_MACRO, b);
+            if &text[m.name.clone()] == "image::"
+                && let Some(dir) = self.attributes.get("imagesdir")
+            {
+                self.imagesdir
+                    .insert(b.offset + m.name.start, dir.to_owned());
+            }
             self.tok(MACRO_NAME, b, m.name.clone());
             if let Some(target) = m.target {
                 self.record_substituted(b, target.clone());
