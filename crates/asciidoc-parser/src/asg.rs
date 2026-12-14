@@ -212,6 +212,7 @@ pub fn document(parse: &crate::Parse) -> Value {
         section_levels: parse.section_levels.clone(),
         reference_values: parse.reference_values.clone(),
         entry_values: parse.entry_values.clone(),
+        footnotes: Default::default(),
     };
     lx.document(&doc)
 }
@@ -225,6 +226,7 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         section_levels: Default::default(),
         reference_values: parse.reference_values.clone(),
         entry_values: Default::default(),
+        footnotes: Default::default(),
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
@@ -242,6 +244,8 @@ struct Lowering<'s> {
     reference_values: std::collections::HashMap<usize, String>,
     /// `Parse::entry_values`.
     entry_values: std::collections::HashMap<usize, Option<String>>,
+    /// The text of each footnote with an id, for the footnotes that refer to it.
+    footnotes: std::cell::RefCell<std::collections::HashMap<String, Vec<Value>>>,
 }
 
 /// The source range of a node without the trivia (and line terminators) at its end.
@@ -909,9 +913,10 @@ impl Lowering<'_> {
                         .unwrap_or_else(|| token.text().to_owned());
                     Some((value, token.clone(), token.clone()))
                 }
-                // An anchor has no ASG node: it is the text HTML shows, nothing, or for a
-                // bibliography anchor its reference text (or id) in brackets.
-                Inline::Macro(m) if m.is_anchor() => {
+                // An anchor or a concealed index term has no ASG node: it is the text HTML
+                // shows, nothing, or for a bibliography anchor its reference text (or id) in
+                // brackets.
+                Inline::Macro(m) if m.is_anchor() || m.is_concealed_indexterm() => {
                     let value = if m.is_bibliography_anchor() {
                         let (id, reftext) = m.anchor();
                         format!("[{}]", reftext.unwrap_or(id))
@@ -958,7 +963,14 @@ impl Lowering<'_> {
                         push_text(&mut out, value);
                     }
                 }
-                Inline::Macro(m) => out.push(self.inline_macro(m, replace)),
+                Inline::Macro(m) if matches!(m.kind(), LINK | XREF) => {
+                    out.push(self.inline_macro(m, replace));
+                }
+                Inline::Macro(m) => {
+                    for value in self.text_macro(m, replace) {
+                        push_text(&mut out, value);
+                    }
+                }
                 // Superscript, subscript and curved quotes have no ASG node: their text is
                 // kept, with the quotation marks of curved quotes.
                 Inline::Span(span)
@@ -1039,9 +1051,10 @@ impl Lowering<'_> {
     }
 
     /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
-    fn inline_macro(&self, m: &ast::InlineMacro, replace: bool) -> Value {
-        let tokens = m.target();
-        let raw: String = tokens
+    /// The target of a macro, attribute references resolved, as the macro sees it.
+    fn macro_target(&self, m: &ast::InlineMacro) -> String {
+        let raw: String = m
+            .target()
             .iter()
             .map(|t| match t.kind() {
                 ATTRIBUTE_REFERENCE => self
@@ -1055,7 +1068,12 @@ impl Lowering<'_> {
             .collect::<String>()
             .replace(DROP, "");
         // the replacements run before the macros, over the target too
-        let raw = subs::replacements(&raw, Edge::Tag, Edge::Tag);
+        subs::replacements(&raw, Edge::Tag, Edge::Tag)
+    }
+
+    fn inline_macro(&self, m: &ast::InlineMacro, replace: bool) -> Value {
+        let tokens = m.target();
+        let raw = self.macro_target(m);
         let name = m.name();
         let mut name = name.as_ref().map(|t| t.text().to_owned());
         // a macro name from an attribute value is at the start of the target
@@ -1122,6 +1140,81 @@ impl Lowering<'_> {
             node.insert("location".into(), loc);
         }
         Value::Object(node)
+    }
+
+    /// Lowers the macros the ASG has no node for to the text HTML shows: the alt text of an
+    /// image, the term of a visible index term, the text of a footnote, the keys of a
+    /// keyboard shortcut, the label of a button, the path of a menu.
+    fn text_macro(&self, m: &ast::InlineMacro, replace: bool) -> Vec<Value> {
+        let inlines = || {
+            m.text()
+                .map_or_else(Vec::new, |t| self.inlines_with(&t.inlines(), true, replace))
+        };
+        let plain = |value: String| -> Vec<Value> {
+            if value.is_empty() {
+                return Vec::new();
+            }
+            let mut node = Map::new();
+            node.insert("name".into(), json!("text"));
+            node.insert("type".into(), json!("string"));
+            node.insert("value".into(), json!(value));
+            if let Some(loc) = self.node_location(m.syntax()) {
+                node.insert("location".into(), loc);
+            }
+            vec![Value::Object(node)]
+        };
+        match m.kind() {
+            // `normalize_text`: the text is on one line
+            INDEXTERM | BUTTON => one_line(inlines()),
+            FOOTNOTE => {
+                let id = self.macro_target(m);
+                if id.is_empty() {
+                    return one_line(inlines());
+                }
+                if let Some(text) = self.footnotes.borrow().get(&id) {
+                    return text.clone();
+                }
+                if m.text().is_none() {
+                    // a reference to a footnote that does not exist shows its id
+                    return plain(id);
+                }
+                let text = one_line(inlines());
+                self.footnotes.borrow_mut().insert(id, text.clone());
+                text
+            }
+            INLINE_IMAGE => {
+                if m.text().is_some() {
+                    return inlines();
+                }
+                let list =
+                    crate::attrlist::AttrList::parse(&m.bracket_content().unwrap_or_default());
+                match list.get("alt") {
+                    Some(alt) => plain(alt.to_owned()),
+                    None => plain(default_alt(&self.macro_target(m))),
+                }
+            }
+            KBD => plain(kbd_keys(&plain_text(&inlines())).join("+")),
+            MENU => {
+                let menu = self.macro_target(m);
+                let items = m.text().map(|_| plain_text(&inlines()));
+                let mut path: Vec<String> = Vec::new();
+                if !menu.is_empty() {
+                    // `menu:name[path]`: the path is split on `>`, or else on `,`
+                    path.push(menu);
+                    if let Some(items) = items {
+                        match ['>', ','].into_iter().find(|d| items.contains(*d)) {
+                            Some(d) => path.extend(items.split(d).map(|i| i.trim().to_owned())),
+                            None => path.push(items.trim_end().to_owned()),
+                        }
+                    }
+                } else if let Some(items) = items {
+                    // `"Menu > Item"`
+                    path.extend(items.split('>').map(|i| i.trim().to_owned()));
+                }
+                plain(path.join(" > "))
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Lowers a passthrough: its content, with the substitutions it gets, as text (or for the
@@ -1287,6 +1380,76 @@ fn push_text(out: &mut Vec<Value>, value: Value) {
         return;
     }
     out.push(value);
+}
+
+/// The text in `values`, markup left out.
+fn plain_text(values: &[Value]) -> String {
+    let mut out = String::new();
+    for v in values {
+        match v.get("value").and_then(Value::as_str) {
+            Some(text) => out.push_str(text),
+            None => {
+                if let Some(Value::Array(inner)) = v.get("inlines") {
+                    out.push_str(&plain_text(inner));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `values` with their newlines turned into spaces (`normalize_text`).
+fn one_line(mut values: Vec<Value>) -> Vec<Value> {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(o) if o.get("name") == Some(&json!("text")) => {
+                if let Some(Value::String(s)) = o.get_mut("value") {
+                    *s = s.replace('\n', " ");
+                }
+            }
+            Value::Object(o) => o.values_mut().for_each(walk),
+            Value::Array(a) => a.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    values.iter_mut().for_each(walk);
+    values
+}
+
+/// The alt text of an image that has none: the file name without its extension, `_` and
+/// `-` as spaces (`Helpers.basename target, true`).
+fn default_alt(target: &str) -> String {
+    let name = target.rsplit('/').next().unwrap_or(target);
+    let stem = match name.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < name.len() => &name[..dot],
+        _ => name,
+    };
+    stem.replace(['_', '-'], " ")
+}
+
+/// The keys of `kbd:[keys]`: split on the first `,` or `+` after the first character, a
+/// trailing delimiter being part of the last key (`Ctrl++`).
+fn kbd_keys(keys: &str) -> Vec<String> {
+    let keys = keys.trim();
+    let delim = keys
+        .char_indices()
+        .skip(1)
+        .find(|&(_, c)| c == ',' || c == '+')
+        .map(|(_, c)| c);
+    match delim {
+        Some(d) if keys.chars().count() > 1 => {
+            if let Some(rest) = keys.strip_suffix(d) {
+                let mut parts: Vec<String> = rest.split(d).map(|k| k.trim().to_owned()).collect();
+                if let Some(last) = parts.last_mut() {
+                    last.push(d);
+                }
+                parts
+            } else {
+                keys.split(d).map(|k| k.trim().to_owned()).collect()
+            }
+        }
+        _ => vec![keys.to_owned()],
+    }
 }
 
 /// Parses an author line (`AuthorInfoLineRx`, `Parser.process_authors`): authors separated

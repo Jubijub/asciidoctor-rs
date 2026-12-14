@@ -92,6 +92,9 @@ pub enum SyntaxKind {
     CURVED_QUOTE_MARK,
     /// The marks of a passthrough: `+`, `++`, `+++`, `$$` (or `` ` `` after `[x-]`).
     PASS_MARK,
+    /// The marks around an inline macro that has no name: `((` and `))` (or `(((` and
+    /// `)))`) around an index term, `"` around a menu path (`"File > Save"`).
+    MACRO_MARK,
 
     // ----------------------------------------------------------------- nodes
     /// The root of a document.
@@ -168,12 +171,27 @@ pub enum SyntaxKind {
     PASS,
     /// The content of a passthrough, with the inline markup its substitutions find.
     PASS_CONTENT,
+    /// An inline image or icon: `image:target[alt,width,height]` or `icon:target[size]`. The
+    /// alt text of an image, when it is the first positional attribute, is a `LINK_TEXT`.
+    INLINE_IMAGE,
+    /// An index term: `indexterm:[terms]` or `(((terms)))`, which show nothing, or
+    /// `indexterm2:[term]` or `((term))`, which show their term (a `LINK_TEXT`).
+    INDEXTERM,
+    /// A footnote: `footnote:[text]`, `footnote:id[text]`, `footnote:id[]` (a reference to
+    /// the footnote with that id), or the old `footnoteref:[id,text]`.
+    FOOTNOTE,
+    /// `kbd:[keys]` (only with the `experimental` attribute).
+    KBD,
+    /// `btn:[label]` (only with the `experimental` attribute).
+    BUTTON,
+    /// `menu:name[path]` or `"Menu > Item"` (only with the `experimental` attribute).
+    MENU,
 }
 
 use SyntaxKind::*;
 
 impl SyntaxKind {
-    const LAST: SyntaxKind = PASS_CONTENT;
+    const LAST: SyntaxKind = MENU;
 
     /// Whether this kind is trivia: present in the source, but not part of the content
     /// of the construct it sits in.

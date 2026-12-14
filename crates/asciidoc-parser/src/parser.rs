@@ -390,7 +390,8 @@ impl<'s> Parser<'s> {
     }
 
     /// [`Self::inline`], in a [`inline::Context`].
-    fn inline_in(&mut self, segments: &[(usize, &str)], context: inline::Context) {
+    fn inline_in(&mut self, segments: &[(usize, &str)], mut context: inline::Context) {
+        context.experimental = self.attributes.get("experimental").is_some();
         let attributes = &mut self.attributes;
         emit_inline_content(
             &mut self.sink,

@@ -64,7 +64,7 @@ pub enum Part {
     Token(SyntaxKind, Range<usize>),
     /// An attribute reference in the target.
     Reference(Range<usize>),
-    /// The text of a link (`LINK_TEXT`), or the content of a passthrough (`PASS_CONTENT`).
+    /// The text of a link and the like (`LINK_TEXT`), or the content of a passthrough (`PASS_CONTENT`).
     Text(Range<usize>, Vec<Inline>),
 }
 
@@ -447,6 +447,8 @@ impl Subs {
 pub struct Context {
     /// In the text of a bibliography list item, where `[[[id]]]` is an anchor.
     pub bibliography: bool,
+    /// Whether the `experimental` attribute is set, which enables `kbd:`, `btn:` and `menu:`.
+    pub experimental: bool,
     /// The substitutions the text gets.
     pub subs: Subs,
 }
@@ -455,6 +457,7 @@ impl Default for Context {
     fn default() -> Self {
         Context {
             bibliography: false,
+            experimental: false,
             subs: Subs::NORMAL,
         }
     }
@@ -475,6 +478,7 @@ pub fn parse(
         values: HashMap::new(),
         escapes: Vec::new(),
         bibliography: context.bibliography,
+        experimental: context.experimental,
     };
     let atoms = state.substitute(atoms, context.subs);
     let mut escapes = state.escapes;
@@ -492,6 +496,7 @@ struct State<'a> {
     values: HashMap<usize, String>,
     escapes: Vec<usize>,
     bibliography: bool,
+    experimental: bool,
 }
 
 impl State<'_> {
@@ -525,6 +530,7 @@ impl State<'_> {
                 self.text,
                 &self.values,
                 self.bibliography,
+                self.experimental,
                 &mut self.escapes,
             );
         }

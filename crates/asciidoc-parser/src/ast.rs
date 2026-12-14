@@ -589,18 +589,31 @@ pub enum Inline {
     Span(Span),
     /// An attribute reference (`{name}`).
     Reference(SyntaxToken),
-    /// A link or a cross reference.
+    /// An inline macro: a link, cross reference, anchor, passthrough, image, index term,
+    /// footnote, keyboard shortcut, button or menu.
     Macro(InlineMacro),
 }
 
-/// A link (`LINK`), cross reference (`XREF`), inline anchor (`INLINE_ANCHOR`) or
-/// passthrough (`PASS`).
+/// A link (`LINK`), cross reference (`XREF`), inline anchor (`INLINE_ANCHOR`),
+/// passthrough (`PASS`), image (`INLINE_IMAGE`), index term (`INDEXTERM`), footnote
+/// (`FOOTNOTE`), keyboard shortcut (`KBD`), button (`BUTTON`) or menu (`MENU`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InlineMacro(SyntaxNode);
 
 impl AstNode for InlineMacro {
     fn can_cast(kind: SyntaxKind) -> bool {
-        matches!(kind, LINK | XREF | INLINE_ANCHOR | PASS)
+        matches!(
+            kind,
+            LINK | XREF
+                | INLINE_ANCHOR
+                | PASS
+                | INLINE_IMAGE
+                | INDEXTERM
+                | FOOTNOTE
+                | KBD
+                | BUTTON
+                | MENU
+        )
     }
     fn cast(node: SyntaxNode) -> Option<Self> {
         Self::can_cast(node.kind()).then(|| Self(node))
@@ -611,6 +624,10 @@ impl AstNode for InlineMacro {
 }
 
 impl InlineMacro {
+    pub fn kind(&self) -> SyntaxKind {
+        self.0.kind()
+    }
+
     pub fn is_xref(&self) -> bool {
         self.0.kind() == XREF
     }
@@ -651,6 +668,13 @@ impl InlineMacro {
         }
     }
 
+    /// For an index term: whether it shows nothing (`indexterm:[terms]`, `(((terms)))`).
+    pub fn is_concealed_indexterm(&self) -> bool {
+        self.0.kind() == INDEXTERM
+            && (self.name().is_some_and(|n| n.text() == "indexterm:")
+                || token(&self.0, MACRO_MARK).is_some_and(|t| t.text() == "((("))
+    }
+
     /// For an anchor: whether it is a bibliography anchor (`[[[id]]]`).
     pub fn is_bibliography_anchor(&self) -> bool {
         self.is_anchor() && token(&self.0, L_BRACKET).is_some_and(|t| t.text() == "[[[")
@@ -678,7 +702,7 @@ impl InlineMacro {
         }
     }
 
-    /// `link:`, `mailto:` or `xref:`.
+    /// The macro name: `link:`, `mailto:`, `xref:`, `image:`...
     pub fn name(&self) -> Option<SyntaxToken> {
         token(&self.0, MACRO_NAME)
     }
@@ -699,7 +723,8 @@ impl InlineMacro {
         tokens[..end].to_vec()
     }
 
-    /// The text of the link, or the content of the passthrough, if it has some.
+    /// The text of the link (or of the image's alt, the index term, the footnote...), or the
+    /// content of the passthrough, if it has some.
     pub fn text(&self) -> Option<LinkText> {
         child(&self.0)
     }

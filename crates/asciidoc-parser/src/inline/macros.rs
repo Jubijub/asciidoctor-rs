@@ -1,13 +1,16 @@
-//! Links, email addresses and cross references (`sub_macros` in `substitutors.rb`).
+//! The inline macros (`sub_macros` and `extract_passthroughs` in `substitutors.rb`).
 //!
 //! Asciidoctor finds them with regular expressions over the text the earlier substitutions
 //! produced: special characters escaped (`<` is `&lt;`), spans turned into HTML tags,
 //! attribute references replaced by their values. Each kind of macro is a `gsub` of its own,
-//! over the output of the previous one, in this order: URLs (`InlineLinkRx`), `link:` and
-//! `mailto:` macros (`InlineLinkMacroRx`), email addresses (`InlineEmailRx`), cross
-//! references (`InlineXrefMacroRx`), with inline anchors (`InlineAnchorRx`) just before the
-//! cross references, and bibliography anchors (`InlineBiblioAnchorRx`) before those in the
-//! items of a bibliography list.
+//! over the output of the previous one, in this order: `kbd:`, `btn:` and `menu:`
+//! (`InlineKbdBtnMacroRx`, `InlineMenuMacroRx`, `InlineMenuRx`, with the `experimental`
+//! attribute only), images and icons (`InlineImageMacroRx`), index terms
+//! (`InlineIndextermMacroRx`), URLs (`InlineLinkRx`), `link:` and `mailto:` macros
+//! (`InlineLinkMacroRx`), email addresses (`InlineEmailRx`), bibliography anchors
+//! (`InlineBiblioAnchorRx`, in the items of a bibliography list), inline anchors
+//! (`InlineAnchorRx`), cross references (`InlineXrefMacroRx`) and footnotes
+//! (`InlineFootnoteMacroRx`). Passthroughs are taken out before all other substitutions.
 //!
 //! Each pass here scans a [`View`] of the atoms: the characters Asciidoctor's regular
 //! expression would see. A match becomes a macro atom only when it starts and ends on atom
@@ -32,6 +35,7 @@ pub(super) fn run(
     text: &str,
     values: &HashMap<usize, String>,
     bibliography: bool,
+    experimental: bool,
     escapes: &mut Vec<usize>,
 ) -> Vec<Atom> {
     let cx = Cx {
@@ -39,11 +43,15 @@ pub(super) fn run(
         values,
         raw: false,
     };
-    let mut matchers: Vec<Matcher> = vec![url, link_macro, email];
+    let mut matchers: Vec<Matcher> = Vec::new();
+    if experimental {
+        matchers.extend([kbd_btn as Matcher, menu_macro, menu_quoted]);
+    }
+    matchers.extend([image as Matcher, indexterm, url, link_macro, email]);
     if bibliography {
         matchers.push(biblio_anchor);
     }
-    matchers.extend([anchor as Matcher, xref]);
+    matchers.extend([anchor as Matcher, xref, footnote]);
     for matcher in matchers {
         atoms = pass(atoms, matcher, &cx, escapes);
     }
@@ -325,7 +333,6 @@ impl Build {
     /// when it holds attributes (`split` is in it: `=`, or `,` for `mailto:`) the first
     /// positional attribute does; a trailing `^` (`window=_blank`) is not text if `caret`.
     fn bracket(&mut self, scan: &Scan<'_>, l: usize, text: Range<usize>, split: char, caret: bool) {
-        self.token(scan, L_BRACKET, l..l + 1);
         let mut value = text.clone();
         if (text.clone()).any(|i| scan.at(i) == Some(split)) {
             value = first_positional(&scan.view.chars, text.clone()).unwrap_or(text.end..text.end);
@@ -333,15 +340,43 @@ impl Build {
         if caret && !value.is_empty() && scan.at(value.end - 1) == Some('^') {
             value.end -= 1;
         }
+        self.bracket_with(scan, l, text, value, true);
+    }
+
+    /// `[text]` at `l`, `text` and the `]` at `text.end`, with `value` (in `text`) as the
+    /// text part, the rest attribute list. `\]` is `]` in the text, if `unescape`.
+    fn bracket_with(
+        &mut self,
+        scan: &Scan<'_>,
+        l: usize,
+        text: Range<usize>,
+        value: Range<usize>,
+        unescape: bool,
+    ) {
         let value = if value.is_empty() {
             text.end..text.end
         } else {
             value
         };
+        self.token(scan, L_BRACKET, l..l + 1);
         self.token(scan, ATTRLIST, text.start..value.start);
-        self.text(scan, value.clone(), true);
+        self.text(scan, value.clone(), unescape);
         self.token(scan, ATTRLIST, value.end..text.end);
         self.token(scan, R_BRACKET, text.end..text.end + 1);
+    }
+
+    /// The macro name: characters only, not an attribute value.
+    fn name(&mut self, scan: &Scan<'_>, r: Range<usize>) {
+        let plain = scan.view.atoms(&r).is_some_and(|a| {
+            scan.atoms[a]
+                .iter()
+                .all(|atom| matches!(atom, Atom::Ch(..)))
+        });
+        if plain {
+            self.token(scan, MACRO_NAME, r);
+        } else {
+            self.ok = false;
+        }
     }
 
     fn done(self, range: Range<usize>) -> Outcome {
@@ -1222,6 +1257,283 @@ fn stem(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
     build.token(scan, MACRO_TARGET, t..l);
     build.token(scan, L_BRACKET, l..l + 1);
     build.text(scan, text.clone(), true);
+    build.token(scan, R_BRACKET, text.end..end);
+    Some((end, build.done(p..end)))
+}
+
+/// `r` without the whitespace at its ends (`strip`).
+fn trimmed(scan: &Scan<'_>, mut r: Range<usize>) -> Range<usize> {
+    while r.start < r.end && scan.is(r.start, char::is_whitespace) {
+        r.start += 1;
+    }
+    while r.end > r.start && scan.is(r.end - 1, char::is_whitespace) {
+        r.end -= 1;
+    }
+    r
+}
+
+/// `(.*?[^\\])\]` from `i` (after the `[`): text that is not empty.
+fn bracket_text_not_empty(scan: &Scan<'_>, i: usize) -> Option<(Range<usize>, usize)> {
+    scan.bracket_text(i).filter(|(text, _)| !text.is_empty())
+}
+
+/// `InlineKbdBtnMacroRx`: `kbd:[keys]`, `btn:[label]`.
+///
+/// ```text
+/// (\\)?(kbd|btn):\[(.*?[^\\])\]
+/// ```
+fn kbd_btn(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    let (name, kind) = [("kbd:[", KBD), ("btn:[", BUTTON)]
+        .into_iter()
+        .find(|(n, _)| scan.starts_with(q, n))?;
+    let l = q + name.len() - 1;
+    let (text, end) = bracket_text_not_empty(scan, l + 1)?;
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let mut build = scan.new_build(kind);
+    build.name(scan, q..l);
+    let value = trimmed(scan, text.clone());
+    build.bracket_with(scan, l, text, value, true);
+    Some((end, build.done(p..end)))
+}
+
+/// `InlineMenuMacroRx`: `menu:name[path]`.
+///
+/// ```text
+/// \\?menu:(\p{Word}+|[\p{Word}&][^\n\[]*[^\s\[])\[ *(?:|(.*?[^\\]))\]
+/// ```
+fn menu_macro(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    if !scan.starts_with(q, "menu:") {
+        return None;
+    }
+    let t = q + 5;
+    if !scan.is(t, |c| is_word_char(c) || c == '&') {
+        return None;
+    }
+    let l = (t + 1..scan.view.len()).find(|&k| matches!(scan.at(k), Some('[' | '\n')))?;
+    let one_word = l == t + 1 && scan.is(t, is_word_char);
+    if scan.at(l) != Some('[') || !(one_word || (l > t + 1 && !scan.is(l - 1, is_space))) {
+        return None;
+    }
+    let mut s = l + 1;
+    while scan.at(s) == Some(' ') {
+        s += 1;
+    }
+    let (text, end) = scan.bracket_text(s)?;
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let mut build = scan.new_build(MENU);
+    build.name(scan, q..t);
+    build.target(scan, t..l);
+    build.token(scan, L_BRACKET, l..l + 1);
+    build.text(scan, text.clone(), true);
+    build.token(scan, R_BRACKET, text.end..end);
+    Some((end, build.done(p..end)))
+}
+
+/// `InlineMenuRx`: `"Menu > Item"`.
+///
+/// ```text
+/// \\?"([\p{Word}&][^"]*?[ \n]+&gt;[ \n]+[^"]*)"
+/// ```
+fn menu_quoted(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    if scan.at(q) != Some('"') || !scan.is(q + 1, |c| is_word_char(c) || c == '&') {
+        return None;
+    }
+    let close = (q + 2..scan.view.len()).find(|&k| scan.at(k) == Some('"'))?;
+    let menu = (q + 2..close).any(|k| {
+        scan.is(k, |c| c == ' ' || c == '\n')
+            && scan.starts_with(k + 1, "&gt;")
+            && scan.is(k + 5, |c| c == ' ' || c == '\n')
+    });
+    if !menu {
+        return None;
+    }
+    let end = close + 1;
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let mut build = scan.new_build(MENU);
+    build.token(scan, MACRO_MARK, q..q + 1);
+    build.text(scan, q + 1..close, false);
+    build.token(scan, MACRO_MARK, close..end);
+    Some((end, build.done(p..end)))
+}
+
+/// `InlineImageMacroRx`: `image:target[alt,width,height]`, `icon:target[size]`.
+///
+/// ```text
+/// \\?i(?:mage|con):([^:\s\[](?:[^\n\[]*[^\s\[])?)\[(|.*?[^\\])\]
+/// ```
+fn image(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    let name = ["image:", "icon:"]
+        .into_iter()
+        .find(|n| scan.starts_with(q, n))?;
+    let t = q + name.len();
+    if !scan.is(t, |c| c != ':' && c != '[' && !is_space(c)) {
+        return None;
+    }
+    let l = (t + 1..scan.view.len()).find(|&k| matches!(scan.at(k), Some('[' | '\n')))?;
+    if scan.at(l) != Some('[') || scan.is(l - 1, is_space) {
+        return None;
+    }
+    let (text, end) = scan.bracket_text(l + 1)?;
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let mut build = scan.new_build(INLINE_IMAGE);
+    build.name(scan, q..t);
+    build.target(scan, t..l);
+    if name == "image:" {
+        // the alt text is the first positional attribute
+        let value = first_positional(&scan.view.chars, text.clone()).unwrap_or(text.end..text.end);
+        build.bracket_with(scan, l, text, value, true);
+    } else {
+        build.token(scan, L_BRACKET, l..l + 1);
+        build.token(scan, ATTRLIST, text.clone());
+        build.token(scan, R_BRACKET, text.end..end);
+    }
+    Some((end, build.done(p..end)))
+}
+
+/// `InlineIndextermMacroRx`: `indexterm:[terms]`, `indexterm2:[term]`, `(((terms)))`,
+/// `((term))`.
+///
+/// ```text
+/// \\?(?:(indexterm2?):\[(.*?[^\\])\]|\(\((.+?)\)\)(?!\)))
+/// ```
+fn indexterm(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    if let Some(name) = ["indexterm:[", "indexterm2:["]
+        .into_iter()
+        .find(|n| scan.starts_with(q, n))
+    {
+        let l = q + name.len() - 1;
+        let (text, end) = bracket_text_not_empty(scan, l + 1)?;
+        if q > p {
+            return Some((end, Outcome::Escape(p)));
+        }
+        let mut build = scan.new_build(INDEXTERM);
+        build.name(scan, q..l);
+        if name == "indexterm:[" {
+            build.token(scan, L_BRACKET, l..l + 1);
+            build.token(scan, ATTRLIST, text.clone());
+            build.token(scan, R_BRACKET, text.end..end);
+        } else {
+            // the term, or its first positional attribute if it has attributes
+            let mut value = trimmed(scan, text.clone());
+            if (text.clone()).any(|k| scan.at(k) == Some('=')) {
+                value = first_positional(&scan.view.chars, value.clone()).unwrap_or(value);
+            }
+            build.bracket_with(scan, l, text, value, true);
+        }
+        return Some((end, build.done(p..end)));
+    }
+    if !scan.starts_with(q, "((") {
+        return None;
+    }
+    let s = q + 2;
+    let e = (s + 1..scan.view.len())
+        .find(|&e| scan.starts_with(e, "))") && scan.at(e + 2) != Some(')'))?;
+    let end = e + 2;
+    let opens = scan.at(s) == Some('(');
+    let closes = scan.at(e - 1) == Some(')');
+    // the view range of the `((term))` that shows its term, and of the term
+    let (visible, term) = if q > p {
+        if !(opens && closes && e - s >= 2) {
+            return Some((end, Outcome::Escape(p)));
+        }
+        // `\(((term)))`: the outer parentheses are text, the term shows
+        (q + 1..end - 1, s + 1..e - 1)
+    } else if opens && closes && e - s >= 2 {
+        // `(((terms)))`: a concealed index term
+        let mut build = scan.new_build(INDEXTERM);
+        build.token(scan, MACRO_MARK, q..s + 1);
+        build.token(scan, ATTRLIST, s + 1..e - 1);
+        build.token(scan, MACRO_MARK, e - 1..end);
+        return Some((end, build.done(p..end)));
+    } else if opens {
+        (q + 1..end, s + 1..e)
+    } else if closes {
+        (q..end - 1, s..e - 1)
+    } else {
+        (q..end, s..e)
+    };
+    let mut build = scan.new_build(INDEXTERM);
+    if q > p {
+        build.drop = Some(p);
+    }
+    build.token(scan, MACRO_MARK, visible.start..visible.start + 2);
+    let term = trimmed(scan, term);
+    // `term >> see` or `term &> see also`
+    let see = (term.clone())
+        .find(|&k| scan.starts_with(k, " &gt;&gt; ") || scan.starts_with(k, " &amp;&gt; "));
+    let shown = term.start..see.unwrap_or(term.end);
+    build.text(scan, shown.clone(), false);
+    build.token(scan, ATTRLIST, shown.end..term.end);
+    build.token(scan, MACRO_MARK, visible.end - 2..visible.end);
+    Some((end, build.done(visible)))
+}
+
+/// `InlineFootnoteMacroRx`: `footnote:[text]`, `footnote:id[text]`, `footnoteref:[id,text]`.
+///
+/// ```text
+/// \\?footnote(?:(ref):|:([\p{Word}-]+)?)\[(?:|(.*?[^\\]))\](?!</a>)
+/// ```
+fn footnote(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    let (t, l) = if scan.starts_with(q, "footnoteref:[") {
+        (q + 12, q + 12)
+    } else if scan.starts_with(q, "footnote:") {
+        let t = q + 9;
+        let mut l = t;
+        while scan.is(l, |c| is_word_char(c) || c == '-') {
+            l += 1;
+        }
+        if scan.at(l) != Some('[') {
+            return None;
+        }
+        (t, l)
+    } else {
+        return None;
+    };
+    let (text, end) = scan.bracket_text(l + 1)?;
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let reference = t == q + 12;
+    if text.is_empty() && (reference || l == t) {
+        // `footnoteref:[]`, `footnote:[]`
+        return Some((end, Outcome::Keep));
+    }
+    let mut build = scan.new_build(FOOTNOTE);
+    build.name(scan, q..t);
+    build.target(scan, t..l);
+    build.token(scan, L_BRACKET, l..l + 1);
+    let mut content = text.clone();
+    if reference {
+        // `id,text`
+        let comma = (text.clone()).find(|&k| scan.at(k) == Some(','));
+        let id = text.start..comma.unwrap_or(text.end);
+        build.target(scan, id.clone());
+        content = match comma {
+            Some(c) => {
+                build.token(scan, COMMA, c..c + 1);
+                c + 1..text.end
+            }
+            None => text.end..text.end,
+        };
+    }
+    let value = trimmed(scan, content);
+    if !value.is_empty() {
+        build.text(scan, value, true);
+    }
     build.token(scan, R_BRACKET, text.end..end);
     Some((end, build.done(p..end)))
 }

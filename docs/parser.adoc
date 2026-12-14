@@ -21,7 +21,7 @@ crates/
 │   │   ├── lines.rs               # recognizers for each kind of line (one per Asciidoctor regex)
 │   │   ├── parser.rs              # block parser: lines -> syntax tree
 │   │   ├── inline.rs              # inline spans, emulating Asciidoctor's substitution passes
-│   │   ├── inline/macros.rs       # links, email addresses, cross references
+│   │   ├── inline/macros.rs       # the macros: links, cross references, anchors, passthroughs, images, footnotes...
 │   │   ├── subs.rs                # replacements, applied to the ASG text
 │   │   ├── sink.rs                # tree builder that puts the trivia back in place
 │   │   ├── attributes.rs          # document attributes (API vs document, references)
@@ -323,6 +323,27 @@ The ASG has no node for them, so it has the text HTML shows: nothing, and for a 
 anchor `[reftext]` or `[id]`; the text around an anchor is one text node.
 The reference adapters give the same (they used to show the reftext of `[[id,reftext]]`).
 
+Images, index terms, footnotes, keyboard shortcuts, buttons and menus::
+The other macros of `sub_macros`, in Ruby's order: `kbd:[keys]`, `btn:[label]`,
+`menu:name[path]` and `"Menu > Item"` (only when the `experimental` attribute is set), then
+`image:target[alt,width,height]` and `icon:target[size]`, the index terms (`indexterm:[a,b]`
+and `(((a,b)))`, which show nothing; `indexterm2:[term]` and `((term))`, which show their
+term), and after the cross references `footnote:[text]`, `footnote:id[text]`,
+`footnote:id[]` and `footnoteref:[id,text]`.
+The tree has an `INLINE_IMAGE`, `INDEXTERM`, `FOOTNOTE`, `KBD`, `BUTTON` or `MENU` node with
+the `MACRO_NAME`, target and brackets of a link, `MACRO_MARK`s for `((`, `))` and the `"`
+of a menu path, and a `LINK_TEXT` for the text that shows: an image's alt when it is the
+first positional attribute, a visible index term (without its `>> see` or `&> see also`),
+a footnote's text, a button's label, the keys and path of `kbd:` and `menu:`.
+The ASG has no node for them; it has the text HTML shows, as the reference adapters give it:
+the image's alt (or the file name without extension, `_` and `-` as spaces), the icon's
+`alt` attribute or name, the keys of `kbd:` joined with `+`, the menu path joined with
+` > `, the term, the footnote text on one line (for `footnote:id[]`, the text of the
+footnote with that id, or the id).
++
+Not done: a macro whose whole text comes from an attribute value (`:fn-x: footnote:[...]`
+then `{fn-x}`, or `:u: https://x.org[Text]` then `{u}`) stays text; Ruby finds the macro.
+
 == Status
 
 * TCK: 48/48, with locations (the reference adapters don't emit locations).
@@ -340,17 +361,17 @@ The reference adapters give the same (they used to show the reftext of `[[id,ref
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 631 of 905 corpus files, 3078 of 3214 test suite inputs.
-  The main remaining causes: tables, block metadata (image `alt`, captions), the other
-  inline macros (footnotes, images, icons, kbd, btn), checklists, hard line breaks.
+  2026-12-13: 651 of 905 corpus files, 3124 of 3214 test suite inputs.
+  The main remaining causes: tables, block metadata (image `alt`, captions), macros in
+  attribute values, checklists, hard line breaks.
 
 === Not implemented yet
 
 * Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
-* Inline markup: hard line breaks, the macros other than links, cross references, anchors
-  and passthroughs (images, footnotes, kbd, ...), `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
+* Inline markup: hard line breaks, macros in attribute values, inline macro extensions,
+  `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.
 * Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on

@@ -646,3 +646,38 @@ fn passthroughs_keep_their_content_from_the_other_substitutions() {
         json!([strong, text(" "), code, text(" x < y a < b")])
     );
 }
+
+#[test]
+fn images_index_terms_and_footnotes_show_their_text() {
+    let doc = full(
+        "image:my_cool-pic.png[] image:x.png[*Alt*,200] icon:circle-o[2x] \
+         ((Tigers)) (((Big cats))) indexterm2:[Lions] \\((a) b))\n\n\
+         A.footnote:fn[Some\nnote.] B.footnote:fn[] C.footnote:[*x*]\n\n\
+         kbd:[Ctrl+T]\n\n\
+         :experimental:\n\n\
+         kbd:[Ctrl++] btn:[OK] menu:File[Save > As] \"View > Zoom\"",
+    );
+    let strong = |value: &str| {
+        json!({
+            "name": "span", "type": "inline", "variant": "strong", "form": "constrained",
+            "inlines": [text(value)],
+        })
+    };
+    assert_eq!(
+        doc["blocks"][0]["inlines"],
+        json!([
+            text("my cool pic "),
+            strong("Alt"),
+            text(" circle o Tigers  Lions ((a) b))"),
+        ])
+    );
+    assert_eq!(
+        doc["blocks"][1]["inlines"],
+        json!([text("A.Some note. B.Some note. C."), strong("x")])
+    );
+    assert_eq!(doc["blocks"][2]["inlines"], json!([text("kbd:[Ctrl+T]")]));
+    assert_eq!(
+        doc["blocks"][3]["inlines"],
+        json!([text("Ctrl++ OK File > Save > As View > Zoom")])
+    );
+}
