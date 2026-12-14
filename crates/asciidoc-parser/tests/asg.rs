@@ -1066,3 +1066,13 @@ fn hide_uri_scheme_drops_the_scheme_of_bare_links_where_it_is_set() {
         json!("c.org")
     );
 }
+
+#[test]
+fn cross_references_by_title_or_reftext_resolve_to_the_id() {
+    let doc =
+        full("[#inst]\n== Install\n\n<<Install>> <<Ref C>> <<Missing One>>\n\n[[c,Ref C]]\n== X\n");
+    let inlines = &doc["blocks"][0]["blocks"][0]["inlines"];
+    assert_eq!(inlines[0]["target"], json!("inst"));
+    assert_eq!(inlines[2]["target"], json!("c"));
+    assert_eq!(inlines[4]["target"], json!("Missing One"));
+}

@@ -264,6 +264,7 @@ pub fn document(parse: &crate::Parse) -> Value {
         source_attributes: Some(&parse.source_attributes),
         attributes: Some(&parse.attributes),
         imagesdir: Some(&parse.imagesdir),
+        refs: Refs::of(&parse.syntax()),
     };
     lx.document(&doc)
 }
@@ -285,9 +286,83 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         source_attributes: None,
         attributes: None,
         imagesdir: None,
+        refs: Default::default(),
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
+}
+
+/// The ids of a document (`Document#catalog[:refs]`), and the id each reference text
+/// stands for (`Document#resolve_id`): the first with that text, in document order. The
+/// reference text of a block is its `reftext`, or else its title; that of an inline anchor,
+/// its text. Titles are compared as written, so one with markup isn't found.
+#[derive(Debug, Default)]
+struct Refs {
+    ids: std::collections::HashSet<String>,
+    by_reftext: std::collections::HashMap<String, String>,
+}
+
+impl Refs {
+    fn of(root: &SyntaxNode) -> std::rc::Rc<Self> {
+        let mut refs = Self::default();
+        let mut add = |id: String, reftext: Option<String>| {
+            if let Some(reftext) = reftext.filter(|r| !r.is_empty()) {
+                refs.by_reftext.entry(reftext).or_insert_with(|| id.clone());
+            }
+            refs.ids.insert(id);
+        };
+        for node in root.descendants() {
+            if node.kind() == INLINE_ANCHOR {
+                let list = token_of(&node, ATTRLIST).map(|t| t.text().to_owned());
+                match token_of(&node, MACRO_TARGET) {
+                    Some(target) => add(target.text().to_owned(), list),
+                    None => {
+                        let list = list.unwrap_or_default();
+                        let (id, reftext) = match list.split_once(',') {
+                            Some((id, reftext)) => (id, Some(reftext.trim().to_owned())),
+                            None => (list.as_str(), None),
+                        };
+                        add(id.trim().to_owned(), reftext);
+                    }
+                }
+                continue;
+            }
+            let Some(block) = Block::cast(node) else {
+                continue;
+            };
+            let meta = block.metadata();
+            let Some(id) = meta
+                .shorthand
+                .id
+                .clone()
+                .or_else(|| meta.attributes.get("id").map(str::to_owned))
+            else {
+                continue;
+            };
+            let anchor_reftext = block
+                .syntax()
+                .children()
+                .filter(|n| n.kind() == BLOCK_ANCHOR)
+                .filter_map(|n| token_of(&n, ATTRLIST))
+                .filter_map(|t| t.text().split_once(',').map(|(_, r)| r.trim().to_owned()))
+                .last();
+            let title = match &block {
+                Block::Section(s) => s
+                    .title()
+                    .and_then(|t| t.inlines())
+                    .map(|i| i.syntax().text().to_string()),
+                _ => meta.title.as_ref().map(|t| t.syntax().text().to_string()),
+            };
+            let reftext = meta
+                .attributes
+                .get("reftext")
+                .map(str::to_owned)
+                .or(anchor_reftext)
+                .or(title);
+            add(id, reftext);
+        }
+        std::rc::Rc::new(refs)
+    }
 }
 
 struct Lowering<'s> {
@@ -312,6 +387,8 @@ struct Lowering<'s> {
     tables: Option<&'s std::collections::HashMap<usize, crate::table::Table>>,
     /// `Parse::attributes`.
     attributes: Option<&'s crate::attributes::AttributeTimeline>,
+    /// The ids of the document and their reference texts, for cross references.
+    refs: std::rc::Rc<Refs>,
     /// `Parse::source_attributes`.
     source_attributes:
         Option<&'s std::collections::HashMap<usize, crate::parser::SourceAttributes>>,
@@ -1482,7 +1559,22 @@ impl Lowering<'_> {
             .text()
             .map(|t| self.inlines_with(&t.inlines(), true, replace));
         let (variant, target, inlines) = if m.is_xref() {
-            let target = xref_refid(&raw, name.is_some());
+            let mut target = xref_refid(&raw, name.is_some());
+            // a fragment that isn't an id but looks like reference text (a space or an
+            // uppercase letter) is resolved to the id that has it (`Document#resolve_id`),
+            // unless in compat mode
+            let offset = usize::from(m.syntax().text_range().start());
+            let compat = self
+                .attributes
+                .is_some_and(|a| a.get("compat-mode", offset).is_some());
+            if !raw.contains('#')
+                && !compat
+                && !self.refs.ids.contains(&target)
+                && (target.contains(' ') || target.to_lowercase() != target)
+                && let Some(id) = self.refs.by_reftext.get(&target)
+            {
+                target = id.clone();
+            }
             ("xref", target, text.unwrap_or_default())
         } else {
             let mailto = name == Some("mailto:");
@@ -1640,6 +1732,7 @@ impl Lowering<'_> {
             source_attributes: None,
             attributes: None,
             imagesdir: None,
+            refs: self.refs.clone(),
         };
         let mut values = lx.inlines(&root.inlines());
         self.footnotes.replace(lx.footnotes.take());
