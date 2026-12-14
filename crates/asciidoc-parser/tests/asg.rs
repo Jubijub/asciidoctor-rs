@@ -806,3 +806,55 @@ fn ordered_lists_start_at_their_first_marker() {
     assert_eq!(start("[start=7]\n4. a"), json!("7"));
     assert_eq!(start("1. a"), Value::Null);
 }
+
+#[test]
+fn tables_count_their_columns_and_rows_like_asciidoctor() {
+    let attributes = |src: &str| full(src)["blocks"][0]["metadata"]["attributes"].clone();
+    let counts = |src: &str| {
+        let a = attributes(src);
+        (a["colcount"].clone(), a["rowcount"].clone())
+    };
+    // the first line sets the columns; a blank line after it makes it the header
+    assert_eq!(
+        counts("|===\n|A |B\n\n|c |d\n|==="),
+        (json!("2"), json!("2"))
+    );
+    // one cell per line: one column, unless `cols` says otherwise
+    assert_eq!(counts("|===\n|a\n|b\n|==="), (json!("1"), json!("2")));
+    assert_eq!(
+        counts("[cols=2*]\n|===\n|a\n|b\n|c\n|==="),
+        (json!("2"), json!("1"))
+    );
+    // spans and repeats
+    assert_eq!(
+        counts("|===\n|a 2.2+|b |c\n|d\n|e |f\n|==="),
+        (json!("4"), json!("2"))
+    );
+    assert_eq!(counts("|===\n3*|x |y\n|z\n|==="), (json!("4"), json!("1")));
+    // a spec needs a space in front of it
+    assert_eq!(counts("|===\n|a|2+|b\n|==="), (json!("3"), json!("1")));
+    // csv and dsv
+    let csv = attributes(",===\na,\"b,c\"\nd,\"e\nf\"\n,===");
+    assert_eq!(
+        (&csv["colcount"], &csv["rowcount"], &csv["format"]),
+        (&json!("2"), &json!("2"), &json!("csv"))
+    );
+    assert_eq!(counts(":===\na:b\\:c\n:==="), (json!("2"), json!("1")));
+    let a = attributes("[%rotate,width=40%]\n|===\n|a\n|===");
+    assert_eq!(
+        (&a["tablepcwidth"], &a["orientation"]),
+        (&json!("40"), &json!("landscape"))
+    );
+}
+
+#[test]
+fn table_cells_are_in_the_tree() {
+    let parse = parse_document("|===\n|a 2+|b\n// c\n|d\n|===", Attributes::with_defaults());
+    let cells: Vec<String> = parse
+        .syntax()
+        .descendants()
+        .filter(|n| n.kind() == asciidoc_parser::SyntaxKind::TABLE_CELL)
+        .map(|n| n.text().to_string())
+        .collect();
+    assert_eq!(cells, ["|a ", "2+|b\n// c\n", "|d\n"]);
+}

@@ -27,6 +27,7 @@ crates/
 │   │   ├── attributes.rs          # document attributes (API vs document, references)
 │   │   ├── attrlist.rs            # attribute lists ([style#id.role%opt,a,b=c])
 │   │   ├── header.rs              # attributes derived from the author and revision lines
+│   │   ├── table.rs               # table cells and rows, emulating Table::ParserContext
 │   │   ├── ast.rs                 # typed view of the tree (Document, Section, List, ...)
 │   │   └── asg.rs                 # lowering to the ASG JSON, with locations
 │   ├── tests/
@@ -212,6 +213,20 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   `Parser.parse_list_item` (`next_block`), folded into the text: if the first of them is
   indented, their common indentation goes (`adjust_indentation!`). The tree has it as
   `WHITESPACE` trivia.
+* Tables (`table.rs`) follow `Parser.parse_table` and `Table::ParserContext` step by step,
+  quirks included: a cell spec needs a blank in front of it (`|a|2+|b` is three cells, the
+  second one `2+`); while the column count is unknown, the first row ends at the end of a
+  line, so one cell per line gives one column unless `cols` says otherwise; a row with more
+  cells than columns is dropped, as are the cells of an incomplete last row; the first line
+  is an implicit header when a blank line follows it. The format comes from the `format`
+  attribute, else the delimiter (`,===` csv, `:===` dsv); `!===` at the top level is psv with
+  `|` (it only means `!` in a nested document). Comment lines are left out of the cells.
+  The tree has a `TABLE_CELL` per cell as written (`CELL_SPEC`, `CELL_SEPARATOR`, text);
+  which rows they fall into, after spans and repeats, is in `Parse::tables`. The ASG
+  metadata gets `tablepcwidth`, `orientation`, `colcount` and `rowcount` (`rowcount` counts
+  the header and footer rows), then the attribute lines' attributes.
+* An attribute list doesn't need a comma after a quoted value (`SkipRx`):
+  `[cols="1,2" options="header"]` sets both.
 * A description list term with no description is grouped with the next term into one item.
   A term with nothing after its marker takes the following text, even after blank lines, as
   its description; a delimited block there ends the item instead.
@@ -407,8 +422,8 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 740 of 905 corpus files, 3178 of 3214 test suite inputs.
-  The main remaining causes: tables, block metadata (captions, `imagesdir`).
+  2026-12-14: 826 of 905 corpus files, 3183 of 3214 test suite inputs.
+  The main remaining causes: block metadata (captions, `imagesdir`).
 
 === Not implemented yet
 
@@ -420,8 +435,9 @@ footnote with that id, or the id).
   `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.
-* Tables (the content is kept verbatim), bibliography lists, `[%reversed]` on
-  ordered lists.
+* The content of table cells (inline text, AsciiDoc `a` cells, which are documents of
+  their own, literal cells), nested tables, `tableabswidth` (from `pagewidth`), column
+  widths. Bibliography lists, `[%reversed]` on ordered lists.
 * A paragraph styled as a parent block reads its lines as a normal paragraph would, but
   Asciidoctor doesn't stop it at list item lines in a list item.
 * Word characters: `\p{Word}` is approximated with `char::is_alphanumeric` (see `lines.rs`).

@@ -44,6 +44,9 @@ pub struct Parse {
     /// The authors, from the attributes the header leaves (the author line, or the `author`
     /// and `authors` attribute entries).
     pub authors: Vec<crate::header::Author>,
+    /// The tables, by the offset of their opening delimiter: their cells and rows as
+    /// Asciidoctor splits them.
+    pub tables: HashMap<usize, crate::table::Table>,
     /// The text of the tree: the source, with the included text spliced in.
     pub source: String,
     /// Where the pieces of `source` inserted by include directives come from.
@@ -101,6 +104,7 @@ fn parse_expanded(
         section_levels: HashMap::new(),
         reference_values: HashMap::new(),
         entry_values: HashMap::new(),
+        tables: HashMap::new(),
     };
     p.sink.start(DOCUMENT, 0);
     p.header();
@@ -125,6 +129,7 @@ fn parse_expanded(
         reference_values,
         entry_values,
         authors,
+        tables: p.tables,
         source: text,
         source_map: map,
     }
@@ -160,6 +165,7 @@ pub(crate) fn parse_inline_in(src: &str, context: inline::Context) -> Parse {
         reference_values,
         entry_values: HashMap::new(),
         authors: Vec::new(),
+        tables: HashMap::new(),
         source: src.to_owned(),
         source_map: SourceMap::default(),
     }
@@ -187,11 +193,22 @@ struct Meta {
     /// Whether there is a block title.
     title: bool,
     style: Option<String>,
-    /// The options of the attribute lines (`%hardbreaks`).
+    /// The options of the attribute lines (`%hardbreaks`, `options=header`).
     options: Vec<String>,
+    /// The named attributes of the attribute lines, in order.
+    named: Vec<(String, String)>,
 }
 
 impl Meta {
+    /// The value of the named attribute `name` (the last one wins).
+    fn named(&self, name: &str) -> Option<&str> {
+        self.named
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
     fn style_is(&self, styles: &[&str]) -> bool {
         self.style.as_deref().is_some_and(|s| styles.contains(&s))
     }
@@ -216,6 +233,8 @@ struct Parser<'s> {
     reference_values: HashMap<usize, String>,
     /// See [`Parse::entry_values`].
     entry_values: HashMap<usize, Option<String>>,
+    /// See [`Parse::tables`].
+    tables: HashMap<usize, crate::table::Table>,
     /// Whether the innermost section is a bibliography (`[bibliography]`), where an
     /// unordered list with no style is a bibliography list.
     in_bibliography_section: bool,
@@ -702,11 +721,17 @@ impl<'s> Parser<'s> {
                 meta.any = true;
             } else if let Some(r) = lines::block_attribute_list(text) {
                 meta.any = true;
-                let shorthand = AttrList::parse(&self.attributes.substitute(&text[r])).shorthand();
+                let list = AttrList::parse(&self.attributes.substitute(&text[r]));
+                let shorthand = list.shorthand();
                 if shorthand.style.is_some() {
                     meta.style = shorthand.style;
                 }
-                meta.options.extend(shorthand.options);
+                for option in shorthand.options.into_iter().chain(list.named_options()) {
+                    if !meta.options.contains(&option) {
+                        meta.options.push(option);
+                    }
+                }
+                meta.named.extend(list.named);
             } else if lines::block_title(text).is_some() {
                 meta.any = true;
                 meta.title = true;
@@ -990,7 +1015,9 @@ impl<'s> Parser<'s> {
             open.text
         };
         let verbatim = lines::is_verbatim_context(d.kind.block_context(meta.style.as_deref()));
-        if verbatim {
+        if d.kind == DelimiterKind::Table {
+            self.table(open, closing, meta);
+        } else if verbatim {
             let mut started = false;
             while let Some(l) = self.peek().filter(|l| l.text != closing) {
                 if !started {
@@ -1028,6 +1055,89 @@ impl<'s> Parser<'s> {
             _ => self.warn(open, format!("unterminated block: {}", open.text)),
         }
         self.sink.finish();
+    }
+
+    /// The content of a table, up to its closing delimiter: its cells (`Parser.parse_table`,
+    /// see [`crate::table`]). Comment lines are left out of the cells' text, but stay in the
+    /// cell they are in.
+    fn table(&mut self, open: Line<'s>, closing: &str, meta: &Meta) {
+        let end = (self.i..self.limit)
+            .find(|&k| self.lines[k].text == closing)
+            .unwrap_or(self.limit);
+        let all: Vec<Line<'s>> = self.lines[self.i..end].to_vec();
+        let lines: Vec<crate::table::TableLine> = all
+            .iter()
+            .filter(|l| !lines::is_comment_line(l.text))
+            .map(|l| crate::table::TableLine {
+                offset: l.offset,
+                text: l.text,
+            })
+            .collect();
+        let has = |o: &str| meta.options.iter().any(|x| x == o);
+        let options = crate::table::TableOptions {
+            cols: meta.named("cols").map(str::to_owned),
+            format: meta.named("format").map(str::to_owned),
+            separator: meta.named("separator").map(str::to_owned),
+            header: has("header"),
+            noheader: has("noheader"),
+            footer: has("footer"),
+        };
+        let table = crate::table::parse(&lines, open.text, &options);
+        // the cells, their specs and separators, in source order
+        let mut marks: Vec<(usize, usize, Option<crate::syntax::SyntaxKind>)> = Vec::new();
+        for cell in &table.cells {
+            marks.push((cell.start, cell.start, None));
+            if let Some(r) = &cell.spec_range {
+                marks.push((r.start, r.end, Some(CELL_SPEC)));
+            }
+            if let Some(r) = &cell.separator {
+                marks.push((r.start, r.end, Some(CELL_SEPARATOR)));
+            }
+        }
+        marks.sort_by_key(|&(start, end, kind)| (start, kind.is_some(), end));
+        let mut marks = marks.into_iter().peekable();
+        let mut open_cell = false;
+        for l in all {
+            if lines::is_comment_line(l.text) {
+                self.comment_line(l);
+                continue;
+            }
+            let line_end = l.offset + l.text.len();
+            let mut cur = l.offset;
+            while let Some(&(start, end, kind)) = marks.peek() {
+                if start > line_end || (start == line_end && kind.is_none() && !l.text.is_empty()) {
+                    break;
+                }
+                marks.next();
+                if cur < start {
+                    self.sink.token(TEXT, cur, start);
+                    cur = start;
+                }
+                match kind {
+                    None => {
+                        self.sink.flush(start);
+                        if open_cell {
+                            self.sink.finish();
+                        }
+                        self.sink.start(TABLE_CELL, start);
+                        open_cell = true;
+                    }
+                    Some(kind) => {
+                        self.sink.token(kind, start, end);
+                        cur = end;
+                    }
+                }
+            }
+            if cur < line_end {
+                self.sink.token(TEXT, cur, line_end);
+            }
+            self.sink.eol();
+            self.i += 1;
+        }
+        if open_cell {
+            self.sink.finish();
+        }
+        self.tables.insert(open.offset, table);
     }
 
     /// Whether `text` ends a paragraph (`StartOfBlockProc`, plus `StartOfListProc` in lists).

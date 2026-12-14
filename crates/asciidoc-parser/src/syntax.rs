@@ -99,6 +99,11 @@ pub enum SyntaxKind {
     CHECKBOX,
     /// A hard line break: the ` +` at the end of a line of inline text.
     HARD_BREAK,
+    /// The spec in front of the separator of a table cell (`2+^a` in `2+^a|`).
+    CELL_SPEC,
+    /// The separator of a table cell: `|` (or the `separator` attribute) in front of the cell,
+    /// or for csv and dsv data the `,` or `:` after it.
+    CELL_SEPARATOR,
 
     // ----------------------------------------------------------------- nodes
     /// The root of a document.
@@ -190,12 +195,16 @@ pub enum SyntaxKind {
     BUTTON,
     /// `menu:name[path]` or `"Menu > Item"` (only with the `experimental` attribute).
     MENU,
+    /// A cell of a table as written: its spec and separator, then its text, which may run
+    /// over several lines. A repeated cell (`3*|x`) is one node; which rows the cells fall
+    /// into is in [`crate::table::Table`].
+    TABLE_CELL,
 }
 
 use SyntaxKind::*;
 
 impl SyntaxKind {
-    const LAST: SyntaxKind = MENU;
+    const LAST: SyntaxKind = TABLE_CELL;
 
     /// Whether this kind is trivia: present in the source, but not part of the content
     /// of the construct it sits in.

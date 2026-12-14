@@ -202,6 +202,51 @@ fn pass_title(blocks: &mut [Value], title: &Value) {
     }
 }
 
+/// The metadata of a table: the attributes Asciidoctor gives it (`Table#initialize`,
+/// `Parser.parse_table`), then those of its attribute lines, which win.
+fn table_metadata(table: &crate::table::Table, delimiter: &str, mut metadata: Value) -> Value {
+    let block = metadata["attributes"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let has_option = |o: &str| {
+        metadata["options"]
+            .as_array()
+            .is_some_and(|options| options.iter().any(|x| x == o))
+    };
+    let mut attributes = Map::new();
+    // `width`, as a percentage from 1 to 100 (0 only when written `0` or `0%`)
+    let pcwidth = match block.get("width").and_then(Value::as_str) {
+        Some(width) => {
+            let n = crate::table::ruby_to_i(width);
+            if (1..=100).contains(&n) || (n == 0 && (width == "0" || width == "0%")) {
+                n
+            } else {
+                100
+            }
+        }
+        None => 100,
+    };
+    attributes.insert("tablepcwidth".into(), json!(pcwidth.to_string()));
+    if has_option("rotate") {
+        attributes.insert("orientation".into(), json!("landscape"));
+    }
+    attributes.insert("colcount".into(), json!(table.colcount.to_string()));
+    attributes.insert("rowcount".into(), json!(table.rows.len().to_string()));
+    attributes.extend(block);
+    // the format the delimiter implies (`Parser.next_block`)
+    if !delimiter.starts_with(['|', '!']) && !attributes.contains_key("format") {
+        let format = if delimiter.starts_with(',') {
+            "csv"
+        } else {
+            "dsv"
+        };
+        attributes.insert("format".into(), json!(format));
+    }
+    metadata["attributes"] = Value::Object(attributes);
+    metadata
+}
+
 /// Lowers a parsed document to its ASG.
 pub fn document(parse: &crate::Parse) -> Value {
     let doc = ast::Document::cast(parse.syntax()).expect("a DOCUMENT node");
@@ -215,6 +260,7 @@ pub fn document(parse: &crate::Parse) -> Value {
         footnotes: Default::default(),
         callouts: Default::default(),
         authors: parse.authors.clone(),
+        tables: Some(&parse.tables),
     };
     lx.document(&doc)
 }
@@ -231,6 +277,7 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         footnotes: Default::default(),
         callouts: Default::default(),
         authors: Vec::new(),
+        tables: None,
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
@@ -254,6 +301,8 @@ struct Lowering<'s> {
     callouts: std::cell::RefCell<Callouts>,
     /// `Parse::authors`.
     authors: Vec<crate::Author>,
+    /// `Parse::tables`.
+    tables: Option<&'s std::collections::HashMap<usize, crate::table::Table>>,
 }
 
 /// The callouts of the document, as Asciidoctor's `Callouts` registers them: by callout list,
@@ -665,6 +714,7 @@ impl Lowering<'_> {
                     set(&mut out, "variant", json!(variant.to_lowercase()));
                 }
                 match d.verbatim() {
+                    _ if name == "table" => {}
                     Some(v) => {
                         let callouts = matches!(name, "listing" | "literal");
                         set(
@@ -780,6 +830,18 @@ impl Lowering<'_> {
                     attributes.insert("default-alt".into(), json!(alt));
                 }
             }
+        }
+        if let Block::Delimited(d) = block
+            && let Some(delimiter) = d.delimiter()
+            && let Some(table) = self
+                .tables
+                .and_then(|t| t.get(&usize::from(delimiter.text_range().start())))
+        {
+            metadata = Some(table_metadata(
+                table,
+                delimiter.text(),
+                metadata.unwrap_or_else(|| json!({ "attributes": {}, "options": [], "roles": [] })),
+            ));
         }
         if let Block::List(l) = block
             && l.variant() == Some(ast::ListVariant::Ordered)
@@ -1350,6 +1412,7 @@ impl Lowering<'_> {
             footnotes: std::cell::RefCell::new(self.footnotes.take()),
             callouts: Default::default(),
             authors: Vec::new(),
+            tables: None,
         };
         let mut values = lx.inlines(&root.inlines());
         self.footnotes.replace(lx.footnotes.take());

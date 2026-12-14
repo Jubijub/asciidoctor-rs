@@ -31,6 +31,7 @@ pub mod preprocessor;
 mod sink;
 pub mod subs;
 pub mod syntax;
+pub mod table;
 
 pub use attributes::Attributes;
 pub use header::Author;

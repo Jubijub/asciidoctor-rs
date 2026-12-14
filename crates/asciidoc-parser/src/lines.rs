@@ -269,7 +269,7 @@ impl DelimiterKind {
 }
 
 /// Whether a block of this context (see [`DelimiterKind::block_context`]) holds raw lines
-/// rather than blocks. Tables count, until they are parsed.
+/// rather than blocks. Tables are split into cells on their own (see [`crate::table`]).
 pub fn is_verbatim_context(context: &str) -> bool {
     !matches!(
         context,
