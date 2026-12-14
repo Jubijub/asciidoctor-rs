@@ -267,8 +267,11 @@ Asciidoctor has no inline AST.
 Inline markup is resolved by regex substitutions that call the converter for
 each inline node and splice the result into the text.
 The adapters register a converter backend, `tck-asg`, whose inline handlers emit
-a private-use marker (`U+E000 <index> U+E001 <children> U+E002`) instead of HTML.
+a private-use marker (`<U+E000 <index> U+E001> <children> <U+E002>`) instead of HTML.
 The index points into a table of ASG nodes kept by the converter.
+The `<` and `>` stand for those of the HTML tags, since the substitutions that run later
+(replacements, macros) depend on them: a URL ends before a `<`, and an email address after a
+`>` is not linked (it is the text of a link already).
 After substitution, the marked-up string is parsed back into a tree of ASG inlines.
 
 === Information Asciidoctor discards
@@ -337,6 +340,7 @@ so treat the adapter output for them as best-effort:
   `&lt;`, `&gt;`, `&amp;` and the numeric character references (from replacements, for example
   `&#8217;` for an apostrophe, or written in the source) are decoded; other named references
   are left as they are.
+  So are the targets of links and cross references (`&amp;` in a URL is `&`).
 * Inline nodes with no ASG definition are flattened to their text.
   This covers anchors, footnotes, kbd, menu, button, inline images, and superscript/subscript.
   Curved quotes keep their quotation marks (`“a”`), as in HTML.

@@ -1,0 +1,736 @@
+//! Links, email addresses and cross references (`sub_macros` in `substitutors.rb`).
+//!
+//! Asciidoctor finds them with regular expressions over the text the earlier substitutions
+//! produced: special characters escaped (`<` is `&lt;`), spans turned into HTML tags,
+//! attribute references replaced by their values. Each kind of macro is a `gsub` of its own,
+//! over the output of the previous one, in this order: URLs (`InlineLinkRx`), `link:` and
+//! `mailto:` macros (`InlineLinkMacroRx`), email addresses (`InlineEmailRx`), cross
+//! references (`InlineXrefMacroRx`).
+//!
+//! Each pass here scans a [`View`] of the atoms: the characters Asciidoctor's regular
+//! expression would see. A match becomes a macro atom only when it starts and ends on atom
+//! boundaries, and its target holds only characters and attribute references; otherwise it
+//! is left as text (Asciidoctor would then produce badly nested HTML, or a link from part of
+//! an attribute value, which a syntax tree cannot hold).
+//!
+//! NOTE: the view leaves out the replacements (`--`, `(C)`, ...), which Asciidoctor applies
+//! before the macros.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use super::{Atom, MacroAtom, PASSES, PartAtom};
+use crate::lines::is_word_char;
+use crate::syntax::SyntaxKind::{self, *};
+
+/// Finds the macros in `atoms`. `text` is the parsed text, `values` the values of its
+/// attribute references.
+pub(super) fn run(
+    mut atoms: Vec<Atom>,
+    text: &str,
+    values: &HashMap<usize, String>,
+    escapes: &mut Vec<usize>,
+) -> Vec<Atom> {
+    let cx = Cx { text, values };
+    for matcher in [url as Matcher, link_macro, email, xref] {
+        atoms = pass(atoms, matcher, &cx, escapes);
+    }
+    atoms
+}
+
+struct Cx<'a> {
+    text: &'a str,
+    values: &'a HashMap<usize, String>,
+}
+
+/// Tries a regular expression at a position of the view; returns where the match ends and
+/// what to do with it.
+type Matcher = fn(&Scan<'_>, usize) -> Option<(usize, Outcome)>;
+
+enum Outcome {
+    /// Leave the match as it is.
+    Keep,
+    /// Drop the escaping backslash at this view index; the rest stays text.
+    Escape(usize),
+    /// Replace the atoms of this view range with a macro.
+    Macro(Range<usize>, Build),
+}
+
+/// The characters a regular expression sees, with the atom each comes from.
+struct View {
+    chars: Vec<char>,
+    atom: Vec<usize>,
+    /// The view index where each atom starts, and the length of the view at the end.
+    starts: Vec<usize>,
+}
+
+impl View {
+    fn new(atoms: &[Atom], cx: &Cx<'_>) -> Self {
+        let mut view = View {
+            chars: Vec::new(),
+            atom: Vec::new(),
+            starts: Vec::with_capacity(atoms.len() + 1),
+        };
+        for (k, atom) in atoms.iter().enumerate() {
+            view.starts.push(view.chars.len());
+            match atom {
+                Atom::Ch(_, c) | Atom::Edge(c) => view.push(k, c.encode_utf8(&mut [0; 4]), true),
+                // what Asciidoctor puts in the text for a span: tags, or character references
+                Atom::Span(s) if PASSES[s.pass].entities => view.push(k, "&;", false),
+                Atom::Span(_) | Atom::Macro(_) => view.push(k, "<>", false),
+                Atom::Ref(r) => match cx.values.get(&r.start) {
+                    Some(v) => view.push(k, v, true),
+                    None => view.push(k, &cx.text[r.clone()], true),
+                },
+            }
+        }
+        view.starts.push(view.chars.len());
+        view
+    }
+
+    /// Appends the characters of atom `k`, with `<`, `>` and `&` as character references if
+    /// `escape`.
+    fn push(&mut self, k: usize, s: &str, escape: bool) {
+        for c in s.chars() {
+            let escaped = match c {
+                '<' if escape => "&lt;",
+                '>' if escape => "&gt;",
+                '&' if escape => "&amp;",
+                _ => {
+                    self.chars.push(c);
+                    self.atom.push(k);
+                    continue;
+                }
+            };
+            for e in escaped.chars() {
+                self.chars.push(e);
+                self.atom.push(k);
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.chars.len()
+    }
+
+    fn at(&self, i: usize) -> Option<char> {
+        self.chars.get(i).copied()
+    }
+
+    fn starts_with(&self, i: usize, s: &str) -> bool {
+        (i..).zip(s.chars()).all(|(k, c)| self.at(k) == Some(c))
+    }
+
+    /// The atom at view index `i` (or the number of atoms at the end).
+    fn atom_at(&self, i: usize) -> usize {
+        self.atom.get(i).copied().unwrap_or(self.starts.len() - 1)
+    }
+
+    fn is_boundary(&self, i: usize) -> bool {
+        i == self.len() || self.starts[self.atom[i]] == i
+    }
+
+    /// The atoms of a view range that starts and ends on atom boundaries.
+    fn atoms(&self, r: &Range<usize>) -> Option<Range<usize>> {
+        (self.is_boundary(r.start) && self.is_boundary(r.end))
+            .then(|| self.atom_at(r.start)..self.atom_at(r.end))
+    }
+}
+
+/// `\s`
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
+}
+
+/// `\p{Blank}`
+fn is_blank(c: char) -> bool {
+    c == ' ' || c == '\t'
+}
+
+struct Scan<'a> {
+    view: &'a View,
+    atoms: &'a [Atom],
+}
+
+impl Scan<'_> {
+    fn at(&self, i: usize) -> Option<char> {
+        self.view.at(i)
+    }
+
+    fn is(&self, i: usize, pred: impl Fn(char) -> bool) -> bool {
+        self.at(i).is_some_and(pred)
+    }
+
+    fn starts_with(&self, i: usize, s: &str) -> bool {
+        self.view.starts_with(i, s)
+    }
+
+    /// `(|.*?[^\\])\]` from `i` (after the `[`): the text, and where the match ends.
+    fn bracket_text(&self, i: usize) -> Option<(Range<usize>, usize)> {
+        if self.at(i) == Some(']') {
+            return Some((i..i, i + 1));
+        }
+        (i + 1..self.view.len())
+            .find(|&j| self.at(j) == Some(']') && self.at(j - 1) != Some('\\'))
+            .map(|j| (i..j, j + 1))
+    }
+
+    fn new_build(&self, kind: SyntaxKind) -> Build {
+        Build {
+            kind,
+            parts: Vec::new(),
+            escapes: Vec::new(),
+            ok: true,
+        }
+    }
+}
+
+/// A macro being put together from view ranges.
+struct Build {
+    kind: SyntaxKind,
+    parts: Vec<PartAtom>,
+    escapes: Vec<usize>,
+    /// Cleared when a part does not fall on atom boundaries, or holds what it may not.
+    ok: bool,
+}
+
+impl Build {
+    fn atoms<'a>(&mut self, scan: &Scan<'a>, r: &Range<usize>) -> &'a [Atom] {
+        match scan.view.atoms(r) {
+            Some(a)
+                if !scan.atoms[a.clone()]
+                    .iter()
+                    .any(|x| matches!(x, Atom::Edge(_))) =>
+            {
+                &scan.atoms[a]
+            }
+            _ => {
+                self.ok = false;
+                &[]
+            }
+        }
+    }
+
+    fn token(&mut self, scan: &Scan<'_>, kind: SyntaxKind, r: Range<usize>) {
+        if r.is_empty() {
+            return;
+        }
+        let atoms = self.atoms(scan, &r);
+        if let (Some(first), Some(last)) = (atoms.first(), atoms.last()) {
+            self.parts
+                .push(PartAtom::Token(kind, first.offset()..last.end()));
+        }
+    }
+
+    /// The macro name and the target. A name that comes from an attribute value
+    /// (`:base: link:` ... `{base}file.html[text]`, or `{url}[text]` with `:url: link:path`)
+    /// is part of the target, which then starts with it.
+    fn name_and_target(&mut self, scan: &Scan<'_>, name: Range<usize>, target: Range<usize>) {
+        let atoms = scan.view.atoms(&name);
+        let plain = atoms.is_some_and(|a| {
+            scan.atoms[a]
+                .iter()
+                .all(|atom| matches!(atom, Atom::Ch(..)))
+        });
+        if plain {
+            self.token(scan, MACRO_NAME, name);
+            self.target(scan, target);
+        } else {
+            self.target(scan, name.start..target.end);
+        }
+    }
+
+    /// The target: runs of characters and attribute references.
+    fn target(&mut self, scan: &Scan<'_>, r: Range<usize>) {
+        for atom in self.atoms(scan, &r) {
+            match atom {
+                Atom::Ch(o, c) => match self.parts.last_mut() {
+                    Some(PartAtom::Token(MACRO_TARGET, t)) if t.end == *o => {
+                        t.end = o + c.len_utf8();
+                    }
+                    _ => self
+                        .parts
+                        .push(PartAtom::Token(MACRO_TARGET, *o..o + c.len_utf8())),
+                },
+                Atom::Ref(r) => self.parts.push(PartAtom::Ref(r.clone())),
+                _ => self.ok = false,
+            }
+        }
+    }
+
+    /// The text of the link. `\]` is `]` in it, if `unescape`.
+    fn text(&mut self, scan: &Scan<'_>, r: Range<usize>, unescape: bool) {
+        if r.is_empty() {
+            return;
+        }
+        let atoms = self.atoms(scan, &r);
+        let mut children = Vec::with_capacity(atoms.len());
+        for (k, atom) in atoms.iter().enumerate() {
+            if unescape && atom.is('\\') && atoms.get(k + 1).is_some_and(|a| a.is(']')) {
+                self.escapes.push(atom.offset());
+            } else {
+                children.push(atom.clone());
+            }
+        }
+        if let (Some(first), Some(last)) = (atoms.first(), atoms.last()) {
+            self.parts
+                .push(PartAtom::Text(first.offset()..last.end(), children));
+        }
+    }
+
+    /// `[text]` at `l`, `text` and the `]` at `text.end`. The text becomes the link text, or
+    /// when it holds attributes (`split` is in it: `=`, or `,` for `mailto:`) the first
+    /// positional attribute does; a trailing `^` (`window=_blank`) is not text if `caret`.
+    fn bracket(&mut self, scan: &Scan<'_>, l: usize, text: Range<usize>, split: char, caret: bool) {
+        self.token(scan, L_BRACKET, l..l + 1);
+        let mut value = text.clone();
+        if (text.clone()).any(|i| scan.at(i) == Some(split)) {
+            value = first_positional(&scan.view.chars, text.clone()).unwrap_or(text.end..text.end);
+        }
+        if caret && !value.is_empty() && scan.at(value.end - 1) == Some('^') {
+            value.end -= 1;
+        }
+        let value = if value.is_empty() {
+            text.end..text.end
+        } else {
+            value
+        };
+        self.token(scan, ATTRLIST, text.start..value.start);
+        self.text(scan, value.clone(), true);
+        self.token(scan, ATTRLIST, value.end..text.end);
+        self.token(scan, R_BRACKET, text.end..text.end + 1);
+    }
+
+    fn done(self, range: Range<usize>) -> Outcome {
+        if self.ok {
+            Outcome::Macro(range, self)
+        } else {
+            Outcome::Keep
+        }
+    }
+}
+
+/// The value of the first entry of an attribute list (`AttributeList`), if it is a
+/// positional one: quoted, or up to the next comma.
+fn first_positional(chars: &[char], r: Range<usize>) -> Option<Range<usize>> {
+    let mut i = r.start;
+    while i < r.end && is_blank(chars[i]) {
+        i += 1;
+    }
+    if i == r.end {
+        return None;
+    }
+    if let q @ ('"' | '\'') = chars[i]
+        && let Some(j) = (i + 1..r.end).find(|&j| chars[j] == q && chars[j - 1] != '\\')
+    {
+        return Some(i + 1..j);
+    }
+    let end = (i..r.end).find(|&j| chars[j] == ',').unwrap_or(r.end);
+    let mut value_end = end;
+    while value_end > i && is_blank(chars[value_end - 1]) {
+        value_end -= 1;
+    }
+    if let Some(eq) = (i..value_end).find(|&j| chars[j] == '=') {
+        let mut name_end = eq;
+        while name_end > i && is_blank(chars[name_end - 1]) {
+            name_end -= 1;
+        }
+        if name_end > i
+            && chars[i..name_end]
+                .iter()
+                .all(|&c| is_word_char(c) || c == '-')
+        {
+            return None;
+        }
+    }
+    (value_end > i).then_some(i..value_end)
+}
+
+/// Runs one macro pass over `atoms`, and over the content of their spans and macros.
+fn pass(atoms: Vec<Atom>, matcher: Matcher, cx: &Cx<'_>, escapes: &mut Vec<usize>) -> Vec<Atom> {
+    let mut nested = |children: Vec<Atom>, before: char, after: char| {
+        let mut with_edges = Vec::with_capacity(children.len() + 2);
+        with_edges.push(Atom::Edge(before));
+        with_edges.extend(children);
+        with_edges.push(Atom::Edge(after));
+        pass(with_edges, matcher, cx, escapes)
+            .into_iter()
+            .filter(|a| !matches!(a, Atom::Edge(_)))
+            .collect::<Vec<_>>()
+    };
+    let atoms: Vec<Atom> = atoms
+        .into_iter()
+        .map(|atom| match atom {
+            Atom::Span(mut s) => {
+                let (before, after) = if PASSES[s.pass].entities {
+                    (';', '&')
+                } else {
+                    ('>', '<')
+                };
+                s.children = nested(std::mem::take(&mut s.children), before, after);
+                Atom::Span(s)
+            }
+            Atom::Macro(mut m) => {
+                for part in &mut m.parts {
+                    if let PartAtom::Text(_, children) = part {
+                        *children = nested(std::mem::take(children), '>', '<');
+                    }
+                }
+                Atom::Macro(m)
+            }
+            atom => atom,
+        })
+        .collect();
+
+    let view = View::new(&atoms, cx);
+    let scan = Scan {
+        view: &view,
+        atoms: &atoms,
+    };
+    let mut found = Vec::new();
+    let mut p = 0;
+    while p < view.len() {
+        match matcher(&scan, p) {
+            Some((end, outcome)) => {
+                p = end.max(p + 1);
+                match outcome {
+                    Outcome::Keep => {}
+                    Outcome::Escape(i) if view.is_boundary(i) => found.push((i..i + 1, None)),
+                    Outcome::Escape(_) => {}
+                    Outcome::Macro(r, build) => found.push((r, Some(build))),
+                }
+            }
+            None => p += 1,
+        }
+    }
+    if found.is_empty() {
+        return atoms;
+    }
+
+    let mut out = Vec::with_capacity(atoms.len());
+    let mut iter = atoms.into_iter().enumerate().peekable();
+    for (r, build) in found {
+        let (first, end) = (view.atom_at(r.start), view.atom_at(r.end));
+        while iter.peek().is_some_and(|(k, _)| *k < first) {
+            out.push(iter.next().unwrap().1);
+        }
+        match build {
+            None => {
+                let (_, backslash) = iter.next().unwrap();
+                escapes.push(backslash.offset());
+            }
+            Some(build) => {
+                iter.by_ref().take(end - first).for_each(drop);
+                escapes.extend(build.escapes);
+                out.push(Atom::Macro(Box::new(MacroAtom {
+                    kind: build.kind,
+                    parts: build.parts,
+                })));
+            }
+        }
+    }
+    out.extend(iter.map(|(_, atom)| atom));
+    out
+}
+
+/// `\\?(?:https?|file|ftp|irc)://` at `i`; returns where it ends.
+fn scheme(scan: &Scan<'_>, i: usize) -> Option<usize> {
+    let s = i + usize::from(scan.at(i) == Some('\\'));
+    ["https", "http", "file", "ftp", "irc"]
+        .iter()
+        .find(|name| scan.starts_with(s, name) && scan.starts_with(s + name.len(), "://"))
+        .map(|name| s + name.len() + 3)
+}
+
+/// The prefix group of `InlineLinkRx`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    /// `^`, a blank or one of `>()[];`.
+    Other,
+    /// `link:`
+    Link,
+    /// `"` or `'`
+    Quote,
+    /// `&lt;` (`<`), escaped or not.
+    Lt { escaped: bool },
+}
+
+/// `InlineLinkRx`: a URL, `link:` followed by a URL, `<url>`, each with an optional
+/// `[text]`.
+///
+/// ```text
+/// (^|link:|\p{Blank}|\\?&lt;()|[>\(\)\[\];"'])(\\?(?:https?|file|ftp|irc)://)
+/// (?:([^\s\[\]]+)\[(|.*?[^\\])\]|\2([^\s]+?)&gt;|([^\s\[\]<]*([^\s,.?!\[\]<\)])))
+/// ```
+fn url(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let mut prefixes: Vec<(Range<usize>, Prefix)> = Vec::with_capacity(2);
+    if p == 0 || scan.at(p - 1) == Some('\n') {
+        prefixes.push((p..p, Prefix::Other));
+    }
+    if scan.starts_with(p, "link:") {
+        prefixes.push((p..p + 5, Prefix::Link));
+    }
+    match scan.at(p)? {
+        c if is_blank(c) => prefixes.push((p..p + 1, Prefix::Other)),
+        '\\' if scan.starts_with(p + 1, "&lt;") => {
+            prefixes.push((p..p + 5, Prefix::Lt { escaped: true }))
+        }
+        '&' if scan.starts_with(p, "&lt;") => {
+            prefixes.push((p..p + 4, Prefix::Lt { escaped: false }))
+        }
+        '>' | '(' | ')' | '[' | ']' | ';' => prefixes.push((p..p + 1, Prefix::Other)),
+        '"' | '\'' => prefixes.push((p..p + 1, Prefix::Quote)),
+        _ => {}
+    }
+    for (prefix, kind) in prefixes {
+        let s = prefix.end;
+        let Some(b) = scheme(scan, s) else { continue };
+        let escaped_scheme = scan.at(s) == Some('\\');
+        let lt = matches!(kind, Prefix::Lt { .. });
+
+        // `([^\s\[\]]+)\[(|.*?[^\\])\]`
+        let mut k = b;
+        while scan.is(k, |c| !is_space(c) && c != '[' && c != ']') {
+            k += 1;
+        }
+        if k > b
+            && scan.at(k) == Some('[')
+            && let Some((text, end)) = scan.bracket_text(k + 1)
+        {
+            if escaped_scheme {
+                return Some((end, Outcome::Escape(s)));
+            }
+            let mut build = scan.new_build(LINK);
+            let start = if kind == Prefix::Link {
+                build.name_and_target(scan, prefix.clone(), s..k);
+                prefix.start
+            } else {
+                build.target(scan, s..k);
+                s
+            };
+            build.bracket(scan, k, text, '=', true);
+            return Some((end, build.done(start..end)));
+        }
+
+        // `\2([^\s]+?)&gt;`, after `&lt;`
+        if lt {
+            let mut e = b + 1;
+            let mut angle = None;
+            while e <= scan.view.len() && !scan.is(e - 1, is_space) {
+                if scan.starts_with(e, "&gt;") {
+                    angle = Some(e);
+                    break;
+                }
+                e += 1;
+            }
+            if let Some(e) = angle {
+                let end = e + 4;
+                return Some(match kind {
+                    Prefix::Lt { escaped: true } => (end, Outcome::Escape(prefix.start)),
+                    _ if escaped_scheme => (end, Outcome::Escape(s)),
+                    _ => {
+                        let mut build = scan.new_build(LINK);
+                        build.token(scan, ANGLE, prefix.clone());
+                        build.target(scan, s..e);
+                        build.token(scan, ANGLE, e..end);
+                        (end, build.done(prefix.start..end))
+                    }
+                });
+            }
+        }
+
+        // `([^\s\[\]<]*([^\s,.?!\[\]<\)]))`
+        let mut k = b;
+        while scan.is(k, |c| !is_space(c) && !matches!(c, '[' | ']' | '<')) {
+            k += 1;
+        }
+        let Some(last) = (b..k)
+            .rev()
+            .find(|&e| !scan.is(e, |c| matches!(c, ',' | '.' | '?' | '!' | ')')))
+        else {
+            continue;
+        };
+        let end = last + 1;
+        return Some(match kind {
+            Prefix::Lt { escaped: true } => (end, Outcome::Escape(prefix.start)),
+            _ if escaped_scheme => (end, Outcome::Escape(s)),
+            // `<url` without `>`; `link:` without brackets; a URL in quotes
+            Prefix::Lt { .. } | Prefix::Link | Prefix::Quote => (end, Outcome::Keep),
+            Prefix::Other => {
+                // a trailing `;` or `:` (and a `)` before it) is not part of the URL
+                let mut target_end = end;
+                if matches!(scan.at(last), Some(';' | ':')) {
+                    target_end -= 1;
+                    if scan.at(target_end - 1) == Some(')') {
+                        target_end -= 1;
+                    }
+                    if target_end == b {
+                        return Some((end, Outcome::Keep));
+                    }
+                }
+                let mut build = scan.new_build(LINK);
+                build.target(scan, s..target_end);
+                (end, build.done(s..target_end))
+            }
+        });
+    }
+    None
+}
+
+/// `InlineLinkMacroRx`: `link:target[text]`, `mailto:address[text]`.
+///
+/// ```text
+/// \\?(?:link|(mailto)):(|[^:\s\[][^\s\[]*)\[(|.*?[^\\])\]
+/// ```
+fn link_macro(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    let name = ["link:", "mailto:"]
+        .into_iter()
+        .find(|n| scan.starts_with(q, n))?;
+    let t = q + name.len();
+    let mut l = t;
+    if scan.at(t) != Some('[') {
+        if !scan.is(t, |c| c != ':' && !is_space(c)) {
+            return None;
+        }
+        l = t + 1;
+        while scan.is(l, |c| !is_space(c) && c != '[') {
+            l += 1;
+        }
+        if scan.at(l) != Some('[') {
+            return None;
+        }
+    }
+    let (text, end) = scan.bracket_text(l + 1)?;
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    let mut build = scan.new_build(LINK);
+    build.name_and_target(scan, q..t, t..l);
+    let split = if name == "mailto:" { ',' } else { '=' };
+    build.bracket(scan, l, text, split, true);
+    Some((end, build.done(p..end)))
+}
+
+/// `InlineEmailRx`: an email address.
+///
+/// ```text
+/// ([\\>:/])?\p{Word}(?:&amp;|[\p{Word}\-.%+])*@\p{Alnum}[\p{Alnum}_\-.]*\.[a-zA-Z]{2,5}\b
+/// ```
+fn email(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    if let Some(c @ ('\\' | '>' | ':' | '/')) = scan.at(p)
+        && let Some(end) = address(scan, p + 1)
+    {
+        // an address after `>`, `:` or `/` (a link's text, a URL, `mailto:`) stays as it is
+        return Some((
+            end,
+            if c == '\\' {
+                Outcome::Escape(p)
+            } else {
+                Outcome::Keep
+            },
+        ));
+    }
+    let end = address(scan, p)?;
+    let mut build = scan.new_build(LINK);
+    build.target(scan, p..end);
+    Some((end, build.done(p..end)))
+}
+
+/// The part of `InlineEmailRx` after the group, at `i`; returns where it ends.
+fn address(scan: &Scan<'_>, i: usize) -> Option<usize> {
+    if !scan.is(i, is_word_char) {
+        return None;
+    }
+    let mut k = i + 1;
+    loop {
+        if scan.starts_with(k, "&amp;") {
+            k += 5;
+        } else if scan.is(k, |c| is_word_char(c) || matches!(c, '-' | '.' | '%' | '+')) {
+            k += 1;
+        } else {
+            break;
+        }
+    }
+    if scan.at(k) != Some('@') || !scan.is(k + 1, char::is_alphanumeric) {
+        return None;
+    }
+    let mut m = k + 2;
+    while scan.is(m, |c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        m += 1;
+    }
+    // `[\p{Alnum}_\-.]*` gives back characters until `\.[a-zA-Z]{2,5}\b` matches
+    for dot in (k + 2..=m).rev() {
+        if scan.at(dot) != Some('.') {
+            continue;
+        }
+        let letters = (dot + 1..)
+            .take(5)
+            .take_while(|&j| scan.is(j, |c| c.is_ascii_alphabetic()))
+            .count();
+        for n in (2..=letters).rev() {
+            if !scan.is(dot + 1 + n, is_word_char) {
+                return Some(dot + 1 + n);
+            }
+        }
+    }
+    None
+}
+
+/// `InlineXrefMacroRx`: `<<id>>`, `<<id,text>>`, `xref:id[text]`.
+///
+/// ```text
+/// \\?(?:&lt;&lt;([\p{Word}#/.:{].*?)&gt;&gt;|xref:([\p{Word}#/.:{].*?)\[(?:\]|(.*?[^\\])\]))
+/// ```
+fn xref(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    let first = |i: usize| {
+        scan.is(i, |c| {
+            is_word_char(c) || matches!(c, '#' | '/' | '.' | ':' | '{')
+        })
+    };
+    if scan.starts_with(q, "&lt;&lt;") && first(q + 8) {
+        let f = q + 8;
+        let e = (f + 1..scan.view.len()).find(|&e| scan.starts_with(e, "&gt;&gt;"))?;
+        let end = e + 8;
+        if q > p {
+            return Some((end, Outcome::Escape(p)));
+        }
+        let mut build = scan.new_build(XREF);
+        build.token(scan, ANGLE, q..f);
+        match (f..e).find(|&k| scan.at(k) == Some(',')) {
+            Some(comma) => {
+                build.target(scan, f..comma);
+                build.token(scan, COMMA, comma..comma + 1);
+                let mut ws = comma + 1;
+                while ws < e && scan.is(ws, |c| c.is_whitespace() || c == '\0') {
+                    ws += 1;
+                }
+                build.token(scan, WHITESPACE, comma + 1..ws);
+                build.text(scan, ws..e, false);
+            }
+            None => build.target(scan, f..e),
+        }
+        build.token(scan, ANGLE, e..end);
+        return Some((end, build.done(p..end)));
+    }
+    if scan.starts_with(q, "xref:") && first(q + 5) {
+        let f = q + 5;
+        for e in f + 1..scan.view.len() {
+            if scan.at(e) != Some('[') {
+                continue;
+            }
+            let Some((text, end)) = scan.bracket_text(e + 1) else {
+                break;
+            };
+            if q > p {
+                return Some((end, Outcome::Escape(p)));
+            }
+            let mut build = scan.new_build(XREF);
+            build.name_and_target(scan, q..f, f..e);
+            build.bracket(scan, e, text, '=', false);
+            return Some((end, build.done(p..end)));
+        }
+    }
+    None
+}

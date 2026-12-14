@@ -589,6 +589,94 @@ pub enum Inline {
     Span(Span),
     /// An attribute reference (`{name}`).
     Reference(SyntaxToken),
+    /// A link or a cross reference.
+    Macro(InlineMacro),
+}
+
+/// A link (`LINK`) or cross reference (`XREF`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct InlineMacro(SyntaxNode);
+
+impl AstNode for InlineMacro {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        matches!(kind, LINK | XREF)
+    }
+    fn cast(node: SyntaxNode) -> Option<Self> {
+        Self::can_cast(node.kind()).then(|| Self(node))
+    }
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+impl InlineMacro {
+    pub fn is_xref(&self) -> bool {
+        self.0.kind() == XREF
+    }
+
+    /// `link:`, `mailto:` or `xref:`.
+    pub fn name(&self) -> Option<SyntaxToken> {
+        token(&self.0, MACRO_NAME)
+    }
+
+    /// The tokens of the target: `MACRO_TARGET`s and `ATTRIBUTE_REFERENCE`s, and the
+    /// `NEWLINE`s of a target over more than one line (trivia left out).
+    pub fn target(&self) -> Vec<SyntaxToken> {
+        let is_target = |t: &SyntaxToken| matches!(t.kind(), MACRO_TARGET | ATTRIBUTE_REFERENCE);
+        let tokens: Vec<SyntaxToken> = self
+            .0
+            .children_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .filter(|t| !t.kind().is_trivia())
+            .skip_while(|t| !is_target(t))
+            .take_while(|t| is_target(t) || t.kind() == NEWLINE)
+            .collect();
+        let end = tokens.iter().rposition(is_target).map_or(0, |k| k + 1);
+        tokens[..end].to_vec()
+    }
+
+    /// The text of the link, if it has some.
+    pub fn text(&self) -> Option<LinkText> {
+        child(&self.0)
+    }
+
+    /// What is between the brackets of a macro (`link:target[...]`), if it has brackets.
+    pub fn bracket_content(&self) -> Option<String> {
+        let elements: Vec<SyntaxElement> = self.0.children_with_tokens().collect();
+        let open = elements.iter().position(|e| e.kind() == L_BRACKET)?;
+        let close = elements.iter().rposition(|e| e.kind() == R_BRACKET)?;
+        Some(
+            elements[open + 1..close]
+                .iter()
+                .map(|e| match e {
+                    SyntaxElement::Node(n) => n.text().to_string(),
+                    SyntaxElement::Token(t) => t.text().to_owned(),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The text of a link or cross reference.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LinkText(SyntaxNode);
+
+impl AstNode for LinkText {
+    fn can_cast(kind: SyntaxKind) -> bool {
+        kind == LINK_TEXT
+    }
+    fn cast(node: SyntaxNode) -> Option<Self> {
+        Self::can_cast(node.kind()).then(|| Self(node))
+    }
+    fn syntax(&self) -> &SyntaxNode {
+        &self.0
+    }
+}
+
+impl LinkText {
+    pub fn inlines(&self) -> Vec<Inline> {
+        collect_inlines(&self.0)
+    }
 }
 
 /// An inline span (strong, emphasis, code, mark).
@@ -696,8 +784,10 @@ fn collect_inlines(node: &SyntaxNode) -> Vec<Inline> {
     for element in node.children_with_tokens() {
         match element {
             SyntaxElement::Node(n) => {
-                if let Some(span) = Span::cast(n) {
+                if let Some(span) = Span::cast(n.clone()) {
                     out.push(Inline::Span(span));
+                } else if let Some(m) = InlineMacro::cast(n) {
+                    out.push(Inline::Macro(m));
                 }
             }
             SyntaxElement::Token(t) if t.kind() == ATTRIBUTE_REFERENCE => {

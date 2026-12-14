@@ -17,9 +17,15 @@
 //! Attribute references (`{name}`) are found after the quote passes, as Asciidoctor
 //! substitutes them after quotes: an attribute value is never parsed for spans.
 //!
-//! NOTE: not handled yet: passthroughs, macros, hard line breaks.
+//! Macros (links, email addresses, cross references) are found last, in `macros.rs`: they
+//! see the values of the attribute references.
+//!
+//! NOTE: not handled yet: passthroughs, the other macros, hard line breaks.
 //! Replacements are applied to the text of the ASG (`subs.rs`).
 
+mod macros;
+
+use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::lines::is_word_char;
@@ -34,6 +40,35 @@ pub enum Inline {
     /// An attribute reference, braces included: `{name}`, `{set:name:value}`,
     /// `{counter:name}`.
     Reference(Range<usize>),
+    /// A link or a cross reference.
+    Macro(Macro),
+}
+
+/// A link (`LINK`) or cross reference (`XREF`): a URL, a `link:`, `mailto:` or `xref:`
+/// macro, an email address, `<url>` or `<<id,text>>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Macro {
+    pub kind: SyntaxKind,
+    /// The parts, in order and contiguous.
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    /// A token: the macro name, a piece of the target, a bracket, an attribute list...
+    Token(SyntaxKind, Range<usize>),
+    /// An attribute reference in the target.
+    Reference(Range<usize>),
+    /// The text of the link (`LINK_TEXT`).
+    Text(Range<usize>, Vec<Inline>),
+}
+
+impl Part {
+    pub fn range(&self) -> Range<usize> {
+        match self {
+            Part::Token(_, r) | Part::Reference(r) | Part::Text(r, _) => r.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +91,10 @@ impl Inline {
             Inline::Text(r) => r.clone(),
             Inline::Span(s) => s.attrlist.as_ref().map_or(s.open.start, |a| a.start)..s.close.end,
             Inline::Reference(r) => r.clone(),
+            Inline::Macro(m) => {
+                m.parts.first().map_or(0, |p| p.range().start)
+                    ..m.parts.last().map_or(0, |p| p.range().end)
+            }
         }
     }
 }
@@ -66,6 +105,8 @@ pub struct Parsed {
     pub inlines: Vec<Inline>,
     /// Offsets of the backslashes that escape markup; they are not part of the text.
     pub escapes: Vec<usize>,
+    /// The values of the attribute references that resolve, by offset.
+    pub values: HashMap<usize, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +118,29 @@ enum Atom {
     Edge(char),
     /// An attribute reference.
     Ref(Range<usize>),
+    /// A link or cross reference.
+    Macro(Box<MacroAtom>),
+}
+
+#[derive(Debug, Clone)]
+struct MacroAtom {
+    kind: SyntaxKind,
+    parts: Vec<PartAtom>,
+}
+
+#[derive(Debug, Clone)]
+enum PartAtom {
+    Token(SyntaxKind, Range<usize>),
+    Ref(Range<usize>),
+    Text(Range<usize>, Vec<Atom>),
+}
+
+impl PartAtom {
+    fn range(&self) -> Range<usize> {
+        match self {
+            PartAtom::Token(_, r) | PartAtom::Ref(r) | PartAtom::Text(r, _) => r.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,7 +156,7 @@ impl Atom {
     fn ch(&self) -> Option<char> {
         match self {
             Atom::Ch(_, c) | Atom::Edge(c) => Some(*c),
-            Atom::Span(_) | Atom::Ref(_) => None,
+            Atom::Span(_) | Atom::Ref(_) | Atom::Macro(_) => None,
         }
     }
 
@@ -103,7 +167,7 @@ impl Atom {
             Atom::Ch(_, '&' | '<' | '>') => ';',
             Atom::Ch(_, c) | Atom::Edge(c) => *c,
             Atom::Span(s) if PASSES[s.pass].entities => ';',
-            Atom::Span(_) => '>',
+            Atom::Span(_) | Atom::Macro(_) => '>',
             Atom::Ref(_) => '}',
         }
     }
@@ -117,6 +181,7 @@ impl Atom {
             Atom::Ch(o, _) => *o,
             Atom::Span(s) => s.attrlist.as_ref().map_or(s.open.start, |a| a.start),
             Atom::Ref(r) => r.start,
+            Atom::Macro(m) => m.parts[0].range().start,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -126,6 +191,7 @@ impl Atom {
             Atom::Ch(o, c) => o + c.len_utf8(),
             Atom::Span(s) => s.close.end,
             Atom::Ref(r) => r.end,
+            Atom::Macro(m) => m.parts[m.parts.len() - 1].range().end,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -273,18 +339,27 @@ const PASSES: [Pass; 12] = [
     ),
 ];
 
-/// Parses `text` as inline markup.
-pub fn parse(text: &str) -> Parsed {
+/// Parses `text` as inline markup. `resolve` gives the value of an attribute reference
+/// from what is between its braces; it is called for each reference in order, as a reference
+/// can have effects (`{counter:name}`).
+pub fn parse(text: &str, resolve: &mut dyn FnMut(&str) -> Option<String>) -> Parsed {
     let mut atoms: Vec<Atom> = text.char_indices().map(|(i, c)| Atom::Ch(i, c)).collect();
     let mut escapes = Vec::new();
     for (index, pass) in PASSES.iter().enumerate() {
         atoms = apply(atoms, index, pass, &mut escapes);
     }
-    atoms = references(atoms, &mut escapes);
+    let mut values = HashMap::new();
+    atoms = references(atoms, &mut escapes, &mut |r: Range<usize>| {
+        if let Some(v) = resolve(&text[r.start + 1..r.end - 1]) {
+            values.insert(r.start, v);
+        }
+    });
+    atoms = macros::run(atoms, text, &values, &mut escapes);
     escapes.sort_unstable();
     Parsed {
         inlines: to_inlines(atoms),
         escapes,
+        values,
     }
 }
 
@@ -562,8 +637,13 @@ fn unconstrained_body(atoms: &[Atom], b: usize, pass: &Pass) -> Option<Body> {
 
 /// `AttributeReferenceRx = /(\\)?\{(\p{Word}[\p{Word}-]*|(set|counter2?):.+?)(\\)?\}/`: the
 /// attribute references, in the text and in spans. An escaped one (a backslash before the `{`
-/// or the `}`) is text, without the backslash.
-fn references(atoms: Vec<Atom>, escapes: &mut Vec<usize>) -> Vec<Atom> {
+/// or the `}`) is text, without the backslash. `found` is called for each reference, in
+/// order.
+fn references(
+    atoms: Vec<Atom>,
+    escapes: &mut Vec<usize>,
+    found: &mut dyn FnMut(Range<usize>),
+) -> Vec<Atom> {
     let mut out = Vec::with_capacity(atoms.len());
     let mut i = 0;
     let ch = |k: usize| match atoms.get(k) {
@@ -577,7 +657,14 @@ fn references(atoms: Vec<Atom>, escapes: &mut Vec<usize>) -> Vec<Atom> {
             .then(|| reference_end(&ch, open + 1))
             .flatten()
         else {
-            out.push(atoms[i].clone());
+            out.push(match &atoms[i] {
+                Atom::Span(s) => {
+                    let mut s = s.clone();
+                    s.children = references(std::mem::take(&mut s.children), escapes, found);
+                    Atom::Span(s)
+                }
+                atom => atom.clone(),
+            });
             i += 1;
             continue;
         };
@@ -592,19 +679,13 @@ fn references(atoms: Vec<Atom>, escapes: &mut Vec<usize>) -> Vec<Atom> {
                 }
             }
         } else {
-            out.push(Atom::Ref(atoms[open].offset()..atoms[end - 1].end()));
+            let r = atoms[open].offset()..atoms[end - 1].end();
+            found(r.clone());
+            out.push(Atom::Ref(r));
         }
         i = end;
     }
-    out.into_iter()
-        .map(|atom| match atom {
-            Atom::Span(mut s) => {
-                s.children = references(std::mem::take(&mut s.children), escapes);
-                Atom::Span(s)
-            }
-            atom => atom,
-        })
-        .collect()
+    out
 }
 
 /// The end (after the `}`) of an attribute reference whose name starts at `start`.
@@ -663,6 +744,18 @@ fn to_inlines(atoms: Vec<Atom>) -> Vec<Inline> {
             }
             Atom::Span(s) => out.push(Inline::Span(*s.into_span())),
             Atom::Ref(r) => out.push(Inline::Reference(r)),
+            Atom::Macro(m) => out.push(Inline::Macro(Macro {
+                kind: m.kind,
+                parts: m
+                    .parts
+                    .into_iter()
+                    .map(|p| match p {
+                        PartAtom::Token(kind, r) => Part::Token(kind, r),
+                        PartAtom::Ref(r) => Part::Reference(r),
+                        PartAtom::Text(r, children) => Part::Text(r, to_inlines(children)),
+                    })
+                    .collect(),
+            })),
             Atom::Edge(_) => {}
         }
     }

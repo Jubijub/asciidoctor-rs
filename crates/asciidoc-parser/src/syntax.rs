@@ -57,10 +57,16 @@ pub enum SyntaxKind {
     ATTRLIST,
     /// The `.` that starts a block title.
     DOT,
-    /// The name and `::` of a block macro (`image::`).
+    /// The name and `::` of a block macro (`image::`), or the name and `:` of an inline macro
+    /// (`link:`, `mailto:`, `xref:`).
     MACRO_NAME,
-    /// The target of a block macro.
+    /// The target of a macro, or a piece of it around attribute references. A URL or an
+    /// email address is a target with nothing around it.
     MACRO_TARGET,
+    /// `<` and `>` around a URL, `<<` and `>>` around a cross reference.
+    ANGLE,
+    /// The `,` between the target and the text of `<<id,text>>`.
+    COMMA,
     /// The label of an admonition paragraph (`NOTE:`).
     ADMONITION_LABEL,
     /// A thematic break (`'''`) or page break (`<<<`) line.
@@ -144,12 +150,19 @@ pub enum SyntaxKind {
     SINGLE_QUOTED_SPAN,
     /// The attribute list in front of an inline span (`[.role]*text*`).
     INLINE_ATTRLIST,
+    /// A link: a URL, `<url>`, an email address, or a `link:` or `mailto:` macro, with
+    /// an optional `[text]` (`L_BRACKET`, `ATTRLIST` and `LINK_TEXT`, `R_BRACKET`).
+    LINK,
+    /// A cross reference: `<<id>>`, `<<id,text>>` or `xref:id[text]`.
+    XREF,
+    /// The text of a link or cross reference.
+    LINK_TEXT,
 }
 
 use SyntaxKind::*;
 
 impl SyntaxKind {
-    const LAST: SyntaxKind = INLINE_ATTRLIST;
+    const LAST: SyntaxKind = LINK_TEXT;
 
     /// Whether this kind is trivia: present in the source, but not part of the content
     /// of the construct it sits in.

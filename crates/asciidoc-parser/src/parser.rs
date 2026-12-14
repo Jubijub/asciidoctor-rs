@@ -127,11 +127,12 @@ pub fn parse_inline(src: &str) -> Parse {
     sink.start(INLINE_ROOT, 0);
     if !src.is_empty() {
         let mut attributes = Attributes::with_defaults();
-        emit_inline_content(&mut sink, &[(0, src)], &mut |offset, body| {
-            if let Some(v) = attributes.resolve_reference(body) {
-                reference_values.insert(offset, v);
-            }
-        });
+        emit_inline_content(
+            &mut sink,
+            &[(0, src)],
+            &mut |body| attributes.resolve_reference(body),
+            &mut reference_values,
+        );
     }
     sink.finish();
     Parse {
@@ -377,12 +378,12 @@ impl<'s> Parser<'s> {
     /// effect here.
     fn inline(&mut self, segments: &[(usize, &str)]) {
         let attributes = &mut self.attributes;
-        let values = &mut self.reference_values;
-        emit_inline_content(&mut self.sink, segments, &mut |offset, body| {
-            if let Some(v) = attributes.resolve_reference(body) {
-                values.insert(offset, v);
-            }
-        });
+        emit_inline_content(
+            &mut self.sink,
+            segments,
+            &mut |body| attributes.resolve_reference(body),
+            &mut self.reference_values,
+        );
     }
 
     /// The current `leveloffset`, as `to_i` reads it.
@@ -1488,18 +1489,21 @@ impl<'s> Parser<'s> {
 }
 
 /// Emits inline content made of line segments `(source offset, text)`, joined by line
-/// terminators, as an `INLINES` node.
-/// Emits inline content. `reference` is called for each attribute reference, with the
-/// offset of its token and what is between its braces.
+/// terminators, as an `INLINES` node. `resolve` gives the value of an attribute reference
+/// from what is between its braces; the values go in `values`, by source offset.
 fn emit_inline_content(
     sink: &mut Sink<'_>,
     segments: &[(usize, &str)],
-    reference: &mut dyn FnMut(usize, &str),
+    resolve: &mut dyn FnMut(&str) -> Option<String>,
+    values: &mut HashMap<usize, String>,
 ) {
     let map = TextMap::new(segments);
-    let parsed = inline::parse(&map.text);
     if map.text.is_empty() {
         return;
+    }
+    let parsed = inline::parse(&map.text, resolve);
+    for (offset, value) in parsed.values {
+        values.insert(map.to_source(offset), value);
     }
     sink.start(INLINES, map.to_source(0));
     emit_inlines(
@@ -1509,7 +1513,6 @@ fn emit_inline_content(
         &parsed.inlines,
         0,
         map.text.len(),
-        reference,
     );
     sink.finish();
 }
@@ -1521,7 +1524,6 @@ fn emit_inlines(
     items: &[Inline],
     start: usize,
     end: usize,
-    reference: &mut dyn FnMut(usize, &str),
 ) {
     let mut cur = start;
     for item in items {
@@ -1530,9 +1532,37 @@ fn emit_inlines(
         match item {
             Inline::Text(r) => sink.token(TEXT, map.to_source(r.start), map.to_source(r.end)),
             Inline::Reference(r) => {
-                let offset = map.to_source(r.start);
-                sink.token(ATTRIBUTE_REFERENCE, offset, map.to_source(r.end));
-                reference(offset, &map.text[r.start + 1..r.end - 1]);
+                sink.token(
+                    ATTRIBUTE_REFERENCE,
+                    map.to_source(r.start),
+                    map.to_source(r.end),
+                );
+            }
+            Inline::Macro(m) => {
+                sink.start(m.kind, map.to_source(r.start));
+                let mut at = r.start;
+                for part in &m.parts {
+                    // between parts, only escaping backslashes (`[\{name}]`)
+                    let range = part.range();
+                    emit_gap(sink, map, escapes, at, range.start);
+                    at = range.end;
+                    match part {
+                        inline::Part::Token(kind, t) => {
+                            sink.token(*kind, map.to_source(t.start), map.to_source(t.end));
+                        }
+                        inline::Part::Reference(t) => sink.token(
+                            ATTRIBUTE_REFERENCE,
+                            map.to_source(t.start),
+                            map.to_source(t.end),
+                        ),
+                        inline::Part::Text(t, children) => {
+                            sink.start(LINK_TEXT, map.to_source(t.start));
+                            emit_inlines(sink, map, escapes, children, t.start, t.end);
+                            sink.finish();
+                        }
+                    }
+                }
+                sink.finish();
             }
             Inline::Span(s) => {
                 sink.start(s.kind, map.to_source(r.start));
@@ -1556,15 +1586,7 @@ fn emit_inlines(
                     map.to_source(s.open.start),
                     map.to_source(s.open.end),
                 );
-                emit_inlines(
-                    sink,
-                    map,
-                    escapes,
-                    &s.children,
-                    s.open.end,
-                    s.close.start,
-                    reference,
-                );
+                emit_inlines(sink, map, escapes, &s.children, s.open.end, s.close.start);
                 sink.token(
                     s.mark,
                     map.to_source(s.close.start),

@@ -545,3 +545,61 @@ fn attribute_references_take_the_value_in_effect_where_they_are() {
     // the value of an attribute entry has its references substituted
     assert_eq!(doc["attributes"]["b"], json!("one two"));
 }
+
+#[test]
+fn links_and_cross_references() {
+    // (variant, target, text) of each ref, the text being `-` for none
+    fn refs(v: &Value, out: &mut Vec<(String, String, String)>) {
+        match v {
+            Value::Object(o) if o.get("name") == Some(&json!("ref")) => {
+                let text: String = o["inlines"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["value"].as_str().unwrap_or("*"))
+                    .collect();
+                out.push((
+                    o["variant"].as_str().unwrap().to_owned(),
+                    o["target"].as_str().unwrap().to_owned(),
+                    if text.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        text
+                    },
+                ));
+            }
+            Value::Object(o) => o.values().for_each(|x| refs(x, out)),
+            Value::Array(a) => a.iter().for_each(|x| refs(x, out)),
+            _ => {}
+        }
+    }
+    let doc = full(
+        ":url: https://x.org\n:base: link:\n\n\
+         See (https://a.org/x), https://b.org[*B*^] and <https://c.org>.\n\
+         link:rel/page.html[Page,role=r] mailto:me@x.io[Me, Hi] you@y.co.uk.\n\
+         {url}/p[P] {base}file.html[] \\https://no.org\n\n\
+         <<sec>> <<sec,Sec *1*>> xref:doc.adoc#frag[] <<other.adoc#>> xref:#f[F\\]]",
+    );
+    let mut out = Vec::new();
+    refs(&doc, &mut out);
+    let expected = [
+        ("link", "https://a.org/x", "https://a.org/x"),
+        ("link", "https://b.org", "*"),
+        ("link", "https://c.org", "https://c.org"),
+        ("link", "rel/page.html", "Page"),
+        ("link", "mailto:me@x.io?subject=Hi", "Me"),
+        ("link", "mailto:you@y.co.uk", "you@y.co.uk"),
+        ("link", "https://x.org/p", "P"),
+        ("link", "file.html", "file.html"),
+        ("xref", "sec", "-"),
+        ("xref", "sec", "Sec *"),
+        ("xref", "doc#frag", "-"),
+        ("xref", "other", "-"),
+        ("xref", "f", "F]"),
+    ];
+    let expected: Vec<(String, String, String)> = expected
+        .iter()
+        .map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string()))
+        .collect();
+    assert_eq!(out, expected);
+}

@@ -881,7 +881,7 @@ impl Lowering<'_> {
                         .unwrap_or_else(|| token.text().to_owned());
                     Some((value, token, token))
                 }
-                Inline::Span(_) => None,
+                Inline::Span(_) | Inline::Macro(_) => None,
             };
             if let Some((value, first, last)) = piece {
                 match &mut run {
@@ -905,6 +905,7 @@ impl Lowering<'_> {
             }
             match inline {
                 Inline::Text { .. } | Inline::Reference(_) => unreachable!(),
+                Inline::Macro(m) => out.push(self.inline_macro(m)),
                 // Superscript, subscript and curved quotes have no ASG node: their text is
                 // kept, with the quotation marks of curved quotes.
                 Inline::Span(span)
@@ -984,6 +985,90 @@ impl Lowering<'_> {
         out
     }
 
+    /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
+    fn inline_macro(&self, m: &ast::InlineMacro) -> Value {
+        let tokens = m.target();
+        let raw: String = tokens
+            .iter()
+            .map(|t| match t.kind() {
+                ATTRIBUTE_REFERENCE => self
+                    .reference_values
+                    .get(&start_of(t))
+                    .cloned()
+                    .unwrap_or_else(|| t.text().to_owned()),
+                NEWLINE => "\n".to_owned(),
+                _ => t.text().to_owned(),
+            })
+            .collect::<String>()
+            .replace(DROP, "");
+        // the replacements run before the macros, over the target too
+        let raw = subs::replacements(&raw, Edge::Tag, Edge::Tag);
+        let name = m.name();
+        let mut name = name.as_ref().map(|t| t.text().to_owned());
+        // a macro name from an attribute value is at the start of the target
+        let mut raw = raw;
+        if name.is_none() {
+            let names: &[&str] = if m.is_xref() {
+                &["xref:"]
+            } else {
+                &["link:", "mailto:"]
+            };
+            if let Some(n) = names.iter().find(|n| raw.starts_with(**n)) {
+                raw = raw[n.len()..].to_owned();
+                name = Some((*n).to_owned());
+            }
+        }
+        let name = name.as_deref();
+        let text = m.text().map(|t| self.inlines_in(&t.inlines(), true));
+        let (variant, target, inlines) = if m.is_xref() {
+            let target = xref_refid(&raw, name.is_some());
+            ("xref", target, text.unwrap_or_default())
+        } else {
+            let mailto = name == Some("mailto:");
+            // an email address is a target with no macro name and no URL scheme
+            let email = name.is_none() && !raw.contains("://");
+            let mut target = if mailto || email {
+                format!("mailto:{raw}")
+            } else {
+                raw.clone()
+            };
+            if mailto && let Some(content) = m.bracket_content().filter(|c| c.contains(',')) {
+                let list = crate::attrlist::AttrList::parse(&content);
+                let at = |k: usize| list.positional.get(k).cloned().flatten();
+                if let Some(subject) = at(1) {
+                    target.push_str("?subject=");
+                    target.push_str(&encode_uri_component(&subject));
+                    if let Some(body) = at(2) {
+                        target.push_str("&body=");
+                        target.push_str(&encode_uri_component(&body));
+                    }
+                }
+            }
+            let inlines = text.unwrap_or_else(|| {
+                // a bare link: its text is the target (the address of an email)
+                let value = if mailto || email { &raw } else { &target };
+                match (tokens.first(), tokens.last()) {
+                    (Some(first), Some(last)) => vec![json!({
+                        "name": "text", "type": "string", "value": value,
+                        "location": self.location(start_of(first), end_of(last)),
+                    })],
+                    _ => vec![json!({"name": "text", "type": "string", "value": value})],
+                }
+            });
+            ("link", target, inlines)
+        };
+        let mut node = Map::new();
+        node.insert("name".into(), json!("ref"));
+        node.insert("type".into(), json!("inline"));
+        node.insert("variant".into(), json!(variant));
+        node.insert("target".into(), json!(target));
+        node.insert("inlines".into(), Value::Array(inlines));
+        if let Some(loc) = self.node_location(m.syntax()) {
+            node.insert("location".into(), loc);
+        }
+        Value::Object(node)
+    }
+
     /// Lowers a run of text: drops the lines that held only references that give nothing
     /// (`{set:...}`), then applies the replacements.
     fn push_run(&self, out: &mut Vec<Value>, run: TextRun, after: Edge) {
@@ -1022,6 +1107,51 @@ struct TextRun {
     first: SyntaxToken,
     last: SyntaxToken,
     before: Edge,
+}
+
+/// The id or path a cross reference refers to, as Asciidoctor computes its `refid`
+/// (`sub_macros`): `path#fragment` without the AsciiDoc extension of the path, `fragment`
+/// alone for `#fragment`. `macro_form` for `xref:`, which leaves the extension of a path
+/// without `#` that is not `.adoc`.
+///
+/// NOTE: a path to the document itself (or to a file it includes) is not recognized, and
+/// a natural cross reference (`<<Section Title>>`) is not resolved to the id of its section.
+fn xref_refid(refid: &str, macro_form: bool) -> String {
+    const EXTENSIONS: [&str; 5] = [".adoc", ".asciidoc", ".asc", ".ad", ".txt"];
+    let strip_adoc = |path: &str| path.strip_suffix(".adoc").map(str::to_owned);
+    match refid.find('#') {
+        Some(0) => refid[1..].to_owned(),
+        Some(h) => {
+            let (path, fragment) = (&refid[..h], &refid[h + 1..]);
+            let path = if macro_form {
+                strip_adoc(path).unwrap_or_else(|| path.to_owned())
+            } else if EXTENSIONS.iter().any(|e| path.ends_with(e)) {
+                path[..path.rfind('.').unwrap_or(path.len())].to_owned()
+            } else {
+                path.to_owned()
+            };
+            if fragment.is_empty() {
+                path
+            } else {
+                format!("{path}#{fragment}")
+            }
+        }
+        None if macro_form => strip_adoc(refid).unwrap_or_else(|| refid.to_owned()),
+        None => refid.to_owned(),
+    }
+}
+
+/// `CGI.escapeURIComponent`: everything but `A-Za-z0-9-._~` percent-encoded.
+fn encode_uri_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Appends an inline, merging it into the previous one when both are text.

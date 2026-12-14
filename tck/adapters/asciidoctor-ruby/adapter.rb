@@ -19,13 +19,15 @@ require 'asciidoctor'
 
 module AsciidocTck
   # Converted inline nodes are encoded in the substituted text as
-  # OPEN <index> SEP <converted children> CLOSE, where <index> points into the
+  # <OPEN <index> SEP> <converted children> <CLOSE>, where <index> points into the
   # converter's table of inline nodes. A numeric index survives any substitution
-  # that runs after the node is converted (replacements, post replacements).
+  # that runs after the node is converted (replacements, macros, post replacements).
+  # The < and > around the markers stand for those of the HTML tags: the substitutions
+  # that run later see them as they would see the tags.
   OPEN = ""
   SEP = ""
   CLOSE = ""
-  MARKER_START_RX = /#{OPEN}(\d+)#{SEP}/
+  MARKER_START_RX = /<#{OPEN}(\d+)#{SEP}>/
 
   QUOTE_VARIANTS = { strong: 'strong', emphasis: 'emphasis', monospaced: 'code', mark: 'mark' }
   DELIMITER_RX = %r{^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|/{4,}|~{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$}
@@ -48,7 +50,7 @@ module AsciidocTck
 
     def encode node, text
       @nodes << node
-      %(#{OPEN}#{@nodes.size - 1}#{SEP}#{text}#{CLOSE})
+      %(<#{OPEN}#{@nodes.size - 1}#{SEP}>#{text}<#{CLOSE}>)
     end
 
     def convert_inline_quoted node
@@ -60,12 +62,13 @@ module AsciidocTck
       encode({ 'name' => 'span', 'type' => 'inline', 'variant' => variant, 'form' => 'constrained' }, node.text)
     end
 
+    # The target is decoded like the text: it is the URL or reference, not its HTML form.
     def convert_inline_anchor node
       case node.type
       when :link
-        encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'link', 'target' => node.target }, node.text)
+        encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'link', 'target' => (AsciidocTck.decode_text node.target) }, node.text)
       when :xref
-        encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'xref', 'target' => (node.attr 'refid') || node.target }, node.text)
+        encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'xref', 'target' => (AsciidocTck.decode_text (node.attr 'refid') || node.target) }, node.text)
       else # inline anchors and bibliography anchors have no ASG node yet
         node.text || ''
       end
@@ -158,15 +161,15 @@ module AsciidocTck
       end
       while pos < str.length
         ch = str[pos]
-        if ch == OPEN
+        if ch == '<' && str[pos + 1] == OPEN
           flush.call
           sep = str.index SEP, pos
-          node = nodes[str[(pos + 1)...sep].to_i].dup
-          pos = sep + 1
+          node = nodes[str[(pos + 2)...sep].to_i].dup
+          pos = sep + 2
           node['inlines'] = parse_seq.call
-          pos += 1 # skip CLOSE
+          pos += 3 # skip <CLOSE>
           result << node
-        elsif ch == CLOSE
+        elsif ch == '<' && str[pos + 1] == CLOSE
           break
         else
           text << ch

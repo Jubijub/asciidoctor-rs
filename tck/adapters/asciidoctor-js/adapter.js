@@ -19,13 +19,15 @@ const ASCIIDOCTOR_JS_DIR = ospath.resolve(process.env.ASCIIDOCTOR_JS_DIR ?? ospa
 const { load, ConverterBase, AbstractNode, Parser, PreprocessorReader, Cursor } = await importAsciidoctor()
 
 // Converted inline nodes are encoded in the substituted text as
-// OPEN <index> SEP <converted children> CLOSE, where <index> points into the
+// <OPEN <index> SEP> <converted children> <CLOSE>, where <index> points into the
 // converter's table of inline nodes. A numeric index survives any substitution
-// that runs after the node is converted (replacements, post replacements).
+// that runs after the node is converted (replacements, macros, post replacements).
+// The < and > around the markers stand for those of the HTML tags: the substitutions
+// that run later see them as they would see the tags.
 const OPEN = ''
 const SEP = ''
 const CLOSE = ''
-const MARKER_START_RX = new RegExp(`${OPEN}(\\d+)${SEP}`)
+const MARKER_START_RX = new RegExp(`<${OPEN}(\\d+)${SEP}>`)
 
 const QUOTE_VARIANTS = { strong: 'strong', emphasis: 'emphasis', monospaced: 'code', mark: 'mark' }
 const DELIMITER_RX = /^(-{4,}|\.{4,}|={4,}|\*{4,}|_{4,}|\+{4,}|\/{4,}|~{4,}|--|\|={3,}|[,:!]={3,}|`{3,}.*)$/
@@ -43,7 +45,7 @@ class AsgInlineConverter extends ConverterBase {
   }
 
   encode (node, text) {
-    return `${OPEN}${this.nodes.push(node) - 1}${SEP}${text ?? ''}${CLOSE}`
+    return `<${OPEN}${this.nodes.push(node) - 1}${SEP}>${text ?? ''}<${CLOSE}>`
   }
 
   convert_inline_quoted (node) {
@@ -57,13 +59,14 @@ class AsgInlineConverter extends ConverterBase {
     return this.encode({ name: 'span', type: 'inline', variant, form: 'constrained' }, node.text)
   }
 
+  // The target is decoded like the text: it is the URL or reference, not its HTML form.
   convert_inline_anchor (node) {
     switch (node.type) {
       case 'link':
-        return this.encode({ name: 'ref', type: 'inline', variant: 'link', target: node.target }, node.text)
+        return this.encode({ name: 'ref', type: 'inline', variant: 'link', target: decodeText(node.target) }, node.text)
       case 'xref':
         return this.encode(
-          { name: 'ref', type: 'inline', variant: 'xref', target: node.getAttribute('refid') ?? node.target },
+          { name: 'ref', type: 'inline', variant: 'xref', target: decodeText(node.getAttribute('refid') ?? node.target) },
           node.text ?? ''
         )
       default: // inline anchors and bibliography anchors have no ASG node yet
@@ -136,10 +139,10 @@ Parser.storeAttribute = function (name, value, doc, attrs, opts) {
   return result
 }
 
-// Character references in the converted text: the special characters, and the numeric ones
-// that replacements (and the source) give. Other named ones are left as is.
 const CURVED_QUOTES = { double: ['&#8220;', '&#8221;'], single: ['&#8216;', '&#8217;'] }
 
+// Character references in the converted text: the special characters, and the numeric ones
+// that replacements (and the source) give. Other named ones are left as is.
 function decodeText (text) {
   return text.replace(/&(?:(lt|gt|amp)|#(\d+)|#x([0-9a-fA-F]+));/g, (_, named, dec, hex) =>
     named ? ({ lt: '<', gt: '>', amp: '&' })[named] : String.fromCodePoint(dec ? parseInt(dec, 10) : parseInt(hex, 16)))
@@ -157,15 +160,15 @@ function parseInlines (str, nodes) {
     }
     while (pos < str.length) {
       const ch = str[pos]
-      if (ch === OPEN) {
+      if (ch === '<' && str[pos + 1] === OPEN) {
         flush()
         const sep = str.indexOf(SEP, pos)
-        const node = { ...nodes[Number(str.slice(pos + 1, sep))] }
-        pos = sep + 1
+        const node = { ...nodes[Number(str.slice(pos + 2, sep))] }
+        pos = sep + 2
         node.inlines = parseSeq()
-        pos++ // skip CLOSE
+        pos += 3 // skip <CLOSE>
         result.push(node)
-      } else if (ch === CLOSE) {
+      } else if (ch === '<' && str[pos + 1] === CLOSE) {
         break
       } else {
         text += ch
