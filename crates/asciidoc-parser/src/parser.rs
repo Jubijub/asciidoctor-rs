@@ -95,6 +95,8 @@ pub struct Parse {
     /// The `imagesdir` in effect at each block image, by the offset of its macro name
     /// (Asciidoctor gives the block that attribute, unless it has its own).
     pub imagesdir: HashMap<usize, String>,
+    /// The document attributes in effect at each point of the document.
+    pub attributes: crate::attributes::AttributeTimeline,
     /// The text of the tree: the source, with the included text spliced in.
     pub source: String,
     /// Where the pieces of `source` inserted by include directives come from.
@@ -157,8 +159,10 @@ fn parse_expanded(
         verbatim_layouts: HashMap::new(),
         source_attributes: HashMap::new(),
         imagesdir: HashMap::new(),
+        timeline: crate::attributes::AttributeTimeline::default(),
         compat_mode: false,
     };
+    p.timeline = crate::attributes::AttributeTimeline::new(p.attributes.clone());
     p.compat_mode = p.attributes.get("compat-mode").is_some();
     p.sink.start(DOCUMENT, 0);
     p.header();
@@ -188,6 +192,7 @@ fn parse_expanded(
         verbatim_layouts: p.verbatim_layouts,
         source_attributes: p.source_attributes,
         imagesdir: p.imagesdir,
+        attributes: p.timeline,
         source: text,
         source_map: map,
     }
@@ -227,6 +232,7 @@ pub(crate) fn parse_inline_in(src: &str, context: inline::Context) -> Parse {
         verbatim_layouts: HashMap::new(),
         source_attributes: HashMap::new(),
         imagesdir: HashMap::new(),
+        attributes: crate::attributes::AttributeTimeline::new(Attributes::with_defaults()),
         source: src.to_owned(),
         source_map: SourceMap::default(),
     }
@@ -313,6 +319,8 @@ struct Parser<'s> {
     verbatim_layouts: HashMap<usize, VerbatimLayout>,
     /// See [`Parse::imagesdir`].
     imagesdir: HashMap<usize, String>,
+    /// See [`Parse::attributes`].
+    timeline: crate::attributes::AttributeTimeline,
     /// `Document#compat_mode`: whether `compat-mode` is set by the API or the header (an
     /// attribute entry in the body doesn't change it).
     compat_mode: bool,
@@ -770,6 +778,7 @@ impl<'s> Parser<'s> {
             (_, stored) => stored,
         };
         if set {
+            self.timeline.record(l.offset, name, value.as_deref());
             match &stored {
                 Some(v) => self.stored_values.insert(name.to_lowercase(), v.clone()),
                 None => self.stored_values.remove(&name.to_lowercase()),

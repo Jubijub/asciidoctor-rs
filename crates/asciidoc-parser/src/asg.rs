@@ -262,6 +262,7 @@ pub fn document(parse: &crate::Parse) -> Value {
         tables: Some(&parse.tables),
         verbatim_layouts: Some(&parse.verbatim_layouts),
         source_attributes: Some(&parse.source_attributes),
+        attributes: Some(&parse.attributes),
         imagesdir: Some(&parse.imagesdir),
     };
     lx.document(&doc)
@@ -282,6 +283,7 @@ pub fn inlines(parse: &crate::Parse) -> Value {
         tables: None,
         verbatim_layouts: None,
         source_attributes: None,
+        attributes: None,
         imagesdir: None,
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
@@ -308,6 +310,8 @@ struct Lowering<'s> {
     authors: Vec<crate::Author>,
     /// `Parse::tables`.
     tables: Option<&'s std::collections::HashMap<usize, crate::table::Table>>,
+    /// `Parse::attributes`.
+    attributes: Option<&'s crate::attributes::AttributeTimeline>,
     /// `Parse::source_attributes`.
     source_attributes:
         Option<&'s std::collections::HashMap<usize, crate::parser::SourceAttributes>>,
@@ -1502,8 +1506,21 @@ impl Lowering<'_> {
                 }
             }
             let inlines = text.unwrap_or_else(|| {
-                // a bare link: its text is the target (the address of an email)
-                let value = if mailto || email { &raw } else { &target };
+                // a bare link: its text is the target (the address of an email), without its
+                // URL scheme under `hide-uri-scheme`
+                let hidden = (!mailto && !email)
+                    .then(|| {
+                        let offset = usize::from(m.syntax().text_range().start());
+                        self.attributes?.get("hide-uri-scheme", offset)?;
+                        Some(without_uri_scheme(&target))
+                    })
+                    .flatten()
+                    .filter(|t| !t.is_empty());
+                let value: &str = match hidden {
+                    Some(hidden) => hidden,
+                    None if mailto || email => &raw,
+                    None => &target,
+                };
                 match (tokens.first(), tokens.last()) {
                     (Some(first), Some(last)) => vec![json!({
                         "name": "text", "type": "string", "value": value,
@@ -1621,6 +1638,7 @@ impl Lowering<'_> {
             tables: None,
             verbatim_layouts: None,
             source_attributes: None,
+            attributes: None,
             imagesdir: None,
         };
         let mut values = lx.inlines(&root.inlines());
@@ -2043,4 +2061,28 @@ fn expand_tabs(line: &str, tabsize: usize) -> String {
         }
     }
     result
+}
+
+/// `target` without what `UriSniffRx` matches at its start: its URL scheme, with its colon
+/// and up to two slashes.
+fn without_uri_scheme(target: &str) -> &str {
+    for scheme in ["https://", "http://", "file://", "data:"] {
+        if let Some(rest) = target.strip_prefix(scheme) {
+            return rest;
+        }
+    }
+    let mut chars = target.char_indices();
+    if !chars.next().is_some_and(|(_, c)| c.is_alphabetic()) {
+        return target;
+    }
+    let Some(colon) = target.find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '+' | '-')))
+    else {
+        return target;
+    };
+    if colon < 2 || target.as_bytes()[colon] != b':' {
+        return target;
+    }
+    let rest = &target[colon + 1..];
+    let slashes = rest.len() - rest.trim_start_matches('/').len();
+    &rest[slashes.min(2)..]
 }

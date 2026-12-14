@@ -1049,3 +1049,20 @@ fn the_doctitle_attribute_gives_the_document_title() {
         json!([{"name": "text", "type": "string", "value": "Real"}])
     );
 }
+
+#[test]
+fn hide_uri_scheme_drops_the_scheme_of_bare_links_where_it_is_set() {
+    let doc = full("https://a.org\n\n:hide-uri-scheme:\n\nhttps://b.org and link:irc://c.org[]\n");
+    assert_eq!(
+        doc["blocks"][0]["inlines"][0]["inlines"][0]["value"],
+        json!("https://a.org")
+    );
+    assert_eq!(
+        doc["blocks"][1]["inlines"][0]["inlines"][0]["value"],
+        json!("b.org")
+    );
+    assert_eq!(
+        doc["blocks"][1]["inlines"][2]["inlines"][0]["value"],
+        json!("c.org")
+    );
+}

@@ -256,6 +256,12 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   own; set above the document title, it replaces it; set below it, it replaces it when its
   value differs from the title with special characters escaped. The title is its stored
   value, with the normal substitutions; its nodes have the location of the entry.
+* `Parse::attributes` (an `AttributeTimeline`) says which document attributes are in
+  effect at any offset: those the document starts with, then what each attribute entry
+  that took effect sets. The attributes the header line derives (author, revision) aren't
+  in it yet.
+* Under `hide-uri-scheme`, where it is set, a bare URL and a link macro with no text show
+  their target without its URL scheme (`UriSniffRx`), as `sub_macros` does.
 * A block image gets the `imagesdir` in effect where it is as an attribute, unless it has its
   own (`next_block`, `Parse::imagesdir`).
 * A listing, source or literal block (delimited, or a paragraph with that style) lays out its
@@ -476,7 +482,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 885 of 905 corpus files, 3193 of 3214 test suite inputs.
+  2026-12-14: 887 of 905 corpus files, 3193 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 

@@ -336,3 +336,41 @@ mod tests {
         );
     }
 }
+
+/// The document attributes in effect at each point of a document: those it starts with (the
+/// defaults and the API's), then the changes its attribute entries make, in order.
+#[derive(Debug, Clone, Default)]
+pub struct AttributeTimeline {
+    initial: Attributes,
+    /// What each attribute entry that took effect sets (`None`: unsets), by its offset.
+    changes: Vec<(usize, String, Option<String>)>,
+}
+
+impl AttributeTimeline {
+    pub fn new(initial: Attributes) -> Self {
+        Self {
+            initial,
+            changes: Vec::new(),
+        }
+    }
+
+    /// Records the change an attribute entry at `offset` makes; entries come in order.
+    pub(crate) fn record(&mut self, offset: usize, name: &str, value: Option<&str>) {
+        self.changes
+            .push((offset, name.to_lowercase(), value.map(str::to_owned)));
+    }
+
+    /// The value of the attribute `name` at `offset`, after the entries before it.
+    pub fn get(&self, name: &str, offset: usize) -> Option<&str> {
+        let name = name.to_lowercase();
+        let end = self.changes.partition_point(|(o, _, _)| *o < offset);
+        match self.changes[..end]
+            .iter()
+            .rev()
+            .find(|(_, n, _)| *n == name)
+        {
+            Some((_, _, value)) => value.as_deref(),
+            None => self.initial.get(&name),
+        }
+    }
+}
