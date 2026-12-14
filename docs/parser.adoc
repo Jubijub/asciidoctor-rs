@@ -285,9 +285,19 @@ Where Ruby's regex would match across the boundary of a span (`https://x.org/*a*
 take part of an attribute value, there is no macro: the tree can't hold one.
 Ruby's HTML would be badly nested in the first case.
 +
-Not done: a natural cross reference (`<<Section Title>>`) isn't resolved to the id of
-the section, and a path to the document itself isn't recognized (Ruby makes both `#id`).
+Not done: a natural cross reference (`<<Section Title>>`) isn't resolved to the id of the
+section, and a path to the document itself isn't recognized (Ruby makes both `#id`).
 Replacements are not seen by the macro regexes (Ruby applies them first).
+
+Inline anchors::
+`[[id]]`, `[[id,reftext]]` and `anchor:id[reftext]` are an `INLINE_ANCHOR` node (`L_BRACKET`,
+`ATTRLIST`, `R_BRACKET`, or `MACRO_NAME`, `MACRO_TARGET` and the brackets).
+In the text of a bibliography list item, `[[[id]]]` at the start is one too: a list styled
+`[bibliography]`, or an unordered list with no style in a `[bibliography]` section (Ruby's
+`next_block`).
+The ASG has no node for them, so it has the text HTML shows: nothing, and for a bibliography
+anchor `[reftext]` or `[id]`; the text around an anchor is one text node.
+The reference adapters give the same (they used to show the reftext of `[[id,reftext]]`).
 
 == Status
 
@@ -306,17 +316,16 @@ Replacements are not seen by the macro regexes (Ruby applies them first).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 580 of 905 corpus files, 3022 of 3214 test suite inputs.
-  The main remaining causes: table metadata, inline anchors, passthroughs, checklists,
-  callout numbers.
+  2026-12-13: 589 of 905 corpus files, 3059 of 3214 test suite inputs.
+  The main remaining causes: table metadata, passthroughs, checklists, callout numbers.
 
 === Not implemented yet
 
 * Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
-* Inline markup: passthroughs, inline anchors, hard line breaks, the macros other than links
-  and cross references (images, footnotes, kbd, ...), callout numbers in verbatim blocks.
+* Inline markup: passthroughs, hard line breaks, the macros other than links, cross
+  references and anchors (images, footnotes, kbd, ...), callout numbers in verbatim blocks.
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.
 * Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on

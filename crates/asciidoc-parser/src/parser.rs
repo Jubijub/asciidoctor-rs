@@ -87,6 +87,8 @@ fn parse_expanded(
         sink: Sink::new(src, trivia),
         diagnostics: pre.diagnostics.clone(),
         list_traits: Vec::new(),
+        in_bibliography_section: false,
+        bibliography_items: false,
         limit: pre.lines.len(),
         attributes,
         section_levels: HashMap::new(),
@@ -132,6 +134,7 @@ pub fn parse_inline(src: &str) -> Parse {
             &[(0, src)],
             &mut |body| attributes.resolve_reference(body),
             &mut reference_values,
+            inline::Context::default(),
         );
     }
     sink.finish();
@@ -196,6 +199,12 @@ struct Parser<'s> {
     reference_values: HashMap<usize, String>,
     /// See [`Parse::entry_values`].
     entry_values: HashMap<usize, Option<String>>,
+    /// Whether the innermost section is a bibliography (`[bibliography]`), where an
+    /// unordered list with no style is a bibliography list.
+    in_bibliography_section: bool,
+    /// Whether the items being read are those of a bibliography list, whose text may start
+    /// with a bibliography anchor (`[[[id]]]`).
+    bibliography_items: bool,
 }
 
 impl<'s> Parser<'s> {
@@ -377,12 +386,18 @@ impl<'s> Parser<'s> {
     /// Emits inline content, resolving its attribute references with the attributes in
     /// effect here.
     fn inline(&mut self, segments: &[(usize, &str)]) {
+        self.inline_in(segments, inline::Context::default());
+    }
+
+    /// [`Self::inline`], in a [`inline::Context`].
+    fn inline_in(&mut self, segments: &[(usize, &str)], context: inline::Context) {
         let attributes = &mut self.attributes;
         emit_inline_content(
             &mut self.sink,
             segments,
             &mut |body| attributes.resolve_reference(body),
             &mut self.reference_values,
+            context,
         );
     }
 
@@ -714,7 +729,10 @@ impl<'s> Parser<'s> {
 
         if let Some((_, written, level, atx)) = section {
             self.section_levels.insert(b.offset, written);
+            let bibliography = meta.style_is(&["bibliography"]);
+            let outer = std::mem::replace(&mut self.in_bibliography_section, bibliography);
             self.section(checkpoint, b, level, atx);
+            self.in_bibliography_section = outer;
         } else if let Some(d) = lines::delimiter(text) {
             self.delimited(checkpoint, b, d, &meta);
         } else if meta.style_is(&VERBATIM_STYLES) {
@@ -754,9 +772,20 @@ impl<'s> Parser<'s> {
             self.sink.eol();
             self.i += 1;
         } else if let Some(item) = lines::list_item(text) {
+            // `Parser.next_block`: an unordered list in a bibliography section is one
+            let unordered = matches!(text[item.marker.clone()].as_bytes()[0], b'*' | b'-');
+            let bibliography = meta.style_is(&["bibliography"])
+                || (meta.style.is_none() && unordered && self.in_bibliography_section);
+            let outer = std::mem::replace(&mut self.bibliography_items, bibliography);
             self.list(checkpoint, b, item);
+            self.bibliography_items = outer;
         } else if let Some(d) = lines::dlist_item(text) {
+            let outer = std::mem::replace(
+                &mut self.bibliography_items,
+                meta.style_is(&["bibliography"]),
+            );
             self.dlist(checkpoint, b, d);
+            self.bibliography_items = outer;
         } else if lines::is_literal_line(text)
             && !meta.style.as_deref().is_some_and(|s| {
                 lines::PARAGRAPH_STYLES.contains(&s) || lines::ADMONITION_STYLES.contains(&s)
@@ -1162,10 +1191,16 @@ impl<'s> Parser<'s> {
     /// A list nested in a list item, starting at `l`.
     fn nested_list(&mut self, l: Line<'s>) {
         match lines::list_item(l.text) {
-            Some(item) => self.list(None, l, item),
+            Some(item) => {
+                let outer = std::mem::replace(&mut self.bibliography_items, false);
+                self.list(None, l, item);
+                self.bibliography_items = outer;
+            }
             None => {
                 let d = lines::dlist_item(l.text).expect("a list item line");
+                let outer = std::mem::replace(&mut self.bibliography_items, false);
                 self.dlist(None, l, d);
+                self.bibliography_items = outer;
             }
         }
     }
@@ -1301,7 +1336,12 @@ impl<'s> Parser<'s> {
         self.comment_trivia(&comments, content.last().unwrap().end());
         let mut segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
         segments[0] = (first.offset + text_start, &first.text[text_start..]);
-        self.inline(&segments);
+        self.inline_in(
+            &segments,
+            inline::Context {
+                bibliography: self.bibliography_items,
+            },
+        );
         self.sink.eol();
     }
 
@@ -1496,12 +1536,13 @@ fn emit_inline_content(
     segments: &[(usize, &str)],
     resolve: &mut dyn FnMut(&str) -> Option<String>,
     values: &mut HashMap<usize, String>,
+    context: inline::Context,
 ) {
     let map = TextMap::new(segments);
     if map.text.is_empty() {
         return;
     }
-    let parsed = inline::parse(&map.text, resolve);
+    let parsed = inline::parse(&map.text, resolve, context);
     for (offset, value) in parsed.values {
         values.insert(map.to_source(offset), value);
     }

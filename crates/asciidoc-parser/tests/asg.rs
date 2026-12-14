@@ -603,3 +603,21 @@ fn links_and_cross_references() {
         .collect();
     assert_eq!(out, expected);
 }
+
+#[test]
+fn inline_anchors_show_nothing_but_bibliography_anchors_their_label() {
+    let doc = full(
+        "a [[id]]b [[id2,Ref]] c anchor:x[X] \\[[no]]\n\n\
+         [bibliography]\n== References\n\n* [[[b1]]] One\n* [[[b2,Two]]] Two\n. [[[c]]] Not",
+    );
+    assert_eq!(doc["blocks"][0]["inlines"], json!([text("a b  c  [[no]]")]));
+    let items = &doc["blocks"][1]["blocks"][0]["items"];
+    assert_eq!(items[0]["principal"], json!([text("[b1] One")]));
+    assert_eq!(items[1]["principal"], json!([text("[Two] Two")]));
+    // the ordered list, nested in the last item, is no bibliography list: `[[c]]` is an anchor
+    // inside brackets
+    assert_eq!(
+        items[1]["blocks"][0]["items"][0]["principal"],
+        json!([text("[] Not")])
+    );
+}

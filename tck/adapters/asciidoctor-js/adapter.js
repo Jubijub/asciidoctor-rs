@@ -69,7 +69,12 @@ class AsgInlineConverter extends ConverterBase {
           { name: 'ref', type: 'inline', variant: 'xref', target: decodeText(node.getAttribute('refid') ?? node.target) },
           node.text ?? ''
         )
-      default: // inline anchors and bibliography anchors have no ASG node yet
+      // inline anchors and bibliography anchors have no ASG node yet: the text HTML shows
+      case 'ref':
+        return ''
+      case 'bibref':
+        return `[${node.getReftext() ?? node.getId()}]`
+      default:
         return node.text ?? ''
     }
   }

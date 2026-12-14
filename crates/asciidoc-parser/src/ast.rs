@@ -593,13 +593,13 @@ pub enum Inline {
     Macro(InlineMacro),
 }
 
-/// A link (`LINK`) or cross reference (`XREF`).
+/// A link (`LINK`), cross reference (`XREF`) or inline anchor (`INLINE_ANCHOR`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InlineMacro(SyntaxNode);
 
 impl AstNode for InlineMacro {
     fn can_cast(kind: SyntaxKind) -> bool {
-        matches!(kind, LINK | XREF)
+        matches!(kind, LINK | XREF | INLINE_ANCHOR)
     }
     fn cast(node: SyntaxNode) -> Option<Self> {
         Self::can_cast(node.kind()).then(|| Self(node))
@@ -612,6 +612,37 @@ impl AstNode for InlineMacro {
 impl InlineMacro {
     pub fn is_xref(&self) -> bool {
         self.0.kind() == XREF
+    }
+
+    pub fn is_anchor(&self) -> bool {
+        self.0.kind() == INLINE_ANCHOR
+    }
+
+    /// For an anchor: whether it is a bibliography anchor (`[[[id]]]`).
+    pub fn is_bibliography_anchor(&self) -> bool {
+        self.is_anchor() && token(&self.0, L_BRACKET).is_some_and(|t| t.text() == "[[[")
+    }
+
+    /// For an anchor: its id and reference text.
+    pub fn anchor(&self) -> (String, Option<String>) {
+        if let Some(target) = token(&self.0, MACRO_TARGET) {
+            // `anchor:id[reftext]`
+            let reftext = token(&self.0, ATTRLIST).map(|t| t.text().to_owned());
+            return (target.text().to_owned(), reftext.filter(|r| !r.is_empty()));
+        }
+        let list = token(&self.0, ATTRLIST).map_or(String::new(), |t| t.text().to_owned());
+        match list.split_once(',') {
+            Some((id, reftext)) => (
+                id.to_owned(),
+                Some(
+                    reftext
+                        .trim_start_matches(' ')
+                        .trim_end_matches(' ')
+                        .to_owned(),
+                ),
+            ),
+            None => (list.trim_end_matches(' ').to_owned(), None),
+        }
     }
 
     /// `link:`, `mailto:` or `xref:`.

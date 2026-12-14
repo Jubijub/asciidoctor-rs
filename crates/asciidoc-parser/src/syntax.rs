@@ -157,12 +157,15 @@ pub enum SyntaxKind {
     XREF,
     /// The text of a link or cross reference.
     LINK_TEXT,
+    /// An inline anchor: `[[id]]` or `[[id,reftext]]` (`L_BRACKET`, `ATTRLIST`, `R_BRACKET`),
+    /// `anchor:id[reftext]`, or in a bibliography list item `[[[id]]]`.
+    INLINE_ANCHOR,
 }
 
 use SyntaxKind::*;
 
 impl SyntaxKind {
-    const LAST: SyntaxKind = LINK_TEXT;
+    const LAST: SyntaxKind = INLINE_ANCHOR;
 
     /// Whether this kind is trivia: present in the source, but not part of the content
     /// of the construct it sits in.

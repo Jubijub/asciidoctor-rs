@@ -872,28 +872,49 @@ impl Lowering<'_> {
         let mut run: Option<TextRun> = None;
         for (i, inline) in inlines.iter().enumerate() {
             let piece = match inline {
-                Inline::Text { value, first, last } => Some((value.clone(), first, last)),
+                Inline::Text { value, first, last } => {
+                    Some((value.clone(), first.clone(), last.clone()))
+                }
                 Inline::Reference(token) => {
                     let value = self
                         .reference_values
                         .get(&start_of(token))
                         .cloned()
                         .unwrap_or_else(|| token.text().to_owned());
-                    Some((value, token, token))
+                    Some((value, token.clone(), token.clone()))
+                }
+                // An anchor has no ASG node: it is the text HTML shows, nothing, or for a
+                // bibliography anchor its reference text (or id) in brackets.
+                Inline::Macro(m) if m.is_anchor() => {
+                    let value = if m.is_bibliography_anchor() {
+                        let (id, reftext) = m.anchor();
+                        format!("[{}]", reftext.unwrap_or(id))
+                    } else {
+                        String::new()
+                    };
+                    let node = m.syntax();
+                    match (node.first_token(), node.last_token()) {
+                        (Some(first), Some(last)) => Some((value, first, last)),
+                        _ => None,
+                    }
                 }
                 Inline::Span(_) | Inline::Macro(_) => None,
             };
             if let Some((value, first, last)) = piece {
+                if value.is_empty() {
+                    // an anchor: the text around it is one text
+                    continue;
+                }
                 match &mut run {
                     Some(r) => {
                         r.value.push_str(&value);
-                        r.last = last.clone();
+                        r.last = last;
                     }
                     None => {
                         run = Some(TextRun {
                             value,
-                            first: first.clone(),
-                            last: last.clone(),
+                            first,
+                            last,
                             before: edge(i == 0),
                         })
                     }

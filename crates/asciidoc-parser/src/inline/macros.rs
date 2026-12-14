@@ -5,7 +5,9 @@
 //! attribute references replaced by their values. Each kind of macro is a `gsub` of its own,
 //! over the output of the previous one, in this order: URLs (`InlineLinkRx`), `link:` and
 //! `mailto:` macros (`InlineLinkMacroRx`), email addresses (`InlineEmailRx`), cross
-//! references (`InlineXrefMacroRx`).
+//! references (`InlineXrefMacroRx`), with inline anchors (`InlineAnchorRx`) just before the
+//! cross references, and bibliography anchors (`InlineBiblioAnchorRx`) before those in the
+//! items of a bibliography list.
 //!
 //! Each pass here scans a [`View`] of the atoms: the characters Asciidoctor's regular
 //! expression would see. A match becomes a macro atom only when it starts and ends on atom
@@ -24,15 +26,21 @@ use crate::lines::is_word_char;
 use crate::syntax::SyntaxKind::{self, *};
 
 /// Finds the macros in `atoms`. `text` is the parsed text, `values` the values of its
-/// attribute references.
+/// attribute references; `bibliography` for the text of a bibliography list item.
 pub(super) fn run(
     mut atoms: Vec<Atom>,
     text: &str,
     values: &HashMap<usize, String>,
+    bibliography: bool,
     escapes: &mut Vec<usize>,
 ) -> Vec<Atom> {
     let cx = Cx { text, values };
-    for matcher in [url as Matcher, link_macro, email, xref] {
+    let mut matchers: Vec<Matcher> = vec![url, link_macro, email];
+    if bibliography {
+        matchers.push(biblio_anchor);
+    }
+    matchers.extend([anchor as Matcher, xref]);
+    for matcher in matchers {
         atoms = pass(atoms, matcher, &cx, escapes);
     }
     atoms
@@ -733,4 +741,110 @@ fn xref(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
         }
     }
     None
+}
+
+/// `[\p{Alpha}_:][\p{Word}\-:.]*` at `i`: an anchor id; returns where it ends.
+fn anchor_id(scan: &Scan<'_>, i: usize) -> Option<usize> {
+    if !scan.is(i, |c| c.is_alphabetic() || c == '_' || c == ':') {
+        return None;
+    }
+    let mut k = i + 1;
+    while scan.is(k, |c| is_word_char(c) || matches!(c, '-' | ':' | '.')) {
+        k += 1;
+    }
+    Some(k)
+}
+
+/// `(?:, *(.+?))?` then `close` at `i` (after the id), on one line; returns where the match
+/// ends. `space` allows one space before `close` (` ?`).
+fn anchor_reftext(scan: &Scan<'_>, i: usize, close: &str, space: bool) -> Option<usize> {
+    let closes = |e: usize| {
+        if space && scan.at(e) == Some(' ') && scan.starts_with(e + 1, close) {
+            Some(e + 1 + close.len())
+        } else if scan.starts_with(e, close) {
+            Some(e + close.len())
+        } else {
+            None
+        }
+    };
+    if scan.at(i) == Some(',') {
+        let mut spaces = i + 1;
+        while scan.at(spaces) == Some(' ') {
+            spaces += 1;
+        }
+        // ` *` gives back spaces when `.+?` can't match otherwise
+        for r0 in (i + 1..=spaces).rev() {
+            let mut e = r0 + 1;
+            while scan.is(e - 1, |c| c != '\n') && e <= scan.view.len() {
+                if let Some(end) = closes(e) {
+                    return Some(end);
+                }
+                e += 1;
+            }
+        }
+        return None;
+    }
+    closes(i)
+}
+
+/// `InlineAnchorRx`: `[[id]]`, `[[id,reftext]]`, `anchor:id[reftext]`.
+///
+/// ```text
+/// (\\)?(?:\[\[([\p{Alpha}_:][\p{Word}\-:.]*)(?:, *(.+?))? ?\]\]|anchor:([\p{Alpha}_:][\p{Word}\-:.]*)\[(?:\]|(.*?[^\\])\]))
+/// ```
+fn anchor(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    let q = p + usize::from(scan.at(p) == Some('\\'));
+    let mut build = scan.new_build(INLINE_ANCHOR);
+    let end = if scan.starts_with(q, "[[") {
+        let id_end = anchor_id(scan, q + 2)?;
+        let end = anchor_reftext(scan, id_end, "]]", true)?;
+        if q == p {
+            build.token(scan, L_BRACKET, q..q + 2);
+            build.token(scan, ATTRLIST, q + 2..end - 2);
+            build.token(scan, R_BRACKET, end - 2..end);
+        }
+        end
+    } else if scan.starts_with(q, "anchor:") {
+        let id_end = anchor_id(scan, q + 7)?;
+        if scan.at(id_end) != Some('[') {
+            return None;
+        }
+        // `(?:\]|(.*?[^\\])\])`, on one line
+        let (text, end) = scan.bracket_text(id_end + 1)?;
+        if (text.clone()).any(|k| scan.at(k) == Some('\n')) {
+            return None;
+        }
+        if q == p {
+            build.token(scan, MACRO_NAME, q..q + 7);
+            build.target(scan, q + 7..id_end);
+            build.token(scan, L_BRACKET, id_end..id_end + 1);
+            build.token(scan, ATTRLIST, text.clone());
+            build.token(scan, R_BRACKET, text.end..end);
+        }
+        end
+    } else {
+        return None;
+    };
+    if q > p {
+        return Some((end, Outcome::Escape(p)));
+    }
+    Some((end, build.done(p..end)))
+}
+
+/// `InlineBiblioAnchorRx`: `[[[id]]]` or `[[[id,reftext]]]` at the start of a line.
+///
+/// ```text
+/// ^\[\[\[([\p{Alpha}_:][\p{Word}\-:.]*)(?:, *(.+?))?\]\]\]
+/// ```
+fn biblio_anchor(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
+    if !(p == 0 || scan.at(p - 1) == Some('\n')) || !scan.starts_with(p, "[[[") {
+        return None;
+    }
+    let id_end = anchor_id(scan, p + 3)?;
+    let end = anchor_reftext(scan, id_end, "]]]", false)?;
+    let mut build = scan.new_build(INLINE_ANCHOR);
+    build.token(scan, L_BRACKET, p..p + 3);
+    build.token(scan, ATTRLIST, p + 3..end - 3);
+    build.token(scan, R_BRACKET, end - 3..end);
+    Some((end, build.done(p..end)))
 }

@@ -339,10 +339,21 @@ const PASSES: [Pass; 12] = [
     ),
 ];
 
-/// Parses `text` as inline markup. `resolve` gives the value of an attribute reference
-/// from what is between its braces; it is called for each reference in order, as a reference
-/// can have effects (`{counter:name}`).
-pub fn parse(text: &str, resolve: &mut dyn FnMut(&str) -> Option<String>) -> Parsed {
+/// Where inline markup is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Context {
+    /// In the text of a bibliography list item, where `[[[id]]]` is an anchor.
+    pub bibliography: bool,
+}
+
+/// Parses `text` as inline markup, in `context`. `resolve` gives the value of an attribute
+/// reference from what is between its braces; it is called for each reference in order, as
+/// a reference can have effects (`{counter:name}`).
+pub fn parse(
+    text: &str,
+    resolve: &mut dyn FnMut(&str) -> Option<String>,
+    context: Context,
+) -> Parsed {
     let mut atoms: Vec<Atom> = text.char_indices().map(|(i, c)| Atom::Ch(i, c)).collect();
     let mut escapes = Vec::new();
     for (index, pass) in PASSES.iter().enumerate() {
@@ -354,7 +365,7 @@ pub fn parse(text: &str, resolve: &mut dyn FnMut(&str) -> Option<String>) -> Par
             values.insert(r.start, v);
         }
     });
-    atoms = macros::run(atoms, text, &values, &mut escapes);
+    atoms = macros::run(atoms, text, &values, context.bibliography, &mut escapes);
     escapes.sort_unstable();
     Parsed {
         inlines: to_inlines(atoms),

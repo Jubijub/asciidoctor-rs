@@ -69,7 +69,12 @@ module AsciidocTck
         encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'link', 'target' => (AsciidocTck.decode_text node.target) }, node.text)
       when :xref
         encode({ 'name' => 'ref', 'type' => 'inline', 'variant' => 'xref', 'target' => (AsciidocTck.decode_text (node.attr 'refid') || node.target) }, node.text)
-      else # inline anchors and bibliography anchors have no ASG node yet
+      # inline anchors and bibliography anchors have no ASG node yet: the text HTML shows
+      when :ref
+        ''
+      when :bibref
+        %([#{node.reftext || node.id}])
+      else
         node.text || ''
       end
     end
