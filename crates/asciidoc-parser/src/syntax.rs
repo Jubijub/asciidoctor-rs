@@ -78,6 +78,10 @@ pub enum SyntaxKind {
     EMPHASIS_MARK,
     CODE_MARK,
     MARK_MARK,
+    SUPERSCRIPT_MARK,
+    SUBSCRIPT_MARK,
+    /// The two-character marks of a curved quote: `"\`` and `\`"`, or `'\`` and `\`'`.
+    CURVED_QUOTE_MARK,
 
     // ----------------------------------------------------------------- nodes
     /// The root of a document.
@@ -130,6 +134,12 @@ pub enum SyntaxKind {
     EMPHASIS_SPAN,
     CODE_SPAN,
     MARK_SPAN,
+    SUPERSCRIPT_SPAN,
+    SUBSCRIPT_SPAN,
+    /// `"\`text\`"`: curved double quotes.
+    DOUBLE_QUOTED_SPAN,
+    /// `'\`text\`'`: curved single quotes.
+    SINGLE_QUOTED_SPAN,
     /// The attribute list in front of an inline span (`[.role]*text*`).
     INLINE_ATTRLIST,
 }
@@ -150,12 +160,31 @@ impl SyntaxKind {
 
     /// Whether this kind is a span node.
     pub fn is_span(self) -> bool {
-        matches!(self, STRONG_SPAN | EMPHASIS_SPAN | CODE_SPAN | MARK_SPAN)
+        matches!(
+            self,
+            STRONG_SPAN
+                | EMPHASIS_SPAN
+                | CODE_SPAN
+                | MARK_SPAN
+                | SUPERSCRIPT_SPAN
+                | SUBSCRIPT_SPAN
+                | DOUBLE_QUOTED_SPAN
+                | SINGLE_QUOTED_SPAN
+        )
     }
 
     /// Whether this kind is a span mark token.
     pub fn is_span_mark(self) -> bool {
-        matches!(self, STRONG_MARK | EMPHASIS_MARK | CODE_MARK | MARK_MARK)
+        matches!(
+            self,
+            STRONG_MARK
+                | EMPHASIS_MARK
+                | CODE_MARK
+                | MARK_MARK
+                | SUPERSCRIPT_MARK
+                | SUBSCRIPT_MARK
+                | CURVED_QUOTE_MARK
+        )
     }
 }
 

@@ -334,10 +334,12 @@ so treat the adapter output for them as best-effort:
 * Tables.
   These have no ASG definition, so they're emitted as a bare node.
 * Text.
-  Only `&lt;`, `&gt;` and `&amp;`, which come from the special-characters substitution, are decoded.
-  Character references from replacements (for example `&#8217;` for an apostrophe) are left in the text as-is.
+  `&lt;`, `&gt;`, `&amp;` and the numeric character references (from replacements, for example
+  `&#8217;` for an apostrophe, or written in the source) are decoded; other named references
+  are left as they are.
 * Inline nodes with no ASG definition are flattened to their text.
-  This covers anchors, footnotes, kbd, menu, button, inline images, superscript/subscript, and curved quotes.
+  This covers anchors, footnotes, kbd, menu, button, inline images, and superscript/subscript.
+  Curved quotes keep their quotation marks (`“a”`), as in HTML.
 * Includes resolve relative to the current directory, since the request content is passed as a string.
   asciidoctor-rs does the same, in the `safe` mode, and names the document `<stdin>` in an
   `Unresolved directive` line, as Asciidoctor does for a string.

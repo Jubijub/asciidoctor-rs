@@ -28,6 +28,7 @@ pub mod lines;
 mod parser;
 pub mod preprocessor;
 mod sink;
+pub mod subs;
 pub mod syntax;
 
 pub use attributes::Attributes;

@@ -8,6 +8,7 @@ forms, variants, levels, delimiters and markers; it ignores inline content and l
     scripts/compare-with-ruby.py corpus   # every .adoc of the sibling clones
     scripts/compare-with-ruby.py tests    # the inputs of Asciidoctor's test suite
     scripts/compare-with-ruby.py all
+    scripts/compare-with-ruby.py --full corpus   # the whole ASG, inline content included
 
 Each document is processed in its own directory, so that its include directives resolve
 (the inputs of the test suite in `../asciidoctor/test`, where their fixtures are).
@@ -30,7 +31,20 @@ CLONES = ["asciidoc-lang", "asciidoc-tck", "asciidoctor", "asciidoctor.js", "asc
 KEYS = ("form", "variant", "level", "delimiter", "marker")
 
 
+FULL = False
+
+
+def strip_locations(node):
+    if isinstance(node, dict):
+        return {k: strip_locations(v) for k, v in node.items() if k != "location"}
+    if isinstance(node, list):
+        return [strip_locations(v) for v in node]
+    return node
+
+
 def skeleton(node):
+    if FULL:
+        return strip_locations(node)
     if not isinstance(node, dict):
         return None
     out = {"name": node.get("name")}
@@ -83,7 +97,11 @@ def main():
     parser.add_argument("set", choices=["corpus", "tests", "all"])
     parser.add_argument("--build", action="store_true", help="build the Rust adapter first")
     parser.add_argument("-j", "--jobs", type=int, default=8)
+    parser.add_argument("--full", action="store_true",
+                        help="compare the whole ASG (without locations), not the block structure")
     args = parser.parse_args()
+    global FULL
+    FULL = args.full
     if args.build:
         subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoc-tck-adapter"],
                        cwd=REPO, check=True)
@@ -94,9 +112,10 @@ def main():
         cases = list(sets[name]())
         with ThreadPoolExecutor(args.jobs) as pool:
             diffs = [d for d in pool.map(compare, cases) if d]
-        (out_dir / f"{name}.json").write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
+        out = out_dir / f"{name}{'-full' if FULL else ''}.json"
+        out.write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
         print(f"{name}: {len(cases) - len(diffs)} of {len(cases)} identical"
-              f" (differences in {(out_dir / f'{name}.json').relative_to(REPO)})")
+              f" (differences in {out.relative_to(REPO)})")
 
 
 if __name__ == "__main__":

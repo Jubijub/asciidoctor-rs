@@ -1,0 +1,267 @@
+//! Substitutions that change the text of the ASG but not the structure of the tree.
+//!
+//! The tree keeps the source text: `(C)` is text there. The ASG has the text a reader sees,
+//! so the lowering applies Asciidoctor's `replacements` substitution (`REPLACEMENTS` in
+//! `lib/asciidoctor.rb`) to each text node, with the character it gives rather than its HTML
+//! character reference (`©` for `&#169;`). Character references written in the source are
+//! decoded the same way, as Asciidoctor passes them through to the HTML.
+//!
+//! Asciidoctor runs each replacement over the whole text of a paragraph, after the quotes
+//! substitution has turned spans into HTML tags. So a text node is processed with what
+//! surrounds it: the start or the end of the text, or a tag.
+
+/// What is on one side of a text node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    /// The start (or the end) of the text: `^` (or `$`) matches there.
+    Text,
+    /// An HTML tag in Asciidoctor's output (a span or another inline element).
+    Tag,
+}
+
+/// Stands for the `<` or `>` of an HTML tag around a text node: no pattern matches it.
+const TAG: char = '\u{E000}';
+
+/// Applies the `replacements` substitution to a text node, `before` and `after` being what
+/// surrounds it.
+pub fn replacements(text: &str, before: Edge, after: Edge) -> String {
+    if !text.contains(['(', '-', '.', '`', '\'', '>', '<', '&']) {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = Vec::with_capacity(text.len() + 2);
+    if before == Edge::Tag {
+        chars.push(TAG);
+    }
+    chars.extend(text.chars());
+    if after == Edge::Tag {
+        chars.push(TAG);
+    }
+    for pattern in PATTERNS {
+        chars = gsub(&chars, *pattern);
+    }
+    chars.into_iter().filter(|&c| c != TAG).collect()
+}
+
+/// A replacement pattern: at a position, the length of the match and its replacement.
+type Pattern = fn(&[char], usize) -> Option<(usize, String)>;
+
+const PATTERNS: &[Pattern] = &[
+    |c, i| fixed(c, i, "(C)", "\u{a9}"),
+    |c, i| fixed(c, i, "(R)", "\u{ae}"),
+    |c, i| fixed(c, i, "(TM)", "\u{2122}"),
+    spaced_em_dash,
+    em_dash,
+    |c, i| fixed(c, i, "...", "\u{2026}\u{200b}"),
+    |c, i| fixed(c, i, "`'", "\u{2019}"),
+    apostrophe,
+    |c, i| fixed(c, i, "->", "\u{2192}"),
+    |c, i| fixed(c, i, "=>", "\u{21d2}"),
+    |c, i| fixed(c, i, "<-", "\u{2190}"),
+    |c, i| fixed(c, i, "<=", "\u{21d0}"),
+    entity,
+];
+
+/// `String#gsub`: replaces every match, scanning from the end of the previous one.
+fn gsub(chars: &[char], pattern: Pattern) -> Vec<char> {
+    let mut out = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match pattern(chars, i) {
+            Some((len, replacement)) if len > 0 => {
+                out.extend(replacement.chars());
+                i += len;
+            }
+            _ => {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn starts_with(chars: &[char], i: usize, s: &str) -> bool {
+    (i..).zip(s.chars()).all(|(k, c)| chars.get(k) == Some(&c))
+}
+
+/// `\\?<literal>`: an escaped match keeps the literal, without the backslash.
+fn fixed(chars: &[char], i: usize, literal: &str, replacement: &str) -> Option<(usize, String)> {
+    let n = literal.chars().count();
+    if chars[i] == '\\' && starts_with(chars, i + 1, literal) {
+        return Some((n + 1, literal.to_owned()));
+    }
+    starts_with(chars, i, literal).then(|| (n, replacement.to_owned()))
+}
+
+fn is_line_start(chars: &[char], i: usize) -> bool {
+    i == 0 || chars[i - 1] == '\n'
+}
+
+fn is_line_end(chars: &[char], i: usize) -> bool {
+    i == chars.len() || chars[i] == '\n'
+}
+
+/// `(?: |\n|^|\\)--(?: |\n|$)`: an em dash between spaces, which it replaces with thin spaces.
+fn spaced_em_dash(chars: &[char], i: usize) -> Option<(usize, String)> {
+    let lead = if matches!(chars[i], ' ' | '\n' | '\\') && starts_with(chars, i + 1, "--") {
+        1
+    } else if is_line_start(chars, i) && starts_with(chars, i, "--") {
+        0
+    } else {
+        return None;
+    };
+    let after = i + lead + 2;
+    let trail = match chars.get(after) {
+        Some(' ' | '\n') => 1,
+        _ if is_line_end(chars, after) => 0,
+        _ => return None,
+    };
+    let len = lead + 2 + trail;
+    Some(if lead == 1 && chars[i] == '\\' {
+        (len, chars[i + 1..i + len].iter().collect())
+    } else {
+        (len, "\u{2009}\u{2014}\u{2009}".to_owned())
+    })
+}
+
+/// `(\p{Word})\\?--(?=\p{Word})`
+fn em_dash(chars: &[char], i: usize) -> Option<(usize, String)> {
+    let word = |k: usize| chars.get(k).is_some_and(|&c| crate::lines::is_word_char(c));
+    if !word(i) {
+        return None;
+    }
+    let escaped = chars.get(i + 1) == Some(&'\\');
+    let dash = i + 1 + usize::from(escaped);
+    if !(starts_with(chars, dash, "--") && word(dash + 2)) {
+        return None;
+    }
+    let len = dash + 2 - i;
+    Some(if escaped {
+        (len, format!("{}--", chars[i]))
+    } else {
+        (len, format!("{}\u{2014}\u{200b}", chars[i]))
+    })
+}
+
+/// `(\p{Alnum})\\?'(?=\p{Alpha})`
+fn apostrophe(chars: &[char], i: usize) -> Option<(usize, String)> {
+    if !chars[i].is_alphanumeric() {
+        return None;
+    }
+    let escaped = chars.get(i + 1) == Some(&'\\');
+    let quote = i + 1 + usize::from(escaped);
+    if chars.get(quote) != Some(&'\'') || !chars.get(quote + 1).is_some_and(|c| c.is_alphabetic()) {
+        return None;
+    }
+    Some(if escaped {
+        (3, format!("{}'", chars[i]))
+    } else {
+        (2, format!("{}\u{2019}", chars[i]))
+    })
+}
+
+/// `\\?&((?:[a-zA-Z][a-zA-Z]+\d{0,2}|#\d\d\d{0,4}|#x[\da-fA-F][\da-fA-F][\da-fA-F]{0,3});)`:
+/// a character reference in the source. Asciidoctor passes it through to the HTML; the ASG
+/// has the character for a numeric one and for `&lt;`, `&gt;` and `&amp;`, and keeps the
+/// other named ones as they are. An escaped one stays as written, without the backslash.
+fn entity(chars: &[char], i: usize) -> Option<(usize, String)> {
+    let escaped = chars[i] == '\\';
+    let amp = i + usize::from(escaped);
+    if chars.get(amp) != Some(&'&') {
+        return None;
+    }
+    let rest = &chars[amp + 1..];
+    let count = |from: usize, pred: fn(&char) -> bool| {
+        rest.get(from..)
+            .map_or(0, |r| r.iter().take_while(|c| pred(c)).count())
+    };
+    let (len, decoded) = if rest.first() == Some(&'#') {
+        if rest.get(1) == Some(&'x') {
+            let n = count(2, char::is_ascii_hexdigit);
+            if !(2..=5).contains(&n) || rest.get(2 + n) != Some(&';') {
+                return None;
+            }
+            let hex: String = rest[2..2 + n].iter().collect();
+            (
+                n + 3,
+                u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32),
+            )
+        } else {
+            let n = count(1, char::is_ascii_digit);
+            if !(2..=6).contains(&n) || rest.get(1 + n) != Some(&';') {
+                return None;
+            }
+            let dec: String = rest[1..1 + n].iter().collect();
+            (n + 2, dec.parse().ok().and_then(char::from_u32))
+        }
+    } else {
+        let letters = count(0, char::is_ascii_alphabetic);
+        if letters < 2 {
+            return None;
+        }
+        let digits = count(letters, char::is_ascii_digit).min(2);
+        if rest.get(letters + digits) != Some(&';') {
+            return None;
+        }
+        let name: String = rest[..letters + digits].iter().collect();
+        let decoded = match name.as_str() {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            _ => None,
+        };
+        (letters + digits + 1, decoded)
+    };
+    let written: String = chars[amp..=amp + len].iter().collect();
+    let total = len + 1 + usize::from(escaped);
+    Some(match decoded {
+        Some(c) if !escaped => (total, c.to_string()),
+        _ => (total, written),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(text: &str) -> String {
+        replacements(text, Edge::Text, Edge::Text)
+    }
+
+    #[test]
+    fn typographic_replacements() {
+        assert_eq!(r("(C) (R) (TM)"), "\u{a9} \u{ae} \u{2122}");
+        assert_eq!(r("a -- b"), "a\u{2009}\u{2014}\u{2009}b");
+        assert_eq!(r("a\n-- b"), "a\u{2009}\u{2014}\u{2009}b");
+        assert_eq!(r("-- b"), "\u{2009}\u{2014}\u{2009}b");
+        assert_eq!(r("a--b--c"), "a\u{2014}\u{200b}b\u{2014}\u{200b}c");
+        assert_eq!(r("wait..."), "wait\u{2026}\u{200b}");
+        assert_eq!(r("it's `'90s"), "it\u{2019}s \u{2019}90s");
+        assert_eq!(
+            r("a -> b => c <- d <= e"),
+            "a \u{2192} b \u{21d2} c \u{2190} d \u{21d0} e"
+        );
+        assert_eq!(
+            r("&#169; &#x2014; &lt; &copy; &#1;"),
+            "\u{a9} \u{2014} < &copy; &#1;"
+        );
+    }
+
+    #[test]
+    fn escaped_replacements() {
+        assert_eq!(
+            r("\\(C) a\\--b \\... it\\'s \\-> \\&#169;"),
+            "(C) a--b ... it's -> &#169;"
+        );
+        assert_eq!(r("a \\-- b"), "a -- b");
+    }
+
+    #[test]
+    fn tags_around_the_text() {
+        // `*a*'s`: the apostrophe follows the closing tag, not a letter
+        assert_eq!(replacements("'s", Edge::Tag, Edge::Text), "'s");
+        // `--` at the start of a span's text is not at the start of a line
+        assert_eq!(replacements("-- b", Edge::Tag, Edge::Tag), "-- b");
+        assert_eq!(replacements("a --", Edge::Text, Edge::Tag), "a --");
+    }
+}

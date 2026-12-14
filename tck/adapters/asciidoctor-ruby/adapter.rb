@@ -52,8 +52,11 @@ module AsciidocTck
     end
 
     def convert_inline_quoted node
-      # superscript, subscript, curved quotes, unquoted: not in the ASG yet
-      return node.text unless (variant = QUOTE_VARIANTS[node.type])
+      # superscript, subscript, curved quotes, unquoted: not in the ASG yet, so text, with
+      # the quotation marks of curved quotes (as character references, as in HTML)
+      unless (variant = QUOTE_VARIANTS[node.type])
+        return CURVED_QUOTES[node.type]&.then {|open, close| %(#{open}#{node.text}#{close}) } || node.text
+      end
       encode({ 'name' => 'span', 'type' => 'inline', 'variant' => variant, 'form' => 'constrained' }, node.text)
     end
 
@@ -133,10 +136,14 @@ module AsciidocTck
   end
   Asciidoctor::Parser.singleton_class.prepend HeaderAttributeEntries
 
+  CURVED_QUOTES = { double: ['&#8220;', '&#8221;'], single: ['&#8216;', '&#8217;'] }
+
   module_function
 
+  # Character references in the converted text: the special characters, and the numeric ones
+  # that replacements (and the source) give. Other named ones are left as is.
   def decode_text text
-    text.gsub(/&(lt|gt|amp);/) { ENTITIES[$1] }
+    text.gsub(/&(?:(lt|gt|amp)|#(\d+)|#x(\h+));/) { $1 ? ENTITIES[$1] : ($2 ? $2.to_i : $3.to_i(16)).chr(Encoding::UTF_8) }
   end
 
   # Turn a substituted string containing markers into an array of ASG inlines.

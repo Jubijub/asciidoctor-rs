@@ -612,6 +612,12 @@ pub enum SpanVariant {
     Emphasis,
     Code,
     Mark,
+    Superscript,
+    Subscript,
+    /// Curved double quotes.
+    DoubleQuoted,
+    /// Curved single quotes.
+    SingleQuoted,
 }
 
 impl SpanVariant {
@@ -621,6 +627,10 @@ impl SpanVariant {
             SpanVariant::Emphasis => "emphasis",
             SpanVariant::Code => "code",
             SpanVariant::Mark => "mark",
+            SpanVariant::Superscript => "superscript",
+            SpanVariant::Subscript => "subscript",
+            SpanVariant::DoubleQuoted => "double",
+            SpanVariant::SingleQuoted => "single",
         }
     }
 }
@@ -631,17 +641,28 @@ impl Span {
             STRONG_SPAN => SpanVariant::Strong,
             EMPHASIS_SPAN => SpanVariant::Emphasis,
             CODE_SPAN => SpanVariant::Code,
+            SUPERSCRIPT_SPAN => SpanVariant::Superscript,
+            SUBSCRIPT_SPAN => SpanVariant::Subscript,
+            DOUBLE_QUOTED_SPAN => SpanVariant::DoubleQuoted,
+            SINGLE_QUOTED_SPAN => SpanVariant::SingleQuoted,
             _ => SpanVariant::Mark,
         }
     }
 
     /// Whether the span is constrained (single marks) rather than unconstrained (double).
+    /// Curved quotes are constrained, superscript and subscript unconstrained, whatever their
+    /// marks.
     pub fn is_constrained(&self) -> bool {
-        self.0
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .find(|t| t.kind().is_span_mark())
-            .is_some_and(|t| t.text().chars().count() == 1)
+        match self.variant() {
+            SpanVariant::DoubleQuoted | SpanVariant::SingleQuoted => true,
+            SpanVariant::Superscript | SpanVariant::Subscript => false,
+            _ => self
+                .0
+                .children_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .find(|t| t.kind().is_span_mark())
+                .is_some_and(|t| t.text().chars().count() == 1),
+        }
     }
 
     pub fn attrlist(&self) -> Option<InlineAttrlist> {

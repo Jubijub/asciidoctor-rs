@@ -7,6 +7,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::ast::{self, AstNode, Block, Inline};
+use crate::subs::{self, Edge};
 use crate::syntax::{SyntaxElement, SyntaxKind::*, SyntaxNode, SyntaxToken};
 
 /// Maps byte offsets of the source to lines and columns.
@@ -826,23 +827,81 @@ impl Lowering<'_> {
         })]
     }
 
+    /// Lowers the inlines of a text (a paragraph, a title, ...).
     fn inlines(&self, inlines: &[Inline]) -> Vec<Value> {
+        self.inlines_in(inlines, false)
+    }
+
+    /// Lowers inlines; `nested` when they are the content of a span, which Asciidoctor
+    /// renders between HTML tags.
+    fn inlines_in(&self, inlines: &[Inline], nested: bool) -> Vec<Value> {
         let mut out: Vec<Value> = Vec::new();
-        for inline in inlines {
+        let last_index = inlines.len().saturating_sub(1);
+        for (i, inline) in inlines.iter().enumerate() {
             match inline {
-                Inline::Text { value, first, last } => push_text(
-                    &mut out,
-                    json!({
-                        "name": "text", "type": "string", "value": value,
-                        "location": self.location(start_of(first), end_of(last)),
-                    }),
-                ),
+                Inline::Text { value, first, last } => {
+                    let edge = |at_end: bool| {
+                        if at_end && !nested {
+                            Edge::Text
+                        } else {
+                            Edge::Tag
+                        }
+                    };
+                    let value = subs::replacements(value, edge(i == 0), edge(i == last_index));
+                    push_text(
+                        &mut out,
+                        json!({
+                            "name": "text", "type": "string", "value": value,
+                            "location": self.location(start_of(first), end_of(last)),
+                        }),
+                    )
+                }
+                // Superscript, subscript and curved quotes have no ASG node: their text is
+                // kept, with the quotation marks of curved quotes.
+                Inline::Span(span)
+                    if matches!(
+                        span.variant(),
+                        ast::SpanVariant::Superscript
+                            | ast::SpanVariant::Subscript
+                            | ast::SpanVariant::DoubleQuoted
+                            | ast::SpanVariant::SingleQuoted
+                    ) =>
+                {
+                    let (open, close) = match span.variant() {
+                        ast::SpanVariant::DoubleQuoted => ("\u{201c}", "\u{201d}"),
+                        ast::SpanVariant::SingleQuoted => ("\u{2018}", "\u{2019}"),
+                        _ => ("", ""),
+                    };
+                    let marks: Vec<SyntaxToken> = span
+                        .syntax()
+                        .children_with_tokens()
+                        .filter_map(SyntaxElement::into_token)
+                        .filter(|t| t.kind().is_span_mark())
+                        .collect();
+                    let quote = |value: &str, mark: Option<&SyntaxToken>| {
+                        mark.filter(|_| !value.is_empty()).map(|m| {
+                            json!({
+                                "name": "text", "type": "string", "value": value,
+                                "location": self.location(start_of(m), end_of(m)),
+                            })
+                        })
+                    };
+                    if let Some(v) = quote(open, marks.first()) {
+                        push_text(&mut out, v);
+                    }
+                    for value in self.inlines_in(&span.inlines(), true) {
+                        push_text(&mut out, value);
+                    }
+                    if let Some(v) = quote(close, marks.last()) {
+                        push_text(&mut out, v);
+                    }
+                }
                 // `[attrs]#text#` is not a mark but a custom span, which the ASG has no node
                 // for; Asciidoctor's ASG keeps its text only.
                 Inline::Span(span)
                     if span.variant() == ast::SpanVariant::Mark && span.attrlist().is_some() =>
                 {
-                    for value in self.inlines(&span.inlines()) {
+                    for value in self.inlines_in(&span.inlines(), true) {
                         push_text(&mut out, value);
                     }
                 }
@@ -861,7 +920,7 @@ impl Lowering<'_> {
                     );
                     node.insert(
                         "inlines".into(),
-                        Value::Array(self.inlines(&span.inlines())),
+                        Value::Array(self.inlines_in(&span.inlines(), true)),
                     );
                     if let Some(loc) = self.node_location(span.syntax()) {
                         node.insert("location".into(), loc);

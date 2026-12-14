@@ -230,6 +230,23 @@ an admonition paragraph.
 The ASG schema disagrees: it only allows `form: delimited` for these blocks.
 (The reference adapters used to drop the text; they were fixed on 2026-12-13.)
 
+Typographic replacements and character references::
+The spec hasn't settled how to represent them (an open question in `spec/outline.adoc`, and
+the ASG schema has a `charref` literal no one produces).
+The ASG text has the character a reader sees: `(C)` is `©`, `it's` is `it’s`, `&#169;` is
+`©`, `&lt;` is `<`; other named references (`&copy;`) stay as written, as they would in HTML.
+The tree keeps the source; the lowering applies Asciidoctor's `replacements` substitution
+to each text node (`subs.rs`), with what surrounds it: the start or end of the text, or the
+HTML tags of a span, which Ruby's regexes see.
+The reference adapters decode the numeric character references in Asciidoctor's output to
+match.
+
+Superscript, subscript and curved quotes::
+The ASG has no node for them.
+The tree has spans (`SUPERSCRIPT_SPAN`, `SUBSCRIPT_SPAN`, `DOUBLE_QUOTED_SPAN`,
+`SINGLE_QUOTED_SPAN`), and the ASG their text, with the quotation marks of curved quotes
+(`"\`a\`"` is `“a”`), as the reference adapters give it.
+
 == Status
 
 * TCK: 48/48, with locations (the reference adapters don't emit locations).
@@ -252,9 +269,8 @@ The ASG schema disagrees: it only allows `form: delimited` for these blocks.
 * Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
-* Inline markup other than strong, emphasis, code and mark spans: curved quotes, superscript and
-  subscript, passthroughs, attribute references, replacements, special characters, macros
-  (links, xrefs, images, footnotes, ...), hard line breaks.
+* Inline markup: passthroughs, attribute references, macros (links, xrefs, images, footnotes,
+  ...), inline anchors, hard line breaks, callout numbers in verbatim blocks.
 * Attribute references in block content; header attribute values are kept raw.
 * Tables (the content is kept verbatim), checklists, bibliography lists, `[%reversed]` on
   ordered lists.

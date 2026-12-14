@@ -48,7 +48,12 @@ class AsgInlineConverter extends ConverterBase {
 
   convert_inline_quoted (node) {
     const variant = QUOTE_VARIANTS[node.type]
-    if (!variant) return node.text // superscript, subscript, curved quotes, unquoted: not in the ASG yet
+    // superscript, subscript, curved quotes, unquoted: not in the ASG yet, so text, with the
+    // quotation marks of curved quotes (as character references, as in HTML)
+    if (!variant) {
+      const quotes = CURVED_QUOTES[node.type]
+      return quotes ? `${quotes[0]}${node.text}${quotes[1]}` : node.text
+    }
     return this.encode({ name: 'span', type: 'inline', variant, form: 'constrained' }, node.text)
   }
 
@@ -131,8 +136,13 @@ Parser.storeAttribute = function (name, value, doc, attrs, opts) {
   return result
 }
 
+// Character references in the converted text: the special characters, and the numeric ones
+// that replacements (and the source) give. Other named ones are left as is.
+const CURVED_QUOTES = { double: ['&#8220;', '&#8221;'], single: ['&#8216;', '&#8217;'] }
+
 function decodeText (text) {
-  return text.replace(/&(lt|gt|amp);/g, (_, ref) => ({ lt: '<', gt: '>', amp: '&' })[ref])
+  return text.replace(/&(?:(lt|gt|amp)|#(\d+)|#x([0-9a-fA-F]+));/g, (_, named, dec, hex) =>
+    named ? ({ lt: '<', gt: '>', amp: '&' })[named] : String.fromCodePoint(dec ? parseInt(dec, 10) : parseInt(hex, 16)))
 }
 
 // Turn a substituted string containing markers into an array of ASG inlines.
