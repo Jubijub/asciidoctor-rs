@@ -492,6 +492,12 @@ impl DelimitedBlock {
 }
 
 impl VerbatimContent {
+    /// The inline markup of the content, when the block's substitutions make it markup
+    /// rather than lines kept as they are (`subs=+quotes`, verse).
+    pub fn inlines(&self) -> Option<Inlines> {
+        child(&self.0)
+    }
+
     /// The lines of the content, without trailing whitespace.
     pub fn lines(&self) -> Vec<(String, Option<SyntaxToken>)> {
         let mut lines = vec![(String::new(), None)];

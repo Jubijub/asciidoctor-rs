@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::ast::{self, AstNode, Block, Inline};
 use crate::attributes::DROP;
+use crate::inline::Subs;
 use crate::subs::{self, Edge};
 use crate::syntax::{SyntaxElement, SyntaxKind::*, SyntaxNode, SyntaxToken};
 
@@ -610,9 +611,19 @@ impl Lowering<'_> {
                     return None;
                 }
                 let inlines = match (p.verbatim(), p.inlines()) {
-                    // `[source]`, `[listing]` and `[literal]` have the verbatim substitutions
-                    (Some(v), _) => self.verbatim(&v, false, style.as_deref() != Some("verse")),
-                    (None, Some(i)) => self.inlines(&i.inlines()),
+                    // `[source]`, `[listing]` and `[literal]` have the verbatim substitutions,
+                    // `[pass]` none
+                    (Some(v), _) => {
+                        let context = match style.as_deref() {
+                            Some("pass") => "pass",
+                            _ => "listing",
+                        };
+                        let subs = text_subs(&meta, Subs::for_context(context));
+                        self.verbatim(&v, false, subs)
+                    }
+                    (None, Some(i)) => {
+                        self.subbed_inlines(&i.inlines(), text_subs(&meta, Subs::NORMAL))
+                    }
                     (None, None) => Vec::new(),
                 };
                 let admonition = p.admonition_label().or_else(|| {
@@ -688,7 +699,7 @@ impl Lowering<'_> {
                 set(&mut out, "form", json!("indented"));
                 let inlines = p
                     .content()
-                    .map(|v| self.verbatim(&v, true, true))
+                    .map(|v| self.verbatim(&v, true, text_subs(&meta, Subs::VERBATIM)))
                     .unwrap_or_default();
                 set(&mut out, "inlines", Value::Array(inlines));
             }
@@ -719,11 +730,11 @@ impl Lowering<'_> {
                 match d.verbatim() {
                     _ if name == "table" => {}
                     Some(v) => {
-                        let callouts = matches!(name, "listing" | "literal");
+                        let subs = text_subs(&meta, Subs::for_context(context));
                         set(
                             &mut out,
                             "inlines",
-                            Value::Array(self.verbatim(&v, false, callouts)),
+                            Value::Array(self.verbatim(&v, false, subs)),
                         )
                     }
                     None if kind.is_verbatim()
@@ -1083,12 +1094,35 @@ impl Lowering<'_> {
     /// The text of verbatim content: its lines without leading and trailing blank lines
     /// (and, for an indented literal paragraph, without their common indentation), with
     /// the callouts substituted if `callouts` (listing and literal blocks).
-    fn verbatim(
-        &self,
-        content: &ast::VerbatimContent,
-        outdent: bool,
-        callouts: bool,
-    ) -> Vec<Value> {
+    fn verbatim(&self, content: &ast::VerbatimContent, outdent: bool, subs: Subs) -> Vec<Value> {
+        let callouts = subs.callouts;
+        if let Some(inlines) = content.inlines() {
+            let mut values = self.subbed_inlines(&inlines.inlines(), subs);
+            if callouts {
+                // NOTE: the callouts are looked for in each piece of text, not in the lines
+                fn walk(v: &mut Value, found: &mut Vec<String>) {
+                    match v {
+                        Value::Object(o) if o.get("name") == Some(&json!("text")) => {
+                            if let Some(Value::String(s)) = o.get_mut("value") {
+                                let (text, numbers) = subs::callouts_found(s);
+                                *s = text;
+                                found.extend(numbers);
+                            }
+                        }
+                        Value::Object(o) => o.values_mut().for_each(|v| walk(v, found)),
+                        Value::Array(a) => a.iter_mut().for_each(|v| walk(v, found)),
+                        _ => {}
+                    }
+                }
+                let mut found = Vec::new();
+                values.iter_mut().for_each(|v| walk(v, &mut found));
+                let mut registry = self.callouts.borrow_mut();
+                for number in found {
+                    registry.register(&number);
+                }
+            }
+            return values;
+        }
         let mut lines = content.lines();
         while lines.first().is_some_and(|l| l.0.trim().is_empty()) {
             lines.remove(0);
@@ -1131,6 +1165,16 @@ impl Lowering<'_> {
             "name": "text", "type": "string", "value": value,
             "location": self.location(start_of(&first_token) + indent, end_of(&last_token)),
         })]
+    }
+
+    /// Lowers the inlines of a block's text, which got `subs`: the replacements only if they
+    /// are in, and without the special characters, character references as HTML shows them.
+    fn subbed_inlines(&self, inlines: &[Inline], subs: Subs) -> Vec<Value> {
+        let mut values = self.inlines_with(inlines, false, subs.replacements);
+        if !subs.specialchars {
+            values.iter_mut().for_each(decode_references);
+        }
+        values
     }
 
     /// Lowers the inlines of a text (a paragraph, a title, ...).
@@ -1566,19 +1610,7 @@ impl Lowering<'_> {
         });
         if !subs.specialchars {
             // the text is as written, character references included; HTML shows them
-            fn decode(v: &mut Value) {
-                match v {
-                    Value::Object(o) if o.get("name") == Some(&json!("text")) => {
-                        if let Some(Value::String(s)) = o.get_mut("value") {
-                            *s = subs::decode_references(s);
-                        }
-                    }
-                    Value::Object(o) => o.values_mut().for_each(decode),
-                    Value::Array(a) => a.iter_mut().for_each(decode),
-                    _ => {}
-                }
-            }
-            values.iter_mut().for_each(decode);
+            values.iter_mut().for_each(decode_references);
         }
         if m.name().is_some_and(|n| n.text() == "latexmath:") {
             // `$...$` around latexmath is dropped, for AsciiDoc.py
@@ -1852,4 +1884,27 @@ fn token_of(node: &SyntaxNode, kind: crate::syntax::SyntaxKind) -> Option<Syntax
     node.children_with_tokens()
         .filter_map(|e| e.into_token())
         .find(|t| t.kind() == kind)
+}
+
+/// Decodes the character references in the text values of `v`: text without the special
+/// characters substitution keeps them as written, and HTML shows them.
+fn decode_references(v: &mut Value) {
+    match v {
+        Value::Object(o) if o.get("name") == Some(&json!("text")) => {
+            if let Some(Value::String(s)) = o.get_mut("value") {
+                *s = subs::decode_references(s);
+            }
+        }
+        Value::Object(o) => o.values_mut().for_each(decode_references),
+        Value::Array(a) => a.iter_mut().for_each(decode_references),
+        _ => {}
+    }
+}
+
+/// The substitutions a block's text gets (`commit_subs`): `default`, changed by its `subs`
+/// attribute.
+fn text_subs(meta: &ast::BlockMetadata, default: Subs) -> Subs {
+    meta.attributes
+        .get("subs")
+        .map_or(default, |spec| Subs::resolve_block(spec, default))
 }

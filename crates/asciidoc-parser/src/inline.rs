@@ -456,6 +456,8 @@ pub struct Subs {
     pub replacements: bool,
     pub macros: bool,
     pub post_replacements: bool,
+    /// Only for blocks: callouts in verbatim text (`<1>`).
+    pub callouts: bool,
 }
 
 impl Subs {
@@ -466,6 +468,7 @@ impl Subs {
         replacements: false,
         macros: false,
         post_replacements: false,
+        callouts: false,
     };
     pub const BASIC: Subs = Subs {
         specialchars: true,
@@ -478,7 +481,86 @@ impl Subs {
         replacements: true,
         macros: true,
         post_replacements: true,
+        callouts: false,
     };
+    /// `VERBATIM_SUBS`.
+    pub const VERBATIM: Subs = Subs {
+        specialchars: true,
+        callouts: true,
+        ..Subs::NONE
+    };
+
+    /// The default substitutions of the text of a block of this context (`commit_subs`):
+    /// normal for a paragraph or verse, none for a passthrough or comment, special characters
+    /// for stem, verbatim (with callouts) for listing and literal.
+    pub fn for_context(context: &str) -> Subs {
+        match context {
+            "paragraph" | "verse" | "normal" => Subs::NORMAL,
+            "pass" | "comment" => Subs::NONE,
+            "stem" | "latexmath" | "asciimath" => Subs::BASIC,
+            _ => Subs::VERBATIM,
+        }
+    }
+
+    /// Whether these substitutions do more to the text than the verbatim ones: whether it
+    /// is inline markup rather than lines kept as they are.
+    pub fn is_inline(self) -> bool {
+        self.quotes || self.attributes || self.replacements || self.macros || self.post_replacements
+    }
+
+    /// The substitutions of a block (`resolve_block_subs`), from its `subs` attribute and its
+    /// default ones: names and groups (`normal`, `verbatim`, `specialchars`, `none`), with
+    /// `+name`, `name+` and `-name` modifiers relative to the defaults. Unknown names are
+    /// left out. (The order they are given in is not kept: they apply in the usual order.)
+    pub fn resolve_block(spec: &str, defaults: Subs) -> Subs {
+        let spec: String = spec.chars().filter(|&c| c != ' ').collect();
+        let modifiers = spec.contains(['+', '-']);
+        let mut subs: Option<Subs> = None;
+        for key in spec.split(',') {
+            let (key, op) = match key {
+                k if modifiers && k.starts_with('+') => (&k[1..], Some(true)),
+                k if modifiers && k.starts_with('-') => (&k[1..], Some(false)),
+                k if modifiers && k.ends_with('+') => (&k[..k.len() - 1], Some(true)),
+                k => (k, None),
+            };
+            let named = match key {
+                "none" => Subs::NONE,
+                "normal" => Subs::NORMAL,
+                "verbatim" => Subs::VERBATIM,
+                "specialchars" | "specialcharacters" => Subs::BASIC,
+                "quotes" => Subs {
+                    quotes: true,
+                    ..Subs::NONE
+                },
+                "attributes" => Subs {
+                    attributes: true,
+                    ..Subs::NONE
+                },
+                "replacements" => Subs {
+                    replacements: true,
+                    ..Subs::NONE
+                },
+                "macros" => Subs {
+                    macros: true,
+                    ..Subs::NONE
+                },
+                "post_replacements" => Subs {
+                    post_replacements: true,
+                    ..Subs::NONE
+                },
+                "callouts" => Subs {
+                    callouts: true,
+                    ..Subs::NONE
+                },
+                _ => Subs::NONE,
+            };
+            subs = Some(match op {
+                Some(add) => subs.unwrap_or(defaults).with(named, add),
+                None => subs.unwrap_or(Subs::NONE).with(named, true),
+            });
+        }
+        subs.unwrap_or(Subs::NONE)
+    }
 
     /// The substitutions a `pass:` or `stem:` macro names (`resolve_pass_subs`): names,
     /// one-letter hints (`q`, `a`, ...) and groups (`normal`, `none`, ...), with `+name`,
@@ -537,6 +619,7 @@ impl Subs {
             replacements: f(self.replacements, other.replacements),
             macros: f(self.macros, other.macros),
             post_replacements: f(self.post_replacements, other.post_replacements),
+            callouts: f(self.callouts, other.callouts),
         }
     }
 }

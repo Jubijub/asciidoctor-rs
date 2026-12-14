@@ -942,3 +942,30 @@ fn counters_in_attribute_entries_and_lists_count_once() {
     let caption = |k: usize| blocks[k]["metadata"]["attributes"]["caption"].clone();
     assert_eq!((caption(0), caption(1)), (json!("Ex A: "), json!("Ex B: ")));
 }
+
+#[test]
+fn block_subs_change_what_the_text_gets() {
+    let first = |src: &str| full(src)["blocks"][0]["inlines"][0].clone();
+    // a listing with quotes: markup, the blank lines around it dropped
+    assert_eq!(
+        first("[subs=+quotes]\n----\n\n*b* x\n----")["variant"],
+        json!("strong")
+    );
+    // verse has the normal substitutions
+    assert_eq!(
+        first("[verse]\n____\n*b*\n____")["variant"],
+        json!("strong")
+    );
+    // none: the text as written, character references as HTML shows them
+    assert_eq!(first("[subs=none]\n*b* &amp;")["value"], json!("*b* &"));
+    // no replacements
+    assert_eq!(
+        first("[subs=\"-replacements\"]\na -- b")["value"],
+        json!("a -- b")
+    );
+    // a passthrough block with attributes
+    assert_eq!(
+        first("[subs=attributes]\n++++\n{lt}\n++++")["value"],
+        json!("<")
+    );
+}

@@ -1116,19 +1116,18 @@ impl<'s> Parser<'s> {
         if d.kind == DelimiterKind::Table {
             self.table(open, closing, meta);
         } else if verbatim {
-            let mut started = false;
+            let mut content = Vec::new();
             while let Some(l) = self.peek().filter(|l| l.text != closing) {
-                if !started {
-                    self.sink.start(VERBATIM_CONTENT, l.offset);
-                    started = true;
-                }
-                self.tok(TEXT, l, 0..l.text.len());
-                self.sink.eol();
+                content.push(l);
                 self.i += 1;
             }
-            if started {
-                self.sink.finish();
-            }
+            let context = d.kind.block_context(meta.style.as_deref());
+            let subs = if context == "comment" {
+                inline::Subs::NONE
+            } else {
+                Self::block_subs(meta, inline::Subs::for_context(context))
+            };
+            self.verbatim_content(&content, subs, meta);
         } else {
             let end = (self.i..self.limit)
                 .find(|&k| self.lines[k].text == closing)
@@ -1151,6 +1150,47 @@ impl<'s> Parser<'s> {
                 self.i += 1;
             }
             _ => self.warn(open, format!("unterminated block: {}", open.text)),
+        }
+        self.sink.finish();
+    }
+
+    /// The substitutions of a block's text (`commit_subs`): `default`, changed by its `subs`
+    /// attribute.
+    fn block_subs(meta: &Meta, default: inline::Subs) -> inline::Subs {
+        meta.named("subs")
+            .map_or(default, |spec| inline::Subs::resolve_block(spec, default))
+    }
+
+    /// The lines of a verbatim block or paragraph: kept as they are (`TEXT` tokens), or, when
+    /// `subs` does more than the verbatim substitutions, inline markup from the first line
+    /// that isn't blank to the last (Asciidoctor drops the blank lines around verbatim
+    /// content).
+    fn verbatim_content(&mut self, content: &[Line<'s>], subs: inline::Subs, meta: &Meta) {
+        let Some(first) = content.first() else { return };
+        self.sink.start(VERBATIM_CONTENT, first.offset);
+        if subs.is_inline() {
+            let start = content.iter().position(|l| !l.text.trim().is_empty());
+            let end = content.iter().rposition(|l| !l.text.trim().is_empty());
+            if let (Some(start), Some(end)) = (start, end) {
+                let segments: Vec<(usize, &str)> = content[start..=end]
+                    .iter()
+                    .map(|l| (l.offset, l.text))
+                    .collect();
+                let hardbreaks = meta.options.iter().any(|o| o == "hardbreaks");
+                self.inline_in(
+                    &segments,
+                    inline::Context {
+                        hardbreaks,
+                        subs,
+                        ..Default::default()
+                    },
+                );
+            }
+        } else {
+            for l in content {
+                self.tok(TEXT, *l, 0..l.text.len());
+                self.sink.eol();
+            }
         }
         self.sink.finish();
     }
@@ -1330,17 +1370,19 @@ impl<'s> Parser<'s> {
             segments[0] = (first.offset + text_start, &first.text[text_start..]);
         }
         if verbatim {
-            self.sink.start(VERBATIM_CONTENT, first.offset);
-            for l in &content {
-                self.tok(TEXT, *l, 0..l.text.len());
-            }
-            self.sink.finish();
+            let subs = if meta.style_is(&["comment"]) {
+                inline::Subs::NONE
+            } else {
+                Self::block_subs(meta, inline::Subs::NONE)
+            };
+            self.verbatim_content(&content, subs, meta);
         } else {
             let hardbreaks = meta.options.iter().any(|o| o == "hardbreaks");
             self.inline_in(
                 &segments,
                 inline::Context {
                     hardbreaks,
+                    subs: Self::block_subs(meta, inline::Subs::NORMAL),
                     ..Default::default()
                 },
             );
@@ -1375,13 +1417,18 @@ impl<'s> Parser<'s> {
         if meta.style_is(&["verse"]) {
             // verse keeps its lines, but its text has the normal substitutions
             let segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
-            self.inline(&segments);
+            let hardbreaks = meta.options.iter().any(|o| o == "hardbreaks");
+            self.inline_in(
+                &segments,
+                inline::Context {
+                    hardbreaks,
+                    subs: Self::block_subs(meta, inline::Subs::NORMAL),
+                    ..Default::default()
+                },
+            );
         } else {
-            self.sink.start(VERBATIM_CONTENT, first.offset);
-            for l in &content {
-                self.tok(TEXT, *l, 0..l.text.len());
-            }
-            self.sink.finish();
+            let subs = Self::block_subs(meta, inline::Subs::VERBATIM);
+            self.verbatim_content(&content, subs, meta);
         }
         self.sink.eol();
         self.sink.finish();

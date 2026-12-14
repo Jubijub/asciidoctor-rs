@@ -240,6 +240,14 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   escaped, then references substituted (a reference to an attribute an entry set gives what
   that entry stored, so it is escaped too). The ASG header `attributes` show that; the text
   gets the value as written.
+* A block's `subs` attribute changes the substitutions of its text (`commit_subs`,
+  `resolve_block_subs`): names and groups, with `+name`, `name+` and `-name` relative to the
+  defaults (normal for paragraphs and verse, verbatim for listing and literal, none for pass,
+  special characters for stem). When they do more than the verbatim ones, the content of a
+  verbatim block or paragraph is inline markup in the tree (`INLINES` in `VERBATIM_CONTENT`),
+  from its first non-blank line to its last. The substitutions apply in the usual order,
+  not in the order the attribute lists them. Callouts are looked for in each piece of text.
+  An indented (literal) paragraph keeps its lines whatever its `subs`.
 * `{counter:name}` and `{set:name:value}` take effect in attribute entry values and block
   attribute lists too, once each (`sub_attributes` runs on them when they are read), so a
   `:seq: {counter:seq}` entry steps the counter.
@@ -442,9 +450,9 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 863 of 905 corpus files, 3185 of 3214 test suite inputs.
-  The main remaining causes: substitutions of verbatim blocks (`subs`), overlapping spans
-  (where the Ruby adapter rebuilds the tree from tags that don't nest).
+  2026-12-14: 877 of 905 corpus files, 3185 of 3214 test suite inputs.
+  The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
+  tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
 === Not implemented yet
 
