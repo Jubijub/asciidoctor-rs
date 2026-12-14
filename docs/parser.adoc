@@ -198,6 +198,10 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   item, not to the nested item before it.
 * After a blank line in a list item, an indented line starts a literal paragraph that runs to
   the next blank line or list continuation, even over list item lines.
+* The lines of a list item's text after the item line are a block of their own in
+  `Parser.parse_list_item` (`next_block`), folded into the text: if the first of them is
+  indented, their common indentation goes (`adjust_indentation!`). The tree has it as
+  `WHITESPACE` trivia.
 * A description list term with no description is grouped with the next term into one item.
   A term with nothing after its marker takes the following text, even after blank lines, as
   its description; a delimited block there ends the item instead.
@@ -391,10 +395,9 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 728 of 905 corpus files, 3165 of 3214 test suite inputs.
+  2026-12-13: 733 of 905 corpus files, 3165 of 3214 test suite inputs.
   The main remaining causes: tables, block metadata (captions, `imagesdir`), the attributes
-  derived from the header (`doctitle`, `firstname`, `revnumber`...), the continuation lines
-  of list items (Asciidoctor strips their indentation).
+  derived from the header (`doctitle`, `firstname`, `revnumber`...).
 
 === Not implemented yet
 

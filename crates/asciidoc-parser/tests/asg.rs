@@ -760,3 +760,15 @@ fn hard_line_breaks_drop_their_plus() {
     // with the option, the last line keeps its ` +`
     assert_eq!(doc["blocks"][1]["inlines"], json!([text("a\nb +")]));
 }
+
+#[test]
+fn list_item_lines_lose_their_common_indentation() {
+    let principal = |src: &str| full(src)["blocks"][0]["items"][0]["principal"].clone();
+    assert_eq!(principal("* a\n  b\n    c"), json!([text("a\nb\n  c")]));
+    assert_eq!(
+        principal("term::\n  desc\n  more"),
+        json!([text("desc\nmore")])
+    );
+    // only when the first of the lines is indented
+    assert_eq!(principal("* x\ny\n  z"), json!([text("x\ny\n  z")]));
+}

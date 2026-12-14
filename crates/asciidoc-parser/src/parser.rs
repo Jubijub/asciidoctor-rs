@@ -1298,9 +1298,9 @@ impl<'s> Parser<'s> {
             if checkbox {
                 self.tok(CHECKBOX, line, item.text..item.text + 3);
                 self.tok(WHITESPACE, line, item.text + 3..item.text + 4);
-                self.principal(line, item.text + 4, true);
+                self.principal(line, item.text + 4, true, false);
             } else {
-                self.principal(line, item.text, true);
+                self.principal(line, item.text, true, false);
             }
             self.attachments(false, false);
             self.sink.finish();
@@ -1343,7 +1343,7 @@ impl<'s> Parser<'s> {
             let described = match d.text {
                 Some(text) => {
                     self.tok(WHITESPACE, line, d.marker.end..text);
-                    self.principal(line, text, false);
+                    self.principal(line, text, false, false);
                     self.attachments(false, true);
                     true
                 }
@@ -1380,8 +1380,9 @@ impl<'s> Parser<'s> {
     /// The principal text of a list item: a paragraph starting at `text_start` on the current
     /// line, which list item lines and list continuations also end. With `fold` (the items of
     /// lists other than description lists), text after block attribute lines right below the
-    /// item line is part of it.
-    fn principal(&mut self, first: Line<'s>, text_start: usize, fold: bool) {
+    /// item line is part of it. `own_line`: the text starts on a line of its own, below the
+    /// term of a description list item, rather than on the item line.
+    fn principal(&mut self, first: Line<'s>, text_start: usize, fold: bool, own_line: bool) {
         let ctx = Ctx {
             sections: None,
             in_list: true,
@@ -1421,6 +1422,26 @@ impl<'s> Parser<'s> {
         self.comment_trivia(&comments, content.last().unwrap().end());
         let mut segments: Vec<(usize, &str)> = content.iter().map(|l| (l.offset, l.text)).collect();
         segments[0] = (first.offset + text_start, &first.text[text_start..]);
+        // `Parser.parse_list_item`: the lines after the item line are read as a block of their
+        // own (`next_block`), folded into the text; if its first line is indented, their
+        // common indentation goes (`adjust_indentation!`)
+        let own = usize::from(!own_line);
+        if content
+            .get(own)
+            .is_some_and(|l| l.text.starts_with([' ', '\t']))
+        {
+            let indent = |t: &str| t.len() - t.trim_start().len();
+            let common = content[own..]
+                .iter()
+                .map(|l| indent(l.text))
+                .min()
+                .unwrap_or(0);
+            for (segment, l) in segments.iter_mut().zip(&content).skip(1) {
+                self.sink
+                    .add_trivia(l.offset, l.offset + common, WHITESPACE);
+                *segment = (l.offset + common, &l.text[common..]);
+            }
+        }
         self.inline_in(
             &segments,
             inline::Context {
@@ -1525,7 +1546,7 @@ impl<'s> Parser<'s> {
                     self.i = k;
                     let indent = next.text.len() - text.len();
                     self.tok(WHITESPACE, next, 0..indent);
-                    self.principal(next, indent, false);
+                    self.principal(next, indent, false, true);
                     attached = true;
                 }
             }
