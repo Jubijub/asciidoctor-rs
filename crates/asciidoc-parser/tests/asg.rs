@@ -1019,3 +1019,16 @@ fn source_blocks_get_attributes_from_the_document() {
     );
     assert_eq!(doc["blocks"][2]["metadata"]["options"], json!(["linenums"]));
 }
+
+#[test]
+fn callouts_follow_the_line_comment_of_their_block() {
+    let doc = full(
+        "[line-comment=%]\n----\na % <1>\nb // <2>\n----\n<1> x\n<2> y\n\n:line-comment: ;\n\n----\nc ; <1>\n----\n",
+    );
+    assert_eq!(
+        doc["blocks"][0]["inlines"][0]["value"],
+        json!("a <1>\nb // <2>")
+    );
+    // the document attribute doesn't count
+    assert_eq!(doc["blocks"][2]["inlines"][0]["value"], json!("c ; <1>"));
+}

@@ -45,14 +45,17 @@ pub struct SourceAttributes {
 }
 
 /// The `indent` and `tabsize` of a verbatim block, which Asciidoctor applies to its lines
-/// (`Parser.adjust_indentation!`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// (`Parser.adjust_indentation!`), and its `line-comment`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct VerbatimLayout {
     /// The number of spaces to indent the lines by, once their common indentation is
     /// removed; `None` keeps the indentation.
     pub indent: Option<usize>,
     /// The width of a tab, which tabs are expanded to; 0 keeps them.
     pub tabsize: usize,
+    /// The block's `line-comment` attribute: the line comment a callout may follow, in place
+    /// of `//`, `#`, `--` and `;;` (`CalloutExtractRxMap`).
+    pub line_comment: Option<String>,
 }
 
 /// The result of parsing: a lossless syntax tree and what went wrong on the way.
@@ -1315,18 +1318,20 @@ impl<'s> Parser<'s> {
             .named("tabsize")
             .or_else(|| self.attributes.get("tabsize"))
             .map_or(0, crate::table::ruby_to_i);
-        if layout != Layout::Kept && (indent.is_some() || tabsize > 0) {
+        let mut recorded = VerbatimLayout {
+            // the block's own only: `attr? 'line-comment'` has no document fallback
+            line_comment: meta.named("line-comment").map(str::to_owned),
+            ..Default::default()
+        };
+        if layout != Layout::Kept {
             // a negative indent keeps the indentation, as no indent does
-            let indent = indent
+            recorded.indent = indent
                 .map(crate::table::ruby_to_i)
                 .and_then(|n| usize::try_from(n).ok());
-            self.verbatim_layouts.insert(
-                first.offset,
-                VerbatimLayout {
-                    indent,
-                    tabsize: usize::try_from(tabsize).unwrap_or(0),
-                },
-            );
+            recorded.tabsize = usize::try_from(tabsize).unwrap_or(0);
+        }
+        if recorded != VerbatimLayout::default() {
+            self.verbatim_layouts.insert(first.offset, recorded);
         }
         self.sink.start(VERBATIM_CONTENT, first.offset);
         if subs.is_inline() {

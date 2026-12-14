@@ -1126,26 +1126,35 @@ impl Lowering<'_> {
     /// the callouts substituted if `callouts` (listing and literal blocks).
     fn verbatim(&self, content: &ast::VerbatimContent, outdent: bool, subs: Subs) -> Vec<Value> {
         let callouts = subs.callouts;
+        let layout = self
+            .verbatim_layouts
+            .and_then(|l| l.get(&usize::from(content.syntax().text_range().start())));
+        let line_comment = layout.and_then(|l| l.line_comment.as_deref());
         if let Some(inlines) = content.inlines() {
             let mut values = self.subbed_inlines(&inlines.inlines(), subs);
             if callouts {
                 // NOTE: the callouts are looked for in each piece of text, not in the lines
-                fn walk(v: &mut Value, found: &mut Vec<String>) {
+                fn walk(v: &mut Value, found: &mut Vec<String>, line_comment: Option<&str>) {
                     match v {
                         Value::Object(o) if o.get("name") == Some(&json!("text")) => {
                             if let Some(Value::String(s)) = o.get_mut("value") {
-                                let (text, numbers) = subs::callouts_found(s);
-                                *s = text;
-                                found.extend(numbers);
+                                // the callouts are registered as `catalog_callouts` finds
+                                // them, whatever the `line-comment`
+                                found.extend(subs::callouts_found(s, None).1);
+                                *s = subs::callouts_found(s, line_comment).0;
                             }
                         }
-                        Value::Object(o) => o.values_mut().for_each(|v| walk(v, found)),
-                        Value::Array(a) => a.iter_mut().for_each(|v| walk(v, found)),
+                        Value::Object(o) => {
+                            o.values_mut().for_each(|v| walk(v, found, line_comment))
+                        }
+                        Value::Array(a) => a.iter_mut().for_each(|v| walk(v, found, line_comment)),
                         _ => {}
                     }
                 }
                 let mut found = Vec::new();
-                values.iter_mut().for_each(|v| walk(v, &mut found));
+                values
+                    .iter_mut()
+                    .for_each(|v| walk(v, &mut found, line_comment));
                 let mut registry = self.callouts.borrow_mut();
                 for number in found {
                     registry.register(&number);
@@ -1166,9 +1175,6 @@ impl Lowering<'_> {
         let (Some(first_token), Some(last_token)) = (first.1.clone(), last.1.clone()) else {
             return Vec::new();
         };
-        let layout = self
-            .verbatim_layouts
-            .and_then(|l| l.get(&usize::from(content.syntax().text_range().start())));
         let mut lines: Vec<String> = lines.iter().map(|l| l.0.clone()).collect();
         if let Some(layout) = layout.filter(|l| l.tabsize > 0) {
             for line in &mut lines {
@@ -1201,7 +1207,8 @@ impl Lowering<'_> {
         }
         let value = lines.join("\n");
         let value = if callouts {
-            let (value, found) = subs::callouts_found(&value);
+            let found = subs::callouts_found(&value, None).1;
+            let value = subs::callouts_found(&value, line_comment).0;
             let mut registry = self.callouts.borrow_mut();
             for number in found {
                 registry.register(&number);

@@ -276,23 +276,30 @@ fn entity(chars: &[char], i: usize) -> Option<(usize, String)> {
 /// after a line comment `//`, `#`, `--` or `;;`) is `<n>`, as the reference adapters give it;
 /// `<.>` is numbered in order. An escaped one (`\<1>`) stays, without the backslash.
 pub fn callouts(text: &str) -> String {
-    callouts_found(text).0
+    callouts_found(text, None).0
 }
 
 /// [`callouts`], and the numbers of the callouts found, in order (escaped ones left out), as
-/// `catalog_callouts` registers them.
-pub fn callouts_found(text: &str) -> (String, Vec<String>) {
+/// `catalog_callouts` registers them. With a `line_comment` (the `line-comment` attribute),
+/// a callout may follow that comment rather than `//`, `#`, `--` or `;;`, and has no XML
+/// guard (`CalloutExtractRxMap`).
+pub fn callouts_found(text: &str, line_comment: Option<&str>) -> (String, Vec<String>) {
     let mut autonum = 0;
     let mut found = Vec::new();
     let text = text
         .split('\n')
-        .map(|line| callouts_in_line(line, &mut autonum, &mut found))
+        .map(|line| callouts_in_line(line, line_comment, &mut autonum, &mut found))
         .collect::<Vec<_>>()
         .join("\n");
     (text, found)
 }
 
-fn callouts_in_line(line: &str, autonum: &mut usize, found: &mut Vec<String>) -> String {
+fn callouts_in_line(
+    line: &str,
+    line_comment: Option<&str>,
+    autonum: &mut usize,
+    found: &mut Vec<String>,
+) -> String {
     if !line.contains('<') {
         return line.to_owned();
     }
@@ -300,7 +307,7 @@ fn callouts_in_line(line: &str, autonum: &mut usize, found: &mut Vec<String>) ->
     let mut out = String::with_capacity(line.len());
     let mut p = 0;
     while p < chars.len() {
-        match callout_at(&chars, p) {
+        match callout_at(&chars, p, line_comment) {
             Some(m) => {
                 if m.escaped {
                     // the match without its backslash
@@ -336,15 +343,24 @@ struct Callout {
     number: String,
 }
 
-/// `((?://|#|--|;;) ?)?(\\)?<!?(|--)(\d+|\.)\3>(?=(?: ?\\?<!?\3(?:\d+|\.)\3>)*$)` at `p`.
-fn callout_at(chars: &[char], p: usize) -> Option<Callout> {
+/// `((?://|#|--|;;) ?)?(\\)?<!?(|--)(\d+|\.)\3>(?=(?: ?\\?<!?\3(?:\d+|\.)\3>)*$)` at `p`,
+/// or with a `line_comment`, `(<line_comment> ?)?(\\)?<()(\d+|\.)>(?=(?: ?\\?<(?:\d+|\.)>)*$)`.
+fn callout_at(chars: &[char], p: usize, line_comment: Option<&str>) -> Option<Callout> {
     let starts = |i: usize, s: &str| {
         s.chars()
             .enumerate()
             .all(|(k, c)| chars.get(i + k) == Some(&c))
     };
     let mut prefixes = Vec::with_capacity(3);
-    for comment in ["//", "#", "--", ";;"] {
+    let default_comments = ["//", "#", "--", ";;"];
+    let comments: &[&str] = match line_comment {
+        Some("") => &[],
+        Some(comment) => &[comment][..],
+        None => &default_comments,
+    };
+    // a custom line comment has no XML guard: `<1>` only
+    let guarded = line_comment.is_none();
+    for &comment in comments {
         if starts(p, comment) {
             let after = p + comment.chars().count();
             if chars.get(after) == Some(&' ') {
@@ -357,7 +373,12 @@ fn callout_at(chars: &[char], p: usize) -> Option<Callout> {
     prefixes.push(p);
     for q in prefixes {
         let escaped = chars.get(q) == Some(&'\\');
-        let Some((guard, number, end)) = mark_at(chars, q + usize::from(escaped), None) else {
+        let Some((guard, number, end)) = mark_at(
+            chars,
+            q + usize::from(escaped),
+            (!guarded).then_some(false),
+            guarded,
+        ) else {
             continue;
         };
         // only more callouts with the same guard up to the end of the line
@@ -372,7 +393,7 @@ fn callout_at(chars: &[char], p: usize) -> Option<Callout> {
             }
             let mut j = k + usize::from(chars[k] == ' ');
             j += usize::from(chars.get(j) == Some(&'\\'));
-            match mark_at(chars, j, Some(guard)) {
+            match mark_at(chars, j, Some(guard), guarded) {
                 Some((_, _, next)) => k = next,
                 None => break,
             }
@@ -382,13 +403,18 @@ fn callout_at(chars: &[char], p: usize) -> Option<Callout> {
 }
 
 /// `<!?(|--)(\d+|\.)\1>` at `i` (with the given guard, if any); returns the guard, the
-/// number and where it ends.
-fn mark_at(chars: &[char], i: usize, guard: Option<bool>) -> Option<(bool, String, usize)> {
+/// number and where it ends. Without `bang`, `<!` is no mark.
+fn mark_at(
+    chars: &[char],
+    i: usize,
+    guard: Option<bool>,
+    bang: bool,
+) -> Option<(bool, String, usize)> {
     if chars.get(i) != Some(&'<') {
         return None;
     }
     let mut k = i + 1;
-    k += usize::from(chars.get(k) == Some(&'!'));
+    k += usize::from(bang && chars.get(k) == Some(&'!'));
     for dashes in [false, true] {
         if guard.is_some_and(|g| g != dashes) {
             continue;

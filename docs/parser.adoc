@@ -420,7 +420,11 @@ the block) and `<!--1-->` at the end of a line, with a line comment before them 
 into callout marks.
 The tree keeps the verbatim lines as they are; the lowering applies the substitution
 (`subs::callouts`), giving `<n>` without the line comment, as the reference adapters do.
-NOTE: the `line-comment` attribute and `subs` on the block aren't taken into account.
+A block's own `line-comment` attribute (not the document's: `attr?` has no fallback here)
+replaces the line comments `//`, `#`, `--` and `;;`, and drops the `<!--1-->` form
+(`CalloutExtractRxMap`); an empty one allows none. The callout list still counts the
+callouts as `catalog_callouts` finds them, with the default expression, so a `<!--5-->`
+after `[line-comment=%]` is counted though it stays as written.
 
 Inline anchors::
 `[[id]]`, `[[id,reftext]]` and `anchor:id[reftext]` are an `INLINE_ANCHOR` node (`L_BRACKET`,
@@ -467,7 +471,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 883 of 905 corpus files, 3190 of 3214 test suite inputs.
+  2026-12-14: 884 of 905 corpus files, 3190 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
