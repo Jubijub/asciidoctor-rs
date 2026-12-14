@@ -14,7 +14,7 @@
 //! let src = "= Title\n\nSome *strong* text.\n";
 //! let parse = parse_document(src, Attributes::with_defaults());
 //! assert_eq!(parse.syntax().text().to_string(), src);
-//! let asg = asciidoc_parser::asg::document(&parse, src);
+//! let asg = asciidoc_parser::asg::document(&parse);
 //! assert_eq!(asg["blocks"][0]["inlines"][1]["variant"], "strong");
 //! ```
 
@@ -22,6 +22,7 @@ pub mod asg;
 pub mod ast;
 pub mod attributes;
 pub mod attrlist;
+pub mod include;
 mod inline;
 pub mod lines;
 mod parser;
@@ -30,6 +31,7 @@ mod sink;
 pub mod syntax;
 
 pub use attributes::Attributes;
-pub use parser::{Parse, parse_document, parse_inline};
+pub use include::{FsLoader, Includes, Loader};
+pub use parser::{Parse, parse_document, parse_document_with_includes, parse_inline};
 pub use preprocessor::{Diagnostic, Severity, preprocess};
 pub use syntax::{SyntaxKind, SyntaxNode, SyntaxToken};

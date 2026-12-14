@@ -9,6 +9,9 @@ forms, variants, levels, delimiters and markers; it ignores inline content and l
     scripts/compare-with-ruby.py tests    # the inputs of Asciidoctor's test suite
     scripts/compare-with-ruby.py all
 
+Each document is processed in its own directory, so that its include directives resolve
+(the inputs of the test suite in `../asciidoctor/test`, where their fixtures are).
+
 Differences go to target/compare-with-ruby/<set>.json, with both skeletons, so they can be
 read one by one. Build the Rust adapter first (tck/run-tck.sh rs does), or pass --build.
 """
@@ -45,7 +48,7 @@ def corpus():
         for path in sorted((WORKSPACE / clone).rglob("*")):
             if path.suffix in (".adoc", ".asciidoc", ".asc") and "node_modules" not in path.parts:
                 try:
-                    yield str(path.relative_to(WORKSPACE)), path.read_text()
+                    yield str(path.relative_to(WORKSPACE)), path.read_text(), path.parent
                 except (UnicodeDecodeError, OSError):
                     pass
 
@@ -56,21 +59,22 @@ def test_inputs():
         capture_output=True, text=True, check=True,
     ).stdout
     for i in json.loads(out):
-        yield f"{i['file']}:{i['line']}", i["contents"]
+        yield f"{i['file']}:{i['line']}", i["contents"], WORKSPACE / "asciidoctor/test"
 
 
-def run(cmd, contents):
+def run(cmd, contents, cwd):
     request = json.dumps({"contents": contents, "path": "doc.adoc", "type": "block"})
     try:
-        result = subprocess.run(cmd, input=request, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(cmd, input=request, capture_output=True, text=True, timeout=60,
+                                cwd=cwd)
         return skeleton(json.loads(result.stdout))
     except (json.JSONDecodeError, subprocess.TimeoutExpired) as e:
         return {"error": type(e).__name__}
 
 
 def compare(case):
-    label, contents = case
-    rs, rb = run([str(RS)], contents), run(RB, contents)
+    label, contents, cwd = case
+    rs, rb = run([str(RS)], contents, cwd), run(RB, contents, cwd)
     return None if rs == rb else {"case": label, "contents": contents, "rs": rs, "ruby": rb}
 
 

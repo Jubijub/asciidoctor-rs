@@ -5,7 +5,9 @@
 //! trivia with its source range. The parser works on the lines and puts the trivia back into
 //! the tree, which keeps the tree lossless.
 //!
-//! NOTE: include directives are not processed yet; an `include::` line is passed through.
+//! Include directives are processed by [`crate::include`]: it inserts the included lines after
+//! the directive line, and this pass then turns the directive line into trivia. Without
+//! include processing, an `include::` line is passed through as text.
 //! NOTE: Asciidoctor evaluates conditionals lazily, as the parser reads lines, so an attribute
 //! entry affects the conditionals below it. This pass tracks attribute entries itself to get
 //! the same effect, but it cannot tell an attribute entry from a line that looks like one
@@ -14,6 +16,7 @@
 use std::ops::Range;
 
 use crate::attributes::Attributes;
+use crate::include::{self, Pending, SourceMap};
 use crate::lines::{self, is_rstrip_char};
 use crate::syntax::SyntaxKind;
 
@@ -57,8 +60,10 @@ pub enum Severity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
-    /// The 1-based source line.
+    /// The 1-based line, in the file it is reported on.
     pub line: usize,
+    /// The file it is reported on, for an included file (as the source map shows it).
+    pub path: Option<String>,
     pub message: String,
 }
 
@@ -118,8 +123,30 @@ fn directive(line: &str) -> Option<Directive<'_>> {
     })
 }
 
-/// Runs the preprocessor over `src`.
+/// Runs the preprocessor over `src`, passing include directives through as text.
 pub fn preprocess<'s>(src: &'s str, attributes: Attributes) -> Preprocessed<'s> {
+    run(src, attributes, &SourceMap::default(), false).0
+}
+
+/// Runs the preprocessor over the text [`include::expand`] gave: an include directive line is
+/// trivia, and the included lines follow it.
+pub fn preprocess_expanded<'s>(
+    text: &'s str,
+    attributes: Attributes,
+    map: &SourceMap,
+) -> Preprocessed<'s> {
+    run(text, attributes, map, false).0
+}
+
+/// Runs the preprocessor over `src`, an expanded text whose inserted pieces `map` records.
+/// With `stop`, stops at the first include directive line not processed yet and returns it,
+/// the attributes then being those in effect at that line.
+pub(crate) fn run<'s>(
+    src: &'s str,
+    attributes: Attributes,
+    map: &SourceMap,
+    stop: bool,
+) -> (Preprocessed<'s>, Option<Pending>) {
     let mut out = Preprocessed {
         attributes,
         ..Default::default()
@@ -127,6 +154,10 @@ pub fn preprocess<'s>(src: &'s str, attributes: Attributes) -> Preprocessed<'s> 
     let mut stack: Vec<Frame> = Vec::new();
     let mut pos = 0;
     let mut lineno = 0;
+    // The inclusions the current line is in, innermost last, with the line number to go
+    // back to after each one.
+    let mut within: Vec<(usize, usize)> = Vec::new();
+    let mut next_inclusion = 0;
     if src.starts_with('\u{FEFF}') {
         out.trivia.push(Trivia {
             range: 0..3,
@@ -135,7 +166,31 @@ pub fn preprocess<'s>(src: &'s str, attributes: Attributes) -> Preprocessed<'s> 
         pos = 3;
     }
     while pos < src.len() {
+        while let Some(&(i, saved)) = within.last() {
+            if map.inclusions[i].range.end > pos {
+                break;
+            }
+            lineno = saved;
+            within.pop();
+        }
+        while let Some(inc) = map.inclusions.get(next_inclusion)
+            && inc.range.start <= pos
+        {
+            if inc.range.start == pos && inc.range.end > pos {
+                within.push((next_inclusion, lineno));
+                lineno = inc.lineno - 1;
+            }
+            next_inclusion += 1;
+        }
         lineno += 1;
+        let current = within.last().map(|&(i, _)| &map.inclusions[i]);
+        let asciidoc = current.is_none_or(|inc| inc.asciidoc);
+        // The file the line is in: generated lines are in the file of their directive.
+        let file = within
+            .iter()
+            .rev()
+            .map(|&(i, _)| &map.inclusions[i])
+            .find(|inc| inc.path.is_some());
         let (content_end, term_end) = match src[pos..].find('\n') {
             Some(nl) => {
                 let nl = pos + nl;
@@ -152,7 +207,59 @@ pub fn preprocess<'s>(src: &'s str, attributes: Attributes) -> Preprocessed<'s> 
         let text = raw.trim_end_matches(is_rstrip_char);
         let text_end = pos + text.len();
         let skipping = stack.last().is_some_and(|f| f.skipping);
+        let diagnostics_before = out.diagnostics.len();
 
+        if !asciidoc {
+            // The lines of a file that isn't AsciiDoc aren't preprocessed.
+            push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
+            pos = term_end;
+            continue;
+        }
+        if let Some((escaped, target, attrlist)) = include::include_directive(text)
+            .filter(|_| !skipping && map.handled(pos) != Some(false))
+        {
+            if map.handled(pos) == Some(true) {
+                out.trivia.push(Trivia {
+                    range: pos..term_end,
+                    kind: SyntaxKind::DIRECTIVE,
+                });
+                pos = term_end;
+                continue;
+            }
+            if escaped {
+                // An escaped directive is kept, without its backslash.
+                out.trivia.push(Trivia {
+                    range: pos..pos + 1,
+                    kind: SyntaxKind::BACKSLASH,
+                });
+                push_line(
+                    &mut out,
+                    src,
+                    pos + 1,
+                    text_end,
+                    content_end,
+                    term_end,
+                    lineno,
+                );
+                pos = term_end;
+                continue;
+            }
+            if stop {
+                let pending = Pending {
+                    line_start: pos,
+                    content_end,
+                    term_end,
+                    target: target.to_owned(),
+                    attrlist: attrlist.map(str::to_owned),
+                    lineno,
+                    file: file.and_then(|inc| inc.file.clone()),
+                    path: file.and_then(|inc| inc.path.clone()),
+                    depth: current.map_or(0, |inc| inc.depth),
+                    max_depth: current.map_or(map.max_depth, |inc| inc.max_depth),
+                };
+                return (out, Some(pending));
+            }
+        }
         if let Some(d) = directive(text) {
             if d.escaped {
                 if !skipping {
@@ -180,6 +287,10 @@ pub fn preprocess<'s>(src: &'s str, attributes: Attributes) -> Preprocessed<'s> 
                 continue;
             }
             let kept = evaluate(&d, &mut stack, skipping, &mut out, lineno);
+            let path = file.and_then(|inc| inc.path.clone());
+            for d in &mut out.diagnostics[diagnostics_before..] {
+                d.path = path.clone();
+            }
             match (kept, d.text) {
                 (true, Some((_, range))) => {
                     // A single-line conditional whose condition holds: its text is the line.
@@ -218,7 +329,15 @@ pub fn preprocess<'s>(src: &'s str, attributes: Attributes) -> Preprocessed<'s> 
             if let Some(entry) = lines::attribute_entry(text) {
                 let name = &text[entry.name.clone()];
                 let value = entry.value.map(|v| &text[v]).unwrap_or("");
-                let value = (entry.bang.is_none()).then(|| out.attributes.substitute(value));
+                let mut value = (entry.bang.is_none()).then(|| out.attributes.substitute(value));
+                // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
+                if name == "leveloffset"
+                    && let Some(v) = value.as_mut()
+                    && v.starts_with(['+', '-'])
+                {
+                    let current = out.attributes.get("leveloffset").map_or(0, leading_int);
+                    *v = (current + leading_int(v)).to_string();
+                }
                 out.attributes.set_from_document(name, value.as_deref());
             }
             push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
@@ -229,13 +348,14 @@ pub fn preprocess<'s>(src: &'s str, attributes: Attributes) -> Preprocessed<'s> 
         out.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             line: lineno.max(1),
+            path: None,
             message: format!(
                 "unterminated preprocessor conditional directive: {}",
                 frame.target
             ),
         });
     }
-    out
+    (out, None)
 }
 
 fn push_line<'s>(
@@ -283,6 +403,7 @@ fn evaluate(
         out.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             line: lineno,
+            path: None,
             message,
         });
     };

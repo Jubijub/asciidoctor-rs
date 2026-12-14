@@ -14,9 +14,10 @@ Cargo.toml                         # workspace
 crates/
 ├── asciidoc-parser/
 │   ├── src/
-│   │   ├── lib.rs                 # public API: parse_document, parse_inline, preprocess
+│   │   ├── lib.rs                 # public API: parse_document(_with_includes), parse_inline
 │   │   ├── syntax.rs              # SyntaxKind (every node and token kind), rowan glue
 │   │   ├── preprocessor.rs        # lines + conditional directives, everything else as trivia
+│   │   ├── include.rs             # include directives: expansion, source map, file loader
 │   │   ├── lines.rs               # recognizers for each kind of line (one per Asciidoctor regex)
 │   │   ├── parser.rs              # block parser: lines -> syntax tree
 │   │   ├── inline.rs              # inline spans, emulating Asciidoctor's substitution passes
@@ -67,6 +68,41 @@ and the lines they exclude.
   substitutions, and which spans you get depends on their order.
   `inline.rs` emulates that pass by pass, on a sequence of atoms (characters, or spans made
   by an earlier pass).
+
+=== Includes
+
+Asciidoctor replaces an `include::` line with the lines of its target as it reads.
+A tree can't hold two files and stay the text of one, so with includes
+(`parse_document_with_includes`) the text of the tree is the *expanded* text: the source,
+with the lines of each included file spliced in right after its directive line, which stays
+as `DIRECTIVE` trivia.
+`Parse::source` is that text, and `Parse::source_map` records each inserted range, the file
+it comes from and the number of its first line.
+Taking those ranges out gives the source back (`SourceMap::original`), which the lossless
+tests check over every file of the corpus.
+The lines Asciidoctor makes up are inserted the same way, with no file: the
+`Unresolved directive in <path> - include::...[]` line in place of a missing file, the
+`link:` line in place of a URI, and the `:leveloffset:` entries (and blank lines) around an
+include with a `leveloffset`.
+So the parser sees exactly the lines Ruby's reader returns, and the structure follows,
+including a block opened in one file and closed in another.
+
+A formatter or linter works on one file at a time: `parse_document` leaves the directive
+lines as text and doesn't read anything.
+
+`include.rs` follows `preprocess_include_directive` in the `safe` mode: the target is resolved
+from the directory of the including file, kept inside the base directory (`FsLoader` with
+`jail`: a `..` above it is dropped, as Ruby's `recover`); `lines=`, `tag=`/`tags=` (with
+`*`, `**` and negations), `indent=`, `leveloffset=`, `opts=optional`,
+`opts=skip-front-matter`, `depth=` and `max-include-depth` are supported; only `.adoc`,
+`.asciidoc`, `.asc`, `.ad` and `.txt` files are preprocessed.
+Each include is processed with the attributes and conditionals in effect at its line, so the
+preprocessor runs again up to the next include each time (quadratic in the number of
+includes).
+ASG locations in an included file count lines in that file and name it: `file` lists the
+included files, outermost first.
+Like Ruby, the lines a `lines=` or `tag=` include selects are numbered in sequence from the
+first one, gaps or not.
 
 === Lines that belong to a node
 
@@ -202,15 +238,20 @@ The ASG schema disagrees: it only allows `form: delimited` for these blocks.
   (`LOSSLESS_ITERATIONS=100000 cargo test --release random` for a longer run).
 * Block structure compared with the Ruby adapter (`scripts/compare-with-ruby.py`; block kinds,
   nesting, levels, forms, delimiters, markers; inline content ignored), 2026-12-13:
-** the sibling clones: 904 of 905 identical.
+** the sibling clones, each processed in its own directory so that includes resolve: 904 of
+   905 identical.
    The other one is a Markdown blockquote holding a delimited block, where the Ruby adapter
    can't tell the form (see "Known limitations" in `tck/README.adoc`).
-** the inputs of Asciidoctor's test suite: 3212 of 3214 identical.
-   The other two need includes.
+** the inputs of Asciidoctor's test suite, processed in `../asciidoctor/test` where their
+   fixtures are: 3213 of 3214 identical.
+   The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
+   reads files as UTF-8 (invalid bytes replaced).
 
 === Not implemented yet
 
-* Include directives (an `include::` line is passed through as text).
+* Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
+  attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
+  Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
 * Inline markup other than strong, emphasis, code and mark spans: curved quotes, superscript and
   subscript, passthroughs, attribute references, replacements, special characters, macros
   (links, xrefs, images, footnotes, ...), hard line breaks.
@@ -239,5 +280,6 @@ To compare whole sets of documents, `scripts/compare-with-ruby.py corpus|tests|a
 adapters on every `.adoc` file of the sibling clones (`corpus`) and on the AsciiDoc inputs of
 Asciidoctor's own test suite (`tests`, extracted by `scripts/extract-ruby-test-inputs.rb`), and
 compares the block structure.
+Each document is processed in its own directory, so that its includes resolve.
 The differences go to `target/compare-with-ruby/<set>.json`, with the source and both
 skeletons, to read one by one.

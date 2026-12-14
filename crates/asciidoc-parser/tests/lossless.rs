@@ -3,22 +3,49 @@
 //! Besides hand-written cases, this parses every `.adoc` file of the sibling clones of the
 //! workspace (asciidoc-lang, asciidoc-tck, asciidoctor, asciidoctor.js, asciidoctor.org), and
 //! the AsciiDoc inputs of Asciidoctor's own test suite, when they are there, and lowers each to
-//! the ASG, which must not panic.
+//! the ASG, which must not panic. Those files are parsed again with their includes expanded:
+//! the tree text is then the expanded text, and taking the included pieces out of it gives the
+//! source back.
 
 use std::path::{Path, PathBuf};
 
-use asciidoc_parser::{Attributes, asg, parse_document, parse_inline};
+use asciidoc_parser::{
+    Attributes, FsLoader, Includes, asg, parse_document, parse_document_with_includes, parse_inline,
+};
 
 fn assert_lossless(src: &str, what: &str) {
     let parse = parse_document(src, Attributes::with_defaults());
     let text = parse.syntax().text().to_string();
     assert!(text == src, "{what}: the tree text differs from the source");
-    let _ = asg::document(&parse, src);
+    let _ = asg::document(&parse);
     let parse = parse_inline(src);
     assert!(
         parse.syntax().text() == src,
         "{what}: the inline tree text differs from the source"
     );
+}
+
+/// Parses `src` with its includes resolved in `dir`.
+fn assert_lossless_with_includes(src: &str, dir: &Path, what: &str) {
+    let loader = FsLoader {
+        base_dir: dir.to_owned(),
+        jail: true,
+    };
+    let includes = Includes {
+        loader: &loader,
+        dir: ".".to_owned(),
+        path: "<stdin>".to_owned(),
+    };
+    let parse = parse_document_with_includes(src, Attributes::with_defaults(), &includes);
+    assert!(
+        parse.syntax().text() == parse.source.as_str(),
+        "{what}: the tree text differs from the expanded text"
+    );
+    assert!(
+        parse.source_map.original(&parse.source) == src,
+        "{what}: the expanded text without the included pieces differs from the source"
+    );
+    let _ = asg::document(&parse);
 }
 
 #[test]
@@ -78,11 +105,17 @@ fn adoc_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Checks every `(label, source)`, reporting all failures at once.
-fn assert_all_lossless(cases: &[(String, String)]) {
+/// Checks every `(label, source, directory)`, reporting all failures at once. With a
+/// directory, the source is also parsed with its includes resolved there.
+fn assert_all_lossless(cases: &[(String, String, Option<PathBuf>)]) {
     let mut failures = Vec::new();
-    for (label, src) in cases {
-        let result = std::panic::catch_unwind(|| assert_lossless(src, label));
+    for (label, src, dir) in cases {
+        let result = std::panic::catch_unwind(|| {
+            assert_lossless(src, label);
+            if let Some(dir) = dir {
+                assert_lossless_with_includes(src, dir, label);
+            }
+        });
         if let Err(e) = result {
             let message = e
                 .downcast_ref::<String>()
@@ -123,7 +156,14 @@ fn corpus_from_sibling_clones() {
     }
     let cases: Vec<_> = files
         .iter()
-        .filter_map(|f| Some((f.display().to_string(), std::fs::read_to_string(f).ok()?)))
+        .filter_map(|f| {
+            let dir = f.parent()?.canonicalize().ok()?;
+            Some((
+                f.display().to_string(),
+                std::fs::read_to_string(f).ok()?,
+                Some(dir),
+            ))
+        })
         .collect();
     assert_all_lossless(&cases);
     eprintln!("{} files parsed losslessly", cases.len());
@@ -158,12 +198,14 @@ fn asciidoctor_test_suite_inputs() {
     };
     let inputs: Vec<serde_json::Value> =
         serde_json::from_slice(&output).expect("JSON from the extractor");
+    let dir = test_dir.canonicalize().ok();
     let cases: Vec<_> = inputs
         .iter()
         .map(|i| {
             (
                 format!("{}:{}", i["file"].as_str().unwrap(), i["line"]),
                 i["contents"].as_str().unwrap().to_owned(),
+                dir.clone(),
             )
         })
         .collect();

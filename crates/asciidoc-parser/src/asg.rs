@@ -10,28 +10,70 @@ use crate::ast::{self, AstNode, Block, Inline};
 use crate::syntax::{SyntaxElement, SyntaxKind::*, SyntaxNode, SyntaxToken};
 
 /// Maps byte offsets of the source to lines and columns.
+/// In an expanded text, the lines of an included file are numbered in that file, and their
+/// locations name it: `file` lists the included files, outermost first.
 pub struct LineIndex<'s> {
     src: &'s str,
     starts: Vec<usize>,
+    /// For each line: its number in its file, and the files it is in.
+    lines: Vec<(usize, Vec<String>)>,
 }
 
 impl<'s> LineIndex<'s> {
     pub fn new(src: &'s str) -> Self {
+        Self::with_source_map(src, &crate::include::SourceMap::default())
+    }
+
+    pub fn with_source_map(src: &'s str, map: &crate::include::SourceMap) -> Self {
         let mut starts = vec![0];
         starts.extend(src.match_indices('\n').map(|(i, _)| i + 1));
-        Self { src, starts }
+        let mut lines = Vec::with_capacity(starts.len());
+        let mut within: Vec<(usize, usize)> = Vec::new();
+        let mut next = 0;
+        let mut lineno = 0;
+        for &pos in &starts {
+            while let Some(&(i, saved)) = within.last() {
+                if map.inclusions[i].range.end > pos {
+                    break;
+                }
+                lineno = saved;
+                within.pop();
+            }
+            while let Some(inc) = map.inclusions.get(next)
+                && inc.range.start <= pos
+            {
+                if inc.range.start == pos && inc.range.end > pos {
+                    within.push((next, lineno));
+                    lineno = inc.lineno - 1;
+                }
+                next += 1;
+            }
+            lineno += 1;
+            let files = within
+                .iter()
+                .filter_map(|&(i, _)| map.inclusions[i].path.clone())
+                .collect();
+            lines.push((lineno, files));
+        }
+        Self { src, starts, lines }
     }
 
     /// The (line, column) of the character at `offset`, both 1-based.
     pub fn line_col(&self, offset: usize) -> (usize, usize) {
         let line = self.starts.partition_point(|&s| s <= offset) - 1;
         let col = self.src[self.starts[line]..offset].chars().count() + 1;
-        (line + 1, col)
+        (self.lines[line].0, col)
     }
 
     fn boundary(&self, offset: usize) -> Value {
         let (line, col) = self.line_col(offset);
-        json!({ "line": line, "col": col })
+        let index = self.starts.partition_point(|&s| s <= offset) - 1;
+        let files = &self.lines[index].1;
+        if files.is_empty() {
+            json!({ "line": line, "col": col })
+        } else {
+            json!({ "line": line, "col": col, "file": files })
+        }
     }
 
     /// The location from the character at `start` to the character that ends before `end`.
@@ -145,11 +187,11 @@ fn pass_title(blocks: &mut [Value], title: &Value) {
     }
 }
 
-/// Lowers a parsed document to its ASG. `src` is the source it was parsed from.
-pub fn document(parse: &crate::Parse, src: &str) -> Value {
+/// Lowers a parsed document to its ASG.
+pub fn document(parse: &crate::Parse) -> Value {
     let doc = ast::Document::cast(parse.syntax()).expect("a DOCUMENT node");
     let lx = Lowering {
-        index: LineIndex::new(src),
+        index: LineIndex::with_source_map(&parse.source, &parse.source_map),
         book: parse.doctype == "book",
         manpage: parse.doctype == "manpage",
         section_levels: parse.section_levels.clone(),

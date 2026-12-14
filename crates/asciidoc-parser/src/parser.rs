@@ -12,6 +12,7 @@ use rowan::{Checkpoint, GreenNode};
 
 use crate::attributes::Attributes;
 use crate::attrlist::AttrList;
+use crate::include::{self, Includes, SourceMap};
 use crate::inline::{self, Inline};
 use crate::lines::{self, DelimiterKind, DelimiterLine, DlistLine, ListItemLine, SectionTitleLine};
 use crate::preprocessor::{self, Diagnostic, Line, Severity};
@@ -29,6 +30,10 @@ pub struct Parse {
     /// before a style changes it: the level as written, offset by `leveloffset`. The tree
     /// keeps only the level as written.
     pub section_levels: HashMap<usize, usize>,
+    /// The text of the tree: the source, with the included text spliced in.
+    pub source: String,
+    /// Where the pieces of `source` inserted by include directives come from.
+    pub source_map: SourceMap,
 }
 
 impl Parse {
@@ -42,9 +47,32 @@ impl Parse {
     }
 }
 
-/// Parses a whole document.
+/// Parses a whole document, leaving include directives as text lines: the text of the tree is
+/// `src`.
 pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
-    let pre = preprocessor::preprocess(src, attributes.clone());
+    parse_expanded(src.to_owned(), SourceMap::default(), Vec::new(), attributes)
+}
+
+/// Parses a whole document, processing its include directives. The text of the tree is the
+/// source with the included lines spliced in after each directive line (see
+/// [`crate::include`]).
+pub fn parse_document_with_includes(
+    src: &str,
+    attributes: Attributes,
+    includes: &Includes,
+) -> Parse {
+    let (text, map, diagnostics) = include::expand(src, &attributes, includes);
+    parse_expanded(text, map, diagnostics, attributes)
+}
+
+fn parse_expanded(
+    text: String,
+    map: SourceMap,
+    mut diagnostics: Vec<Diagnostic>,
+    attributes: Attributes,
+) -> Parse {
+    let src = text.as_str();
+    let pre = preprocessor::run(src, attributes.clone(), &map, false).0;
     let trivia = pre.trivia.iter().map(|t| (t.range.clone(), t.kind));
     let mut p = Parser {
         lines: pre.lines.clone(),
@@ -65,11 +93,16 @@ pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
     });
     p.sink.flush_all();
     p.sink.finish();
+    let green = p.sink.finish_tree();
+    diagnostics.extend(p.diagnostics);
+    let section_levels = p.section_levels;
     Parse {
-        green: p.sink.finish_tree(),
-        diagnostics: p.diagnostics,
+        green,
+        diagnostics,
         doctype,
-        section_levels: p.section_levels,
+        section_levels,
+        source: text,
+        source_map: map,
     }
 }
 
@@ -87,6 +120,8 @@ pub fn parse_inline(src: &str) -> Parse {
         diagnostics: Vec::new(),
         doctype: "article".to_owned(),
         section_levels: HashMap::new(),
+        source: src.to_owned(),
+        source_map: SourceMap::default(),
     }
 }
 
@@ -198,6 +233,7 @@ impl<'s> Parser<'s> {
         self.diagnostics.push(Diagnostic {
             severity: Severity::Warning,
             line: line.lineno,
+            path: None,
             message: message.into(),
         });
     }

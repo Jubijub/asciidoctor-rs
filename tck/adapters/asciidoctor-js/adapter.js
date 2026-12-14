@@ -9,6 +9,7 @@
 // is required.
 
 import process from 'node:process'
+import fs from 'node:fs'
 import ospath from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { text as readStream } from 'node:stream/consumers'
@@ -171,6 +172,23 @@ class AsgBuilder {
   constructor (doc) {
     this.doc = doc
     this.sourceLines = doc.getSourceLines() ?? []
+    this.fileLines = new Map()
+  }
+
+  // The lines of the file a block comes from: the document, or an included file.
+  // NOTE: with a lines= or tag= include, Asciidoctor numbers the selected lines in sequence,
+  // so the line numbers don't match the file past a gap.
+  linesOf (node) {
+    const file = node.file
+    if (file == null) return this.sourceLines
+    if (!this.fileLines.has(file)) {
+      let lines = []
+      try {
+        lines = fs.readFileSync(file, 'utf8').split(/\r?\n/)
+      } catch {}
+      this.fileLines.set(file, lines)
+    }
+    return this.fileLines.get(file)
   }
 
   inlines (str) {
@@ -182,9 +200,18 @@ class AsgBuilder {
   sourceLine (node) {
     const lineno = node.lineno
     if (lineno == null) return undefined
+    // A block whose first line comes from an include (a delimited block around an include
+    // directive) gets the line before the first line of the included file: it starts on the
+    // line before the include directive in the document.
+    const path = node.sourceLocation?.path
+    if (lineno < 1 && path != null) {
+      const idx = this.sourceLines.findIndex((l) => l.startsWith('include::') && this.doc.subAttributes(l).includes(path))
+      if (idx > 0) return this.sourceLines[idx - 1]
+    }
+    const lines = this.linesOf(node)
     let idx = lineno - 1
-    while (this.sourceLines[idx] != null && METADATA_LINE_RX.test(this.sourceLines[idx].trimEnd()) && this.sourceLines[idx + 1] != null) idx++
-    return this.sourceLines[idx]
+    while (lines[idx] != null && METADATA_LINE_RX.test(lines[idx].trimEnd()) && lines[idx + 1] != null) idx++
+    return lines[idx]
   }
 
   // Asciidoctor does not keep the delimiter or the form of a block; recover

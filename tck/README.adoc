@@ -339,6 +339,15 @@ so treat the adapter output for them as best-effort:
 * Inline nodes with no ASG definition are flattened to their text.
   This covers anchors, footnotes, kbd, menu, button, inline images, superscript/subscript, and curved quotes.
 * Includes resolve relative to the current directory, since the request content is passed as a string.
+  asciidoctor-rs does the same, in the `safe` mode, and names the document `<stdin>` in an
+  `Unresolved directive` line, as Asciidoctor does for a string.
+* For a block from an included file, the form, delimiter and marker are read from the lines of
+  that file (`source_location.file`).
+  Asciidoctor numbers the lines a `lines=` or `tag=` include selects in sequence, so past a gap
+  in the selection they are read from the wrong line.
+  A block whose first line comes from an include (a delimited block around an include
+  directive) gets line 0 of the included file; it is read from the line before the matching
+  include directive in the document.
 
 === Known limitations
 

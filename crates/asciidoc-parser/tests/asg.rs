@@ -28,7 +28,7 @@ fn skeleton(src: &str) -> Value {
         Value::Object(out)
     }
     let parse = parse_document(src, Attributes::with_defaults());
-    let doc = asg::document(&parse, src);
+    let doc = asg::document(&parse);
     Value::Array(doc["blocks"].as_array().unwrap().iter().map(skel).collect())
 }
 
@@ -138,7 +138,7 @@ fn description_lists() {
         json!([{ "name": "dlist", "marker": "::", "items": [dli, dli, dli, dli] }])
     );
     let parse = parse_document("a::\nb:: both\n", Attributes::with_defaults());
-    let doc = asg::document(&parse, "a::\nb:: both\n");
+    let doc = asg::document(&parse);
     let item = &doc["blocks"][0]["items"][0];
     assert_eq!(item["terms"].as_array().unwrap().len(), 2);
     assert_eq!(item["principal"][0]["value"], "both");
@@ -168,7 +168,7 @@ fn metadata_left_at_the_end_of_a_block_does_not_apply_to_it() {
 fn block_metadata() {
     let src = "[quote#q.r%o, Author, Cite]\n____\nq\n____";
     let parse = parse_document(src, Attributes::with_defaults());
-    let block = &asg::document(&parse, src)["blocks"][0];
+    let block = &asg::document(&parse)["blocks"][0];
     assert_eq!(block["id"], "q");
     assert_eq!(
         block["metadata"],
@@ -184,7 +184,7 @@ fn block_metadata() {
 fn locations_are_inclusive_and_count_characters() {
     let src = "café *strong*";
     let parse = parse_document(src, Attributes::with_defaults());
-    let para = &asg::document(&parse, src)["blocks"][0];
+    let para = &asg::document(&parse)["blocks"][0];
     assert_eq!(
         para["location"],
         json!([{ "line": 1, "col": 1 }, { "line": 1, "col": 13 }])
@@ -210,7 +210,7 @@ fn full(src: &str) -> Value {
         }
     }
     let parse = parse_document(src, Attributes::with_defaults());
-    strip(&asg::document(&parse, src))
+    strip(&asg::document(&parse))
 }
 
 fn text(value: &str) -> Value {
@@ -396,4 +396,129 @@ fn leveloffset_shifts_section_levels() {
     let doc = full(":leveloffset: -1\n== Doc\n\n=== A");
     assert_eq!(doc["header"]["title"], json!([text("Doc")]));
     assert_eq!(doc["blocks"][0]["level"], json!(1));
+}
+
+mod includes {
+    use super::*;
+    use asciidoc_parser::include::{LoadError, Loaded, Loader};
+    use asciidoc_parser::{Includes, Parse, parse_document_with_includes};
+
+    /// Files in memory, by path relative to the root; `dir` is ignored but for nesting.
+    struct Files(&'static [(&'static str, &'static str)]);
+
+    impl Loader for Files {
+        fn load(&self, dir: &str, target: &str) -> Result<Loaded, LoadError> {
+            let path = if dir.is_empty() || dir == "." {
+                target.to_owned()
+            } else {
+                format!("{dir}/{target}")
+            };
+            self.0
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(p, c)| Loaded {
+                    file: (*p).to_owned(),
+                    path: (*p).to_owned(),
+                    contents: (*c).to_owned(),
+                })
+                .ok_or(LoadError::NotFound(path))
+        }
+    }
+
+    const FILES: Files = Files(&[
+        ("a.adoc", "== A\n\nfrom a\n\ninclude::sub/b.adoc[]\n"),
+        ("sub/b.adoc", "from b\n"),
+        ("tags.rb", "pre\n# tag::x[]\nx\n# end::x[]\npost\n"),
+        ("self.adoc", "include::self.adoc[]\n"),
+    ]);
+
+    fn parse(src: &str) -> Parse {
+        let includes = Includes {
+            loader: &FILES,
+            dir: ".".to_owned(),
+            path: "<stdin>".to_owned(),
+        };
+        let parse = parse_document_with_includes(src, Attributes::with_defaults(), &includes);
+        assert_eq!(parse.syntax().text().to_string(), parse.source);
+        assert_eq!(parse.source_map.original(&parse.source), src);
+        parse
+    }
+
+    fn texts(doc: &Value) -> Vec<String> {
+        let mut out = Vec::new();
+        fn walk(v: &Value, out: &mut Vec<String>) {
+            if v["name"] == "text" {
+                out.push(v["value"].as_str().unwrap().to_owned());
+            }
+            if v["header"].is_object() {
+                walk(&v["header"], out);
+            }
+            for key in ["title", "blocks", "inlines", "items", "principal"] {
+                if let Some(a) = v[key].as_array() {
+                    a.iter().for_each(|c| walk(c, out));
+                }
+            }
+        }
+        walk(doc, &mut out);
+        out
+    }
+
+    #[test]
+    fn included_lines_are_parsed_in_place() {
+        let p = parse("= Doc\n\ninclude::a.adoc[]\n\nafter");
+        let doc = asg::document(&p);
+        // the section of the included file takes the paragraph after the include
+        assert_eq!(
+            texts(&doc),
+            ["Doc", "A", "from a", "from b", "after"].map(String::from)
+        );
+        // locations are in the file the lines come from
+        let section = &doc["blocks"][0];
+        assert_eq!(
+            section["location"][0],
+            json!({ "line": 1, "col": 1, "file": ["a.adoc"] })
+        );
+        let b = &section["blocks"][1]["location"][0];
+        assert_eq!(
+            b,
+            &json!({ "line": 1, "col": 1, "file": ["a.adoc", "sub/b.adoc"] })
+        );
+        assert_eq!(
+            section["blocks"][2]["location"][0],
+            json!({ "line": 5, "col": 1 })
+        );
+    }
+
+    #[test]
+    fn missing_files() {
+        // a missing file leaves a line that says so, which joins the paragraph around it
+        let doc = asg::document(&parse("x\ninclude::nope.adoc[]\ny"));
+        assert_eq!(
+            texts(&doc),
+            ["x\nUnresolved directive in <stdin> - include::nope.adoc[]\ny"]
+        );
+        // unless the include is optional
+        let doc = asg::document(&parse("x\ninclude::nope.adoc[opts=optional]\ny"));
+        assert_eq!(texts(&doc), ["x\ny"]);
+    }
+
+    #[test]
+    fn selection_depth_and_leveloffset() {
+        let doc = asg::document(&parse("include::tags.rb[tag=x]"));
+        assert_eq!(texts(&doc), ["x"]);
+        let doc = asg::document(&parse("include::tags.rb[lines=1;5]"));
+        assert_eq!(texts(&doc), ["pre\npost"]);
+        // an escaped directive is text
+        let doc = asg::document(&parse("\\include::a.adoc[]"));
+        assert_eq!(texts(&doc), ["include::a.adoc[]"]);
+        // a file that includes itself stops at the maximum depth, where the line stays
+        let p = parse("include::self.adoc[]");
+        assert_eq!(texts(&asg::document(&p)), ["include::self.adoc[]"]);
+        let files = p.source_map.inclusions.iter().filter(|i| i.path.is_some());
+        assert_eq!(files.count(), 64);
+        // a leveloffset applies to the lines of the file only
+        let doc = asg::document(&parse("= D\n\ninclude::a.adoc[leveloffset=+1]\n\n== After"));
+        assert_eq!(doc["blocks"][0]["level"], json!(2));
+        assert_eq!(doc["blocks"][1]["level"], json!(1));
+    }
 }

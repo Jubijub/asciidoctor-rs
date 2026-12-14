@@ -176,6 +176,19 @@ module AsciidocTck
     def initialize doc
       @doc = doc
       @source_lines = doc.source_lines || []
+      @file_lines = {}
+    end
+
+    # The lines of the file a block comes from: the document, or an included file.
+    # NOTE: with a lines= or tag= include, Asciidoctor numbers the selected lines in sequence,
+    # so the line numbers don't match the file past a gap.
+    def lines_of node
+      return @source_lines unless (file = node.source_location&.file)
+      @file_lines[file] ||= begin
+        File.readlines file, chomp: true
+      rescue SystemCallError
+        []
+      end
     end
 
     def inlines str
@@ -186,9 +199,17 @@ module AsciidocTck
     # the block's metadata lines ([source,js], .Title) or a blank line before it, so skip those.
     def source_line node
       return unless (lineno = node.lineno)
+      # A block whose first line comes from an include (a delimited block around an include
+      # directive) gets the line before the first line of the included file: it starts on the
+      # line before the include directive in the document.
+      if lineno < 1 && (path = node.source_location.path) &&
+          (idx = @source_lines.index {|l| (l.start_with? 'include::') && ((@doc.sub_attributes l).include? path) })
+        return @source_lines[idx - 1] if idx > 0
+      end
+      lines = lines_of node
       idx = lineno - 1
-      idx += 1 while (line = @source_lines[idx]) && METADATA_LINE_RX.match?(line.rstrip) && @source_lines[idx + 1]
-      @source_lines[idx]
+      idx += 1 while (line = lines[idx]) && METADATA_LINE_RX.match?(line.rstrip) && lines[idx + 1]
+      lines[idx]
     end
 
     # Asciidoctor does not keep the delimiter or the form of a block; recover
