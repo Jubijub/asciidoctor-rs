@@ -377,3 +377,23 @@ fn manpage_name_section_goes_to_the_header() {
         json!([{ "name": "section", "level": 1, "blocks": [para()] }])
     );
 }
+
+#[test]
+fn leveloffset_shifts_section_levels() {
+    let sect =
+        |level: u64, blocks: Value| json!({ "name": "section", "level": level, "blocks": blocks });
+    // a relative value adds to the current offset; the entry applies to the title below it
+    assert_eq!(
+        skeleton(
+            "= Doc\n\n== A\n\n:leveloffset: +1\n\n== B\n\ntext\n\n:leveloffset: -1\n\n== C\n\n:leveloffset!:\n\n=== D"
+        ),
+        json!([
+            sect(1, json!([sect(2, json!([para()]))])),
+            sect(1, json!([{ "name": "section", "level": 2 }]))
+        ])
+    );
+    // the document title is the line whose offset level is 0
+    let doc = full(":leveloffset: -1\n== Doc\n\n=== A");
+    assert_eq!(doc["header"]["title"], json!([text("Doc")]));
+    assert_eq!(doc["blocks"][0]["level"], json!(1));
+}

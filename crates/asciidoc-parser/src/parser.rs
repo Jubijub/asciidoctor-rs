@@ -5,6 +5,7 @@
 //! [`Sink`] slots the preprocessor's trivia (line terminators, trailing whitespace,
 //! directives) back in between the tokens the parser emits.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use rowan::{Checkpoint, GreenNode};
@@ -24,6 +25,10 @@ pub struct Parse {
     pub diagnostics: Vec<Diagnostic>,
     /// The doctype (`article`, `book`, ...), as the API and the header set it.
     pub doctype: String,
+    /// The level of each section, by the offset of its title line, as Asciidoctor computes it
+    /// before a style changes it: the level as written, offset by `leveloffset`. The tree
+    /// keeps only the level as written.
+    pub section_levels: HashMap<usize, usize>,
 }
 
 impl Parse {
@@ -49,6 +54,7 @@ pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
         list_traits: Vec::new(),
         limit: pre.lines.len(),
         attributes,
+        section_levels: HashMap::new(),
     };
     p.sink.start(DOCUMENT, 0);
     p.header();
@@ -63,6 +69,7 @@ pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
         green: p.sink.finish_tree(),
         diagnostics: p.diagnostics,
         doctype,
+        section_levels: p.section_levels,
     }
 }
 
@@ -79,6 +86,7 @@ pub fn parse_inline(src: &str) -> Parse {
         green: sink.finish_tree(),
         diagnostics: Vec::new(),
         doctype: "article".to_owned(),
+        section_levels: HashMap::new(),
     }
 }
 
@@ -125,6 +133,8 @@ struct Parser<'s> {
     limit: usize,
     /// The document attributes, as the attribute entries read so far leave them.
     attributes: Attributes,
+    /// The level of each section title, by the offset of its line, with `leveloffset` applied.
+    section_levels: HashMap<usize, usize>,
 }
 
 impl<'s> Parser<'s> {
@@ -220,8 +230,15 @@ impl<'s> Parser<'s> {
         let title_line = self
             .line_at(k)
             .filter(|_| !meta.title && meta.style.is_none());
-        let atx = title_line.and_then(|l| lines::section_title(l.text).filter(|t| t.level == 0));
-        let setext = title_line.is_some() && self.setext_at(k) == Some(0);
+        // `is_next_line_doctitle?`: a section title whose level, offset by `leveloffset`, is 0.
+        let offset = self.leveloffset_at(k);
+        let atx = title_line.and_then(|l| {
+            lines::section_title(l.text).filter(|t| Self::offset_level(t.level, offset) == 0)
+        });
+        let setext = title_line.is_some()
+            && self
+                .setext_at(k)
+                .is_some_and(|level| Self::offset_level(level, offset) == 0);
         if atx.is_some() || setext {
             let first = title_line.unwrap();
             self.sink.start(HEADER, start.offset);
@@ -295,6 +312,51 @@ impl<'s> Parser<'s> {
         }
     }
 
+    /// The current `leveloffset`, as `to_i` reads it.
+    fn leveloffset(&self) -> i64 {
+        self.attributes
+            .get("leveloffset")
+            .map_or(0, preprocessor::leading_int)
+    }
+
+    /// The `leveloffset` once the metadata lines from here to line `k` are read: Asciidoctor
+    /// applies the attribute entries among them before it looks at the line after them.
+    fn leveloffset_at(&self, k: usize) -> i64 {
+        let mut offset = self
+            .attributes
+            .get("leveloffset")
+            .map(preprocessor::leading_int);
+        for l in &self.lines[self.i..k] {
+            let Some(e) =
+                lines::attribute_entry(l.text).filter(|e| &l.text[e.name.clone()] == "leveloffset")
+            else {
+                continue;
+            };
+            if self.attributes.is_locked("leveloffset") {
+                break;
+            }
+            offset = match (&e.bang, &e.value) {
+                (Some(_), _) => None,
+                (None, Some(v)) => {
+                    let v = &l.text[v.clone()];
+                    let n = preprocessor::leading_int(v);
+                    Some(if v.starts_with(['+', '-']) {
+                        offset.unwrap_or(0) + n
+                    } else {
+                        n
+                    })
+                }
+                (None, None) => Some(0),
+            };
+        }
+        offset.unwrap_or(0)
+    }
+
+    /// The level of a section title as written, offset by `leveloffset` (never below 0).
+    fn offset_level(written: usize, leveloffset: i64) -> usize {
+        (written as i64 + leveloffset).max(0) as usize
+    }
+
     fn comment_line(&mut self, l: Line<'s>) {
         self.tok(COMMENT, l, 0..l.text.len());
         self.sink.eol();
@@ -314,8 +376,15 @@ impl<'s> Parser<'s> {
             ),
             (None, None) => Some(""),
         };
+        let name = &l.text[e.name.clone()];
+        // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
+        let relative = (name == "leveloffset")
+            .then_some(value)
+            .flatten()
+            .filter(|v| v.starts_with(['+', '-']))
+            .map(|v| (self.leveloffset() + preprocessor::leading_int(v)).to_string());
         self.attributes
-            .set_from_document(&l.text[e.name.clone()], value);
+            .set_from_document(name, relative.as_deref().or(value));
         self.sink.start(ATTRIBUTE_ENTRY, l.offset);
         self.tok(COLON, l, 0..1);
         if let Some(b) = e.bang.clone().filter(|b| b.start < e.name.start) {
@@ -535,10 +604,13 @@ impl<'s> Parser<'s> {
         let discrete = meta.style_is(&["discrete", "float"]);
         let block_line = self.line_at(k);
         // A section title, atx (`== Title`) or setext (underlined).
+        let offset = self.leveloffset_at(k);
         let section = match (ctx.sections, block_line) {
             (Some(parent), Some(b)) if !discrete => match lines::section_title(b.text) {
-                Some(t) => Some((parent, t.level, Some(t))),
-                None => self.setext_at(k).map(|level| (parent, level, None)),
+                Some(t) => Some((parent, Self::offset_level(t.level, offset), Some(t))),
+                None => self
+                    .setext_at(k)
+                    .map(|level| (parent, Self::offset_level(level, offset), None)),
             }
             .map(|(parent, level, atx)| {
                 (
@@ -566,7 +638,8 @@ impl<'s> Parser<'s> {
         };
         let text = b.text;
 
-        if let Some((_, _, level, atx)) = section {
+        if let Some((_, written, level, atx)) = section {
+            self.section_levels.insert(b.offset, written);
             self.section(checkpoint, b, level, atx);
         } else if let Some(d) = lines::delimiter(text) {
             self.delimited(checkpoint, b, d, &meta);

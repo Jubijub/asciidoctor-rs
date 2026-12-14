@@ -105,6 +105,11 @@ impl Attributes {
         self.values.contains_key(name)
     }
 
+    /// Whether the API locked the attribute: attribute entries in the document can't change it.
+    pub fn is_locked(&self, name: &str) -> bool {
+        self.locked.contains(name)
+    }
+
     /// Sets (`Some`) or unsets (`None`) an attribute from an attribute entry in the document.
     /// Returns false if the API locked the attribute.
     pub fn set_from_document(&mut self, name: &str, value: Option<&str>) -> bool {

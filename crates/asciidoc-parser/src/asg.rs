@@ -152,6 +152,7 @@ pub fn document(parse: &crate::Parse, src: &str) -> Value {
         index: LineIndex::new(src),
         book: parse.doctype == "book",
         manpage: parse.doctype == "manpage",
+        section_levels: parse.section_levels.clone(),
     };
     lx.document(&doc)
 }
@@ -162,6 +163,7 @@ pub fn inlines(root: &SyntaxNode, src: &str) -> Value {
         index: LineIndex::new(src),
         book: false,
         manpage: false,
+        section_levels: Default::default(),
     };
     let root = ast::InlineRoot::cast(root.clone()).expect("an INLINE_ROOT node");
     Value::Array(lx.inlines(&root.inlines()))
@@ -173,6 +175,8 @@ struct Lowering<'s> {
     book: bool,
     /// Whether the doctype is `manpage` (the Name section goes to the header).
     manpage: bool,
+    /// The level of each section by the offset of its title line (`Parse::section_levels`).
+    section_levels: std::collections::HashMap<usize, usize>,
 }
 
 /// The source range of a node without the trivia (and line terminators) at its end.
@@ -393,7 +397,15 @@ impl Lowering<'_> {
                     .map(|i| self.inlines(&i.inlines()))
                     .unwrap_or_default();
                 set(&mut out, "title", Value::Array(title));
-                let level = crate::lines::effective_section_level(s.level(), style.as_deref());
+                // The parser applied `leveloffset`, which the tree doesn't record.
+                let written = s
+                    .title()
+                    .and_then(|t| {
+                        let offset = usize::from(t.syntax().text_range().start());
+                        self.section_levels.get(&offset).copied()
+                    })
+                    .unwrap_or_else(|| s.level());
+                let level = crate::lines::effective_section_level(written, style.as_deref());
                 set(&mut out, "level", json!(level));
                 let children: Vec<Block> = s.blocks().collect();
                 let mut blocks = if self.book && level == 0 {

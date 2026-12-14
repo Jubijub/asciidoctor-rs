@@ -114,6 +114,12 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   An unstyled level-0 section in an article keeps level 0 (Asciidoctor logs an error).
   Whether a section title ends the current section compares the level as written: a
   `[appendix]` `= Title` in a book ends the part before it, though it is at level 1.
+* `leveloffset` is added to the level of each section title, and of the document title
+  (never below 0): with `:leveloffset: -1`, `== Title` is the document title.
+  A `+n` or `-n` value is relative to the current offset.
+  An entry among the metadata lines right above a title applies to that title, because
+  Asciidoctor reads those lines before it looks at the title.
+  The tree keeps the level as written; the offset level is in `Parse::section_levels`.
 * A block title in front of a section title applies to the first block of the section.
 * In a book, the blocks of a part before its first chapter go in a `partintro` open block
   (which has no source of its own), unless the first of them is an open block or is styled
@@ -199,14 +205,12 @@ The ASG schema disagrees: it only allows `form: delimited` for these blocks.
 ** the sibling clones: 904 of 905 identical.
    The other one is a Markdown blockquote holding a delimited block, where the Ruby adapter
    can't tell the form (see "Known limitations" in `tck/README.adoc`).
-** the inputs of Asciidoctor's test suite: 3211 of 3214 identical.
-   The others need includes (2) and `leveloffset` (1).
+** the inputs of Asciidoctor's test suite: 3212 of 3214 identical.
+   The other two need includes.
 
 === Not implemented yet
 
 * Include directives (an `include::` line is passed through as text).
-* `leveloffset`: Asciidoctor adds it to the level of each section title (a `+n` or `-n` value
-  is relative); the parser records attribute entries but doesn't apply it yet.
 * Inline markup other than strong, emphasis, code and mark spans: curved quotes, superscript and
   subscript, passthroughs, attribute references, replacements, special characters, macros
   (links, xrefs, images, footnotes, ...), hard line breaks.
