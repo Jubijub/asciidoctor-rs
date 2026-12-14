@@ -229,13 +229,13 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   from the attributes); a titled table or block image takes it as its caption after the block
   got its attributes, so it is gone too, while other blocks keep it; a collapsible example
   gets an empty one.
-* `compat-mode` (`Document#compat_mode`), set by the API or the header (an entry in the body
-  doesn't change it), switches to the quotes of AsciiDoc.py (`QUOTE_SUBS[true]`): ``` ``text'' ```
+* `compat-mode` (`Document#compat_mode`), set by the API, the header (an entry in the body
+  doesn't change it) or a setext document title (`parse_document_header`), switches to the quotes of AsciiDoc.py (`QUOTE_SUBS[true]`): ``` ``text'' ```
   and `` `text' `` are curved quotes, `'text'` is emphasis, `+text+` and `++text++` are
   monospace; `` `text` `` is a monospace passthrough (`InlinePassRx[true]`), and `++text++` is
   no passthrough. The document title is parsed before the header's entries are read, so it
   only sees `compat-mode` from the API. The other effects of compat mode (attributes in link
-  text, xref fragments) are not followed yet.
+  text) are not followed yet.
 * An attribute entry's value is stored as `apply_header_subs` leaves it: special characters
   escaped, then references substituted (a reference to an attribute an entry set gives what
   that entry stored, so it is escaped too). The ASG header `attributes` show that; the text
@@ -488,7 +488,7 @@ footnote with that id, or the id).
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 889 of 905 corpus files, 3193 of 3214 test suite inputs.
+  2026-12-14: 891 of 905 corpus files, 3193 of 3214 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 

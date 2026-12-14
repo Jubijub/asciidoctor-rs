@@ -454,7 +454,13 @@ impl<'s> Parser<'s> {
                     self.heading_tokens(first, title);
                     self.i += 1;
                 }
-                None => self.setext_tokens(),
+                None => {
+                    self.setext_tokens();
+                    // a setext document title implies compat mode (`parse_document_header`)
+                    if self.attributes.set_from_document("compat-mode", Some("")) {
+                        self.timeline.record(first.offset, "compat-mode", Some(""));
+                    }
+                }
             }
             self.sink.finish();
             self.sink.eol();

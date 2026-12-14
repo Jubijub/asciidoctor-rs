@@ -1076,3 +1076,9 @@ fn cross_references_by_title_or_reftext_resolve_to_the_id() {
     assert_eq!(inlines[2]["target"], json!("c"));
     assert_eq!(inlines[4]["target"], json!("Missing One"));
 }
+
+#[test]
+fn a_setext_document_title_implies_compat_mode() {
+    let doc = full("Title\n=====\n\n'emphasis'\n");
+    assert_eq!(doc["blocks"][0]["inlines"][0]["variant"], json!("emphasis"));
+}
