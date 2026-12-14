@@ -258,6 +258,11 @@ The lowering joins the text around references before applying replacements, and 
 line left with only `{set:...}` or `{counter2:...}` references, as Ruby does.
 Attribute entries have their references substituted when they're read
 (`Parse::entry_values`).
+As Ruby looks for macros after it substitutes the references, a value can be a macro
+(`:fn-x: footnote:[text]` then `{fn-x}`, `:u: https://x.org[Text]` then `{u}`): the tree has
+the reference, and the lowering parses its value with the substitutions that come after the
+references, the nodes found there getting the location of the reference.
+NOTE: a macro partly in a value and partly in the text around it is not found.
 Intrinsic attributes (`{sp}`, `{nbsp}`, ...) are what a reference gives when they aren't set;
 they aren't document attributes, so `ifdef::sp[]` doesn't hold, as in Ruby.
 
@@ -340,9 +345,6 @@ the image's alt (or the file name without extension, `_` and `-` as spaces), the
 `alt` attribute or name, the keys of `kbd:` joined with `+`, the menu path joined with
 ` > `, the term, the footnote text on one line (for `footnote:id[]`, the text of the
 footnote with that id, or the id).
-+
-Not done: a macro whose whole text comes from an attribute value (`:fn-x: footnote:[...]`
-then `{fn-x}`, or `:u: https://x.org[Text]` then `{u}`) stays text; Ruby finds the macro.
 
 == Status
 
@@ -361,16 +363,16 @@ then `{fn-x}`, or `:u: https://x.org[Text]` then `{u}`) stays text; Ruby finds t
    The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
    reads files as UTF-8 (invalid bytes replaced).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-13: 651 of 905 corpus files, 3124 of 3214 test suite inputs.
-  The main remaining causes: tables, block metadata (image `alt`, captions), macros in
-  attribute values, checklists, hard line breaks.
+  2026-12-13: 653 of 905 corpus files, 3125 of 3214 test suite inputs.
+  The main remaining causes: tables, block metadata (image `alt`, captions), checklists, hard line breaks.
 
 === Not implemented yet
 
 * Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
   attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
-* Inline markup: hard line breaks, macros in attribute values, inline macro extensions,
+* Inline markup: hard line breaks, macros partly in an attribute value, inline macro
+  extensions,
   `compat-mode` (where `` `text` `` is a passthrough and `++` is not).
 * `attribute-missing: drop-line` (treated as `skip`), and references in the continuation
   lines of a multi-line attribute value.

@@ -449,6 +449,9 @@ pub struct Context {
     pub bibliography: bool,
     /// Whether the `experimental` attribute is set, which enables `kbd:`, `btn:` and `menu:`.
     pub experimental: bool,
+    /// The text is the value of an attribute reference, put in the text it is in after the
+    /// passthroughs were taken out of that: it has none.
+    pub value: bool,
     /// The substitutions the text gets.
     pub subs: Subs,
 }
@@ -458,6 +461,7 @@ impl Default for Context {
         Context {
             bibliography: false,
             experimental: false,
+            value: false,
             subs: Subs::NORMAL,
         }
     }
@@ -479,6 +483,7 @@ pub fn parse(
         escapes: Vec::new(),
         bibliography: context.bibliography,
         experimental: context.experimental,
+        value: context.value,
     };
     let atoms = state.substitute(atoms, context.subs);
     let mut escapes = state.escapes;
@@ -497,12 +502,13 @@ struct State<'a> {
     escapes: Vec<usize>,
     bibliography: bool,
     experimental: bool,
+    value: bool,
 }
 
 impl State<'_> {
     /// Applies `subs` to `atoms` (`apply_subs`).
     fn substitute(&mut self, mut atoms: Vec<Atom>, subs: Subs) -> Vec<Atom> {
-        if subs.macros {
+        if subs.macros && !self.value {
             atoms = macros::passthroughs(atoms, self.text, &mut self.escapes);
         }
         if subs.quotes {

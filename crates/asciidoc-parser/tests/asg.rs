@@ -681,3 +681,16 @@ fn images_index_terms_and_footnotes_show_their_text() {
         json!([text("Ctrl++ OK File > Save > As View > Zoom")])
     );
 }
+
+#[test]
+fn macros_in_attribute_values_are_found() {
+    let doc = full(":u: https://x.org[Text]\n:fn: footnote:[Note.]\n\nsee {u}{fn} now");
+    let link = json!({
+        "name": "ref", "type": "inline", "variant": "link", "target": "https://x.org",
+        "inlines": [text("Text")],
+    });
+    assert_eq!(
+        doc["blocks"][0]["inlines"],
+        json!([text("see "), link, text("Note. now")])
+    );
+}

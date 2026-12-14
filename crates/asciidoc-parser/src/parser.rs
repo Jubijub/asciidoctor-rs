@@ -124,6 +124,11 @@ fn parse_expanded(
 /// Parses `src` as inline markup only (no blocks, no preprocessing), as the TCK's
 /// `inline` tests do.
 pub fn parse_inline(src: &str) -> Parse {
+    parse_inline_in(src, inline::Context::default())
+}
+
+/// Parses `src` as inline markup only, in `context`.
+pub(crate) fn parse_inline_in(src: &str, context: inline::Context) -> Parse {
     let mut sink = Sink::new(src, []);
     let mut reference_values = HashMap::new();
     sink.start(INLINE_ROOT, 0);
@@ -134,7 +139,7 @@ pub fn parse_inline(src: &str) -> Parse {
             &[(0, src)],
             &mut |body| attributes.resolve_reference(body),
             &mut reference_values,
-            inline::Context::default(),
+            context,
         );
     }
     sink.finish();

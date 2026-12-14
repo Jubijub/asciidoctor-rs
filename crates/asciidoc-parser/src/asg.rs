@@ -911,6 +911,15 @@ impl Lowering<'_> {
                         .get(&start_of(token))
                         .cloned()
                         .unwrap_or_else(|| token.text().to_owned());
+                    if replace && let Some(values) = self.value_macros(token, &value) {
+                        if let Some(r) = run.take() {
+                            self.push_run(&mut out, r, Edge::Tag);
+                        }
+                        for value in values {
+                            push_text(&mut out, value);
+                        }
+                        continue;
+                    }
                     Some((value, token.clone(), token.clone()))
                 }
                 // An anchor or a concealed index term has no ASG node: it is the text HTML
@@ -1140,6 +1149,63 @@ impl Lowering<'_> {
             node.insert("location".into(), loc);
         }
         Value::Object(node)
+    }
+
+    /// The value of an attribute reference lowered on its own, if it holds macros. Asciidoctor
+    /// substitutes references before it looks for macros, so a value can be a link or a
+    /// footnote (`:fn-x: footnote:[text]`). The tree has the reference only; its value gets
+    /// the substitutions that come after the references, and the nodes found in it the
+    /// location of the reference.
+    ///
+    /// NOTE: a macro that is partly in a value and partly in the text around it isn't found.
+    fn value_macros(&self, token: &SyntaxToken, value: &str) -> Option<Vec<Value>> {
+        if !value.contains(['[', ':', '@', '<', '(']) {
+            return None;
+        }
+        let context = crate::inline::Context {
+            value: true,
+            subs: crate::inline::Subs {
+                quotes: false,
+                attributes: false,
+                ..crate::inline::Subs::NORMAL
+            },
+            ..Default::default()
+        };
+        let parse = crate::parser::parse_inline_in(value, context);
+        let has_macro = parse
+            .syntax()
+            .descendants()
+            .any(|n| ast::InlineMacro::can_cast(n.kind()));
+        if !has_macro {
+            return None;
+        }
+        let root = ast::InlineRoot::cast(parse.syntax())?;
+        let lx = Lowering {
+            index: LineIndex::new(&parse.source),
+            book: self.book,
+            manpage: self.manpage,
+            section_levels: Default::default(),
+            reference_values: parse.reference_values.clone(),
+            entry_values: Default::default(),
+            footnotes: std::cell::RefCell::new(self.footnotes.take()),
+        };
+        let mut values = lx.inlines(&root.inlines());
+        self.footnotes.replace(lx.footnotes.take());
+        let location = self.location(start_of(token), end_of(token));
+        fn relocate(v: &mut Value, location: &Value) {
+            match v {
+                Value::Object(o) => {
+                    if o.contains_key("location") {
+                        o.insert("location".into(), location.clone());
+                    }
+                    o.values_mut().for_each(|x| relocate(x, location));
+                }
+                Value::Array(a) => a.iter_mut().for_each(|x| relocate(x, location)),
+                _ => {}
+            }
+        }
+        values.iter_mut().for_each(|v| relocate(v, &location));
+        Some(values)
     }
 
     /// Lowers the macros the ASG has no node for to the text HTML shows: the alt text of an
