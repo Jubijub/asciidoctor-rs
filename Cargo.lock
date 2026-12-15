@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "asciidoctor"
+version = "0.1.0"
+dependencies = [
+ "asciidoc-parser",
+]
+
+[[package]]
 name = "countme"
 version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

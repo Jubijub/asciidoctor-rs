@@ -1,0 +1,124 @@
+= Converters, formatter and linter: architecture
+:toc: macro
+
+This file records the architectural decisions for everything built on top of the parser
+(`docs/parser.adoc`): the HTML 5 converter, the PDF converter, and the formatter and linter.
+Keep it current when a decision changes.
+
+toc::[]
+
+== Goals that drive the decisions
+
+* Single, self-contained binaries: no Node.js, Chrome, Java or Ruby at run time.
+* Output that matches Asciidoctor (Ruby), the reference, as closely as possible
+  (see "Following Asciidoctor" in `docs/parser.adoc`).
+* Code highlighting as good as https://shiki.style[Shiki].
+
+== One semantic model, several back ends
+
+[source]
+----
+source ──parse──▶ lossless syntax tree (rowan)      ← formatter, linter
+                         │
+                       lower (model.rs)
+                         ▼
+                  semantic model (model.rs)          ≈ Asciidoctor's AST
+                    │            │           │
+                asg.rs        html5        pdf
+               (TCK JSON)  (asciidoctor) (asciidoctor-pdf)
+----
+
+Decided 2026-12-14.
+The converters read a typed *semantic model* in `asciidoc-parser` (`model.rs`), not the syntax tree
+and not the ASG JSON.
+The model is what Asciidoctor's own AST holds once a document is parsed: blocks with their context,
+style, id, roles, options and attributes resolved; titles and text as inline nodes, with the
+substitutions applied; cross references resolved; callouts, footnotes and table cells kept.
+
+* The ASG the TCK checks is one serialization of the model (`asg.rs`).
+  It drops what the ASG has no node for (superscript, footnotes, anchors, table cells...), the way
+  the reference adapters do, so the TCK result must not change when the model grows.
+* The HTML and PDF converters are other consumers of the same model, so the semantics
+  (references, numbering, callouts, footnotes) are computed once.
+* Rejected: converting from the syntax tree directly (each converter would redo the semantics) and
+  converting from the ASG JSON (untyped, and it lacks what HTML needs).
+
+Text in the model holds the characters a reader sees (`©`, not `&#169;`).
+Text that no `specialchars` substitution escaped (passthroughs, blocks without it in `subs`)
+is kept apart as raw text, which HTML outputs as is.
+
+== HTML 5 (`crates/asciidoctor`, binary `asciidoctor-rs`)
+
+* Follows Ruby's `lib/asciidoctor/converter/html5.rb` element for element, with the default
+  stylesheet (`data/stylesheets/asciidoctor-default.css`, MIT) embedded.
+* Checked against Ruby's HTML output over the corpus, like the ASG: `scripts/compare-html-with-ruby.py`.
+  Character references are normalized before comparing (Ruby writes `&#8217;`, we write `’`).
+* Syntax highlighting: the https://crates.io/crates/giallo[giallo] crate (pure Rust; VS Code /
+  Shiki TextMate grammars and themes), measured 99.7% identical to Shiki 4.6.1 on our corpus.
+  Its EUPL-1.2 licence was accepted (weak copyleft: changes to giallo itself must be published).
+  It sits behind an interface of our own; https://crates.io/crates/irosashi[irosashi] (MIT) is
+  the fallback.
+  Enabled with `:source-highlighter: shiki`; the theme comes from document attributes
+  (e.g. `:shiki-theme: github-dark`), including a path to a VS Code theme JSON file.
+  Rejected: Shiki in an embedded JS engine (QuickJS has no WASM, its regex engine differs: 97.5–98.9%).
+
+=== Status (2026-12-14)
+
+`scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
+`.adoc` of the sibling clones with both and compares the output: 855 of 905 identical embedded,
+809 of 905 standalone.
+
+Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
+sections (generated ids, `sectnums`, `sectlinks`, `sectanchors`), table of contents (`toc`,
+`toc-placement`, `toc-position`), discrete headings, paragraphs (`hardbreaks`), admonitions
+(text labels and icons), listings and source blocks (without highlighting), literal, example
+(captions, collapsible), sidebar, open (abstract), quote, verse, pass, stem, lists (checklists,
+ordered list styles, callout lists, description lists: horizontal, qanda), tables (column
+widths, header and footer rows, cell styles, AsciiDoc cells), images, video, audio, breaks;
+inline: spans, links (window, role, bare), cross references (by id, reference text and title,
+to other documents), anchors, footnotes, images and icons, keyboard, buttons, menus, callouts,
+passthroughs.
+
+Not yet:
+
+* syntax highlighting (giallo, `:source-highlighter: shiki`); `highlight.js` markup;
+* special sections (appendix, parts, preface, glossary, bibliography numbering), the man page
+  Name section, the document id and role, `toc::[]`;
+* substitutions in single-quoted attribute values (an attribution with a link);
+* `docdate`, `doctime`, `docyear` and the other date attributes;
+* SVG images with `inline` or `interactive`; docinfo files; `linkcss` with a custom stylesheet;
+  `htmlsyntax=xml`;
+* the remaining differences in `target/compare-html/{embedded,standalone}.json` after a run
+  (each a one-off: see the gaps listed in `docs/parser.adoc`, "Not implemented yet");
+* footnotes are numbered as they are converted, not as they are parsed; a footnote in a title
+  that is converted twice (outline and section) would be counted twice;
+* section ids, numbers and captions are worked out by a first pass of the converter; the
+  linter will want them in the model, with Ruby's id registration order (explicit ids of later
+  blocks don't make a generated id unique, as in Ruby);
+* `meta name="description"` and other header attributes are output as the timeline holds
+  them, not escaped as Asciidoctor stores them.
+
+Tests: the converter has a doc test only; the corpus comparison is the check. Hand-written
+cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
+
+=== Next steps
+
+. Syntax highlighting with giallo (`:source-highlighter: shiki`, themes from attributes).
+. The remaining HTML differences above.
+. The PDF converter (`crates/asciidoctor-pdf`).
+. The formatter and the linter.
+
+== PDF (`crates/asciidoctor-pdf`, binary `asciidoctor-pdf`)
+
+* A separate binary, as Ruby ships `asciidoctor-pdf` as a separate gem.
+* Native layout following asciidoctor-pdf's architecture (themes, running content), on
+  https://crates.io/crates/krilla[krilla] (PDF writing) + https://crates.io/crates/parley[parley]
+  (text layout), with harfrust (shaping) and hypher (hyphenation).
+* Rejected: headless Chrome, XSL-FO/FOP (Java), Typst as an intermediate, and the HTML-to-PDF
+  crates available today (too immature; fulgur to be revisited).
+
+== Formatter and linter (later)
+
+* Both work on the lossless syntax tree, which keeps comments, whitespace and directives.
+  The linter can use the semantic model for rules about meaning (broken cross references,
+  unused attributes), with the model's source ranges pointing back into the tree.

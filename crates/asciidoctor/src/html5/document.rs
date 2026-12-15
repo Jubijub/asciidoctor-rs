@@ -1,0 +1,301 @@
+//! `convert_document`: the whole HTML document around the content.
+
+use asciidoc_parser::model;
+
+use super::{Html5, LF, escape};
+
+/// The default stylesheet (`data/stylesheets/asciidoctor-default.css`), as Asciidoctor reads it.
+const DEFAULT_STYLESHEET: &str = include_str!("../../data/asciidoctor-default.css");
+
+const WEBFONTS: &str = "Open+Sans:300,300italic,400,400italic,600,600italic%7CNoto+Serif:400,400italic,700,700italic%7CNoto+Sans+Mono:400,700";
+
+pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
+    let attr = |name: &str| html.doc_attr(name);
+    let br = "<br>";
+    let asset_uri_scheme = match attr("asset-uri-scheme").unwrap_or("https") {
+        "" => String::new(),
+        scheme => format!("{scheme}:"),
+    };
+    let linkcss = attr("linkcss").is_some();
+    let max_width =
+        attr("max-width").map_or(String::new(), |w| format!(" style=\"max-width: {w};\""));
+    let mut result = vec!["<!DOCTYPE html>".to_owned()];
+    let lang = if attr("nolang").is_some() {
+        String::new()
+    } else {
+        format!(" lang=\"{}\"", attr("lang").unwrap_or("en"))
+    };
+    result.push(format!("<html{lang}>"));
+    result.push(format!(
+        "<head>\n<meta charset=\"{}\">\n<meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">",
+        attr("encoding").unwrap_or("UTF-8")
+    ));
+    let reproducible = attr("reproducible").is_some();
+    if !reproducible {
+        result.push(format!(
+            "<meta name=\"generator\" content=\"Asciidoctor {}\">",
+            attr("asciidoctor-version").unwrap_or_default()
+        ));
+    }
+    for name in ["app-name", "description", "keywords"] {
+        if let Some(value) = attr(name) {
+            let meta = if name == "app-name" {
+                "application-name"
+            } else {
+                name
+            };
+            result.push(format!("<meta name=\"{meta}\" content=\"{value}\">"));
+        }
+    }
+    let authors: Vec<String> = doc
+        .header
+        .iter()
+        .flat_map(|h| h.authors.iter())
+        .filter_map(|a| a.name.clone())
+        .collect();
+    if !authors.is_empty() {
+        result.push(format!(
+            "<meta name=\"author\" content=\"{}\">",
+            escape(&authors.join(", "))
+        ));
+    }
+    if let Some(copyright) = attr("copyright") {
+        result.push(format!("<meta name=\"copyright\" content=\"{copyright}\">"));
+    }
+    if let Some(favicon) = attr("favicon") {
+        let (href, kind) = if favicon.is_empty() {
+            ("favicon.ico".to_owned(), "image/x-icon".to_owned())
+        } else {
+            let kind = match favicon.rsplit_once('.') {
+                Some((_, "ico")) | None => "image/x-icon".to_owned(),
+                Some((_, ext)) => format!("image/{ext}"),
+            };
+            (favicon.to_owned(), kind)
+        };
+        result.push(format!(
+            "<link rel=\"icon\" type=\"{kind}\" href=\"{href}\">"
+        ));
+    }
+    result.push(format!("<title>{}</title>", doctitle(html, doc)));
+    match attr("stylesheet") {
+        None | Some("" | "asciidoctor.css") => {
+            if let Some(webfonts) = attr("webfonts") {
+                let family = if webfonts.is_empty() {
+                    WEBFONTS
+                } else {
+                    webfonts
+                };
+                result.push(format!(
+                    "<link rel=\"stylesheet\" href=\"{asset_uri_scheme}//fonts.googleapis.com/css?family={family}\">"
+                ));
+            }
+            if linkcss {
+                let dir = attr("stylesdir").unwrap_or_default();
+                result.push(format!(
+                    "<link rel=\"stylesheet\" href=\"{}\">",
+                    super::web_path("asciidoctor.css", dir)
+                ));
+            } else {
+                result.push(format!(
+                    "<style>\n{}\n</style>",
+                    DEFAULT_STYLESHEET.trim_end()
+                ));
+            }
+        }
+        Some(stylesheet) => {
+            let dir = attr("stylesdir").unwrap_or_default();
+            // NOTE: a custom stylesheet is linked, even without `linkcss`
+            result.push(format!(
+                "<link rel=\"stylesheet\" href=\"{}\">",
+                super::web_path(stylesheet, dir)
+            ));
+        }
+    }
+    if attr("icons") == Some("font") {
+        let href = match attr("iconfont-remote") {
+            Some(_) => attr("iconfont-cdn").map(str::to_owned).unwrap_or_else(|| {
+                format!(
+                    "{asset_uri_scheme}//cdnjs.cloudflare.com/ajax/libs/font-awesome/4.7.0/css/font-awesome.min.css"
+                )
+            }),
+            None => super::web_path(
+                &format!("{}.css", attr("iconfont-name").unwrap_or("font-awesome")),
+                attr("stylesdir").unwrap_or_default(),
+            ),
+        };
+        result.push(format!("<link rel=\"stylesheet\" href=\"{href}\">"));
+    }
+    result.push("</head>".to_owned());
+    let sectioned = doc.blocks.iter().any(|b| b.name == "section");
+    let doctype = attr("doctype").unwrap_or("article");
+    let toc_settings = html.toc_settings();
+    let toc_auto = sectioned && toc_settings.as_ref().is_some_and(|(p, _, _)| p == "auto");
+    let toc_class = toc_settings.as_ref().and_then(|(_, _, c)| c.clone());
+    let mut classes = vec![doctype.to_owned()];
+    if toc_auto && let Some(toc_class) = &toc_class {
+        classes.push(toc_class.clone());
+        let position = toc_settings.as_ref().and_then(|(_, p, _)| p.clone());
+        classes.push(format!("toc-{}", position.as_deref().unwrap_or("header")));
+    }
+    result.push(format!("<body class=\"{}\">", classes.join(" ")));
+    let toc = || {
+        format!(
+            "<div id=\"toc\" class=\"{}\">\n<div id=\"toctitle\">{}</div>\n{}\n</div>",
+            toc_class.as_deref().unwrap_or("toc"),
+            attr("toc-title").unwrap_or_default(),
+            html.outline(&doc.blocks, None).unwrap_or_default()
+        )
+    };
+    if attr("noheader").is_none() {
+        result.push(format!("<div id=\"header\"{max_width}>"));
+        if let Some(header) = &doc.header {
+            if attr("notitle").is_none() && !header.title.is_empty() {
+                result.push(format!("<h1>{}</h1>", html.inlines(&header.title)));
+            }
+            let mut details = Vec::new();
+            for (k, author) in header.authors.iter().enumerate() {
+                let n = if k > 0 {
+                    (k + 1).to_string()
+                } else {
+                    String::new()
+                };
+                details.push(format!(
+                    "<span id=\"author{n}\" class=\"author\">{}</span>{br}",
+                    escape(author.name.as_deref().unwrap_or_default())
+                ));
+                if let Some(email) = &author.email {
+                    let email = escape(email);
+                    let link = if email.contains('@') && !email.contains(['<', ' ']) {
+                        format!("<a href=\"mailto:{email}\">{email}</a>")
+                    } else {
+                        email
+                    };
+                    details.push(format!(
+                        "<span id=\"email{n}\" class=\"email\">{link}</span>{br}"
+                    ));
+                }
+            }
+            if let Some(revnumber) = attr("revnumber") {
+                details.push(format!(
+                    "<span id=\"revnumber\">{} {revnumber}{}</span>",
+                    attr("version-label").unwrap_or_default().to_lowercase(),
+                    if attr("revdate").is_some() { "," } else { "" }
+                ));
+            }
+            if let Some(revdate) = attr("revdate") {
+                details.push(format!("<span id=\"revdate\">{revdate}</span>"));
+            }
+            if let Some(revremark) = attr("revremark") {
+                details.push(format!("{br}<span id=\"revremark\">{revremark}</span>"));
+            }
+            if !details.is_empty() {
+                result.push("<div class=\"details\">".to_owned());
+                result.extend(details);
+                result.push("</div>".to_owned());
+            }
+        }
+        if toc_auto {
+            result.push(toc());
+        }
+        result.push("</div>".to_owned());
+    }
+    result.push(format!(
+        "<div id=\"content\"{max_width}>\n{}\n</div>",
+        html.content(doc)
+    ));
+    if let Some(footnotes) = html.footnotes_section() {
+        result.push(footnotes.replacen(
+            "<div id=\"footnotes\">",
+            &format!("<div id=\"footnotes\"{max_width}>"),
+            1,
+        ));
+    }
+    if attr("nofooter").is_none() {
+        result.push(format!("<div id=\"footer\"{max_width}>"));
+        result.push("<div id=\"footer-text\">".to_owned());
+        if let Some(revnumber) = attr("revnumber") {
+            result.push(format!(
+                "{} {revnumber}{br}",
+                attr("version-label").unwrap_or_default()
+            ));
+        }
+        if let (Some(label), Some(datetime), false) =
+            (attr("last-update-label"), attr("docdatetime"), reproducible)
+        {
+            result.push(format!("{label} {datetime}"));
+        }
+        result.push("</div>".to_owned());
+        result.push("</div>".to_owned());
+    }
+    if attr("stem").is_some() {
+        let eqnums = match attr("eqnums").unwrap_or("none") {
+            "" => "AMS",
+            v => v,
+        };
+        result.push(format!(
+            r#"<script type="text/x-mathjax-config">
+MathJax.Hub.Config({{
+  messageStyle: "none",
+  tex2jax: {{
+    inlineMath: [["\\(", "\\)"]],
+    displayMath: [["\\[", "\\]"]],
+    ignoreClass: "nostem|nolatexmath"
+  }},
+  asciimath2jax: {{
+    delimiters: [["\\$", "\\$"]],
+    ignoreClass: "nostem|noasciimath"
+  }},
+  TeX: {{ equationNumbers: {{ autoNumber: "{eqnums}" }} }}
+}})
+MathJax.Hub.Register.StartupHook("AsciiMath Jax Ready", function () {{
+  MathJax.InputJax.AsciiMath.postfilterHooks.Add(function (data, node) {{
+    if ((node = data.script.parentNode) && (node = node.parentNode) && node.classList.contains("stemblock")) {{
+      data.math.root.display = "block"
+    }}
+    return data
+  }})
+}})
+</script>
+<script src="{asset_uri_scheme}//cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.9/MathJax.js?config=TeX-MML-AM_CHTML"></script>"#
+        ));
+    }
+    result.push("</body>".to_owned());
+    result.push("</html>".to_owned());
+    result.join(LF)
+}
+
+/// `doctitle sanitize: true, use_fallback: true`: the title of the document, or else of its
+/// first section, without its tags; or `untitled-label`.
+fn doctitle(html: &Html5, doc: &model::Document) -> String {
+    let title = doc
+        .header
+        .as_ref()
+        .map(|h| &h.title)
+        .filter(|t| !t.is_empty())
+        .or_else(|| {
+            doc.blocks
+                .first()
+                .filter(|b| b.name == "section")
+                .and_then(|b| b.title.as_ref())
+        });
+    match title {
+        Some(title) => {
+            let title = html.inlines(title);
+            let mut out = String::with_capacity(title.len());
+            let mut in_tag = false;
+            for c in title.chars() {
+                match c {
+                    '<' => in_tag = true,
+                    '>' if in_tag => in_tag = false,
+                    c if !in_tag => out.push(c),
+                    _ => {}
+                }
+            }
+            out
+        }
+        None => html
+            .doc_attr("untitled-label")
+            .unwrap_or("Untitled")
+            .to_owned(),
+    }
+}

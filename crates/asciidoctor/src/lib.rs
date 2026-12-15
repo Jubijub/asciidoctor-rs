@@ -1,0 +1,107 @@
+//! Converts AsciiDoc to HTML 5, following Asciidoctor (Ruby)'s `html5` converter.
+//!
+//! The converter reads the semantic model of [`asciidoc_parser::model`]; see
+//! `docs/converters.adoc` for the architecture.
+//!
+//! ```
+//! let html = asciidoctor::convert("Some *strong* text.", &asciidoctor::Options::default());
+//! assert_eq!(html, "<div class=\"paragraph\">\n<p>Some <strong>strong</strong> text.</p>\n</div>");
+//! ```
+
+pub mod html5;
+
+use std::path::PathBuf;
+
+use asciidoc_parser::{Attributes, FsLoader, Includes, parse_document_with_includes};
+
+/// How to convert a document.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// Whether to output a whole HTML document (`<html>`, `<head>`, the header and footer),
+    /// rather than the body content only (Asciidoctor's `standalone`, `-s` turning it off).
+    pub standalone: bool,
+    /// Attributes passed through the API (`-a name=value`): `Some` sets, `None` unsets. A
+    /// name ending in `@` lets the document change it.
+    pub attributes: Vec<(String, Option<String>)>,
+    /// The directory includes resolve against (the document's); the current directory if
+    /// `None`.
+    pub base_dir: Option<PathBuf>,
+    /// The name of the document, for messages (`<stdin>` if `None`).
+    pub path: Option<String>,
+}
+
+/// Converts an AsciiDoc document to HTML.
+pub fn convert(src: &str, options: &Options) -> String {
+    let mut attributes = Attributes::with_defaults();
+    // what `Document#initialize` sets for the API's `standalone` option
+    let mode: Vec<(&str, Option<&str>)> = if options.standalone {
+        vec![("embedded", None), ("notitle", None)]
+    } else {
+        vec![("embedded", Some(""))]
+    };
+    attributes.apply_api(mode);
+    if options.standalone {
+        // defaults the document can change (`Document#initialize`)
+        attributes.apply_api([
+            ("iconfont-remote@", Some("")),
+            ("stylesheet@", Some("")),
+            ("webfonts@", Some("")),
+        ]);
+    }
+    if !options.standalone {
+        // `notitle` is set unless the API sets `showtitle`, but the document can change it
+        attributes.apply_api([("notitle@", Some(""))]);
+    }
+    if let Some(path) = &options.path {
+        // what `Asciidoctor.load_file` sets
+        let file = std::path::Path::new(path);
+        let docname = file.file_stem().map(|s| s.to_string_lossy().into_owned());
+        let suffix = file
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        let docfile = file
+            .canonicalize()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| path.clone());
+        let docdir = std::path::Path::new(&docfile)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        attributes.apply_api([
+            ("docfile", Some(docfile.as_str())),
+            ("docdir", Some(docdir.as_str())),
+            ("docname", docname.as_deref()),
+            ("docfilesuffix", Some(suffix.as_str())),
+        ]);
+    }
+    attributes.apply_api(
+        options
+            .attributes
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_deref())),
+    );
+    let base_dir = options
+        .base_dir
+        .clone()
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let loader = FsLoader {
+        base_dir,
+        jail: true,
+    };
+    let includes = Includes {
+        loader: &loader,
+        dir: ".".to_owned(),
+        // Asciidoctor names the document by its path from the base directory
+        path: options
+            .path
+            .as_deref()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .map_or_else(
+                || "<stdin>".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+    };
+    let parse = parse_document_with_includes(src, attributes, &includes);
+    html5::convert(&parse, options.standalone)
+}
