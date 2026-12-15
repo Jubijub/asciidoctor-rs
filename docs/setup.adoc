@@ -26,7 +26,7 @@ Clone everything into one directory:
 
 [source,sh]
 ----
-mkdir -p ~/projects/asciidoc-project && cd ~/projects/asciidoc-project
+mkdir -p ~/Projects/asciidoc-next-gen && cd ~/Projects/asciidoc-next-gen
 git clone git@github.com:Jubijub/asciidoctor-rs.git
 git clone https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-lang.git
 git clone https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck.git
@@ -170,7 +170,7 @@ Wrapping Claude in `caffeinate -i` keeps the Mac from idle-sleeping while Claude
 [source,sh]
 ----
 tmux new -s claude
-cd ~/projects/asciidoc-project/asciidoctor-rs
+cd ~/Projects/asciidoc-next-gen/asciidoctor-rs
 caffeinate -i claude remote-control --name asciidoctor-rs --permission-mode acceptEdits
 ----
 
