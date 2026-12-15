@@ -206,11 +206,20 @@ pub fn parse_inline(src: &str) -> Parse {
 
 /// Parses `src` as inline markup only, in `context`.
 pub(crate) fn parse_inline_in(src: &str, context: inline::Context) -> Parse {
+    parse_inline_with(src, context, Attributes::with_defaults())
+}
+
+/// Parses text as inline markup on its own, in `context`, with these document attributes
+/// (for the attribute references in it).
+pub(crate) fn parse_inline_with(
+    src: &str,
+    context: inline::Context,
+    mut attributes: Attributes,
+) -> Parse {
     let mut sink = Sink::new(src, []);
     let mut reference_values = HashMap::new();
     sink.start(INLINE_ROOT, 0);
     if !src.is_empty() {
-        let mut attributes = Attributes::with_defaults();
         emit_inline_content(
             &mut sink,
             &[(0, src)],

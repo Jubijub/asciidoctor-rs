@@ -29,7 +29,8 @@ crates/
 │   │   ├── header.rs              # attributes derived from the author and revision lines
 │   │   ├── table.rs               # table cells and rows, emulating Table::ParserContext
 │   │   ├── ast.rs                 # typed view of the tree (Document, Section, List, ...)
-│   │   └── asg.rs                 # lowering to the ASG JSON, with locations
+│   │   ├── model.rs               # lowering to the semantic model the converters read
+│   │   └── asg.rs                 # the model serialized as ASG JSON, with locations
 │   ├── tests/
 │   │   ├── lossless.rs            # tree text == source: hand-written, corpus, random
 │   │   └── asg.rs                 # block structure of tricky cases, checked against Ruby
@@ -74,6 +75,23 @@ and the lines they exclude.
   by an earlier pass).
   The macros come last (`inline/macros.rs`): each kind scans a view of the atoms that has the
   characters Asciidoctor's regex would see, attribute values included.
+
+=== The semantic model and the ASG
+
+`model.rs` lowers the tree to the semantic model the converters read (see
+`docs/converters.adoc`): blocks with their attributes resolved, and inline nodes with the
+substitutions applied.
+It keeps what HTML needs and the ASG has no node for: superscript and subscript, curved
+quotes, custom spans, footnotes, inline images, index terms, keyboard shortcuts, buttons,
+menus, anchors, hard line breaks and callouts.
+Anchors and hard line breaks stand in the text as a mark while the replacements run, so the
+replacements see the text around them as one, as before the model existed.
+Text that no `specialchars` substitution escaped is marked raw.
+
+`asg.rs` serializes the model.
+For the nodes the ASG lacks it keeps the text HTML shows, joined to the text around it, as
+the reference adapters do (see its module documentation); raw text has its character
+references decoded.
 
 === Includes
 
@@ -518,9 +536,26 @@ footnote with that id, or the id).
 * Inline markup: macros partly in an attribute value, inline macro
   extensions, the effects of `compat-mode` on link text and cross references.
 * A hard line break (` +`) inside the value of an attribute reference.
-* The content of table cells (inline text, AsciiDoc `a` cells, which are documents of
-  their own, literal cells), nested tables, `tableabswidth` (from `pagewidth`), column
-  widths. Bibliography lists, `[%reversed]` on ordered lists.
+* Tables: the model (`model.rs`) now has the cells, parsed by style, and the column widths;
+  still missing are nested tables, `tableabswidth` (from `pagewidth`), and the locations of
+  cell content (a cell's inlines all get the cell's range; an AsciiDoc cell is parsed as a
+  document of its own, with locations in the cell's text). Cell paragraphs are split at blank
+  lines before the substitutions, not after. `[%reversed]` on ordered lists.
+* The `%hardbreaks` option and `hardbreaks-option` give no `Break` nodes in the tree; the
+  HTML converter adds the line breaks itself (`post_replacements`).
+* Substitutions in single-quoted attribute values (`[quote, 'who https://x.org[y]']`):
+  Asciidoctor applies the normal substitutions to them.
+* `docdate`, `doctime`, `docyear`, `docdatetime`, `localdate`... are not set.
+* The attributes the revision line gives (`revnumber`, `revdate`, `revremark`) are not in
+  `Parse::attributes`, so the HTML header and footer lack them.
+* A link whose target holds brackets (`link:https://example.org/?q=[a b][text]`) isn't found.
+* A character reference in brackets at the start of a list item (`[&#10004;] done`) is left
+  escaped.
+* The model, unlike the old lowering, keeps anchors, superscript and other inline nodes when
+  it drops the lines of references that drop their line (`drop_lines`): one corpus location
+  differs from before (an inline request on `asciidoctor.org/news/asciidoctor-0-1-4-released.adoc`).
+* Raw text (no `specialchars`) that got the replacements has its character references decoded
+  by them, so HTML outputs `<` where Asciidoctor outputs `&lt;` (`subs="quotes,replacements"`).
 * A paragraph styled as a parent block reads its lines as a normal paragraph would, but
   Asciidoctor doesn't stop it at list item lines in a list item.
 * Word characters: `\p{Word}` is approximated with `char::is_alphanumeric` (see `lines.rs`).

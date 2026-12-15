@@ -84,6 +84,27 @@ impl Attributes {
             ("notitle", ""),
             ("attribute-missing", "skip"),
             ("attribute-undefined", "drop-line"),
+            // `DEFAULT_ATTRIBUTES` (lib/asciidoctor.rb)
+            ("appendix-caption", "Appendix"),
+            ("appendix-refsig", "Appendix"),
+            ("caution-caption", "Caution"),
+            ("chapter-refsig", "Chapter"),
+            ("example-caption", "Example"),
+            ("figure-caption", "Figure"),
+            ("important-caption", "Important"),
+            ("last-update-label", "Last updated"),
+            ("note-caption", "Note"),
+            ("part-refsig", "Part"),
+            ("prewrap", ""),
+            ("sectids", ""),
+            ("section-refsig", "Section"),
+            ("table-caption", "Table"),
+            ("tip-caption", "Tip"),
+            ("toc-placement", "auto"),
+            ("toc-title", "Table of Contents"),
+            ("untitled-label", "Untitled"),
+            ("version-label", "Version"),
+            ("warning-caption", "Warning"),
         ] {
             attrs.values.insert(name.to_owned(), value.to_owned());
         }
@@ -380,6 +401,23 @@ impl AttributeTimeline {
     pub(crate) fn record(&mut self, offset: usize, name: &str, value: Option<&str>) {
         self.changes
             .push((offset, name.to_lowercase(), value.map(str::to_owned)));
+    }
+
+    /// The attributes in effect at `offset`, after the entries before it.
+    pub fn at(&self, offset: usize) -> Attributes {
+        let mut attributes = self.initial.clone();
+        let end = self.changes.partition_point(|(o, _, _)| *o < offset);
+        for (_, name, value) in &self.changes[..end] {
+            match value {
+                Some(v) => {
+                    attributes.values.insert(name.clone(), v.clone());
+                }
+                None => {
+                    attributes.values.remove(name);
+                }
+            }
+        }
+        attributes
     }
 
     /// The value of the attribute `name` at `offset`, after the entries before it.

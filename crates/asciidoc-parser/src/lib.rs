@@ -26,6 +26,7 @@ mod header;
 pub mod include;
 mod inline;
 pub mod lines;
+pub mod model;
 mod parser;
 pub mod preprocessor;
 mod sink;

@@ -284,62 +284,101 @@ pub fn callouts(text: &str) -> String {
 /// a callout may follow that comment rather than `//`, `#`, `--` or `;;`, and has no XML
 /// guard (`CalloutExtractRxMap`).
 pub fn callouts_found(text: &str, line_comment: Option<&str>) -> (String, Vec<String>) {
-    let mut autonum = 0;
+    let mut out = String::with_capacity(text.len());
     let mut found = Vec::new();
-    let text = text
-        .split('\n')
-        .map(|line| callouts_in_line(line, line_comment, &mut autonum, &mut found))
-        .collect::<Vec<_>>()
-        .join("\n");
-    (text, found)
-}
-
-fn callouts_in_line(
-    line: &str,
-    line_comment: Option<&str>,
-    autonum: &mut usize,
-    found: &mut Vec<String>,
-) -> String {
-    if !line.contains('<') {
-        return line.to_owned();
-    }
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
-    let mut p = 0;
-    while p < chars.len() {
-        match callout_at(&chars, p, line_comment) {
-            Some(m) => {
-                if m.escaped {
-                    // the match without its backslash
-                    let kept: String = chars[p..m.end].iter().collect();
-                    out.push_str(&kept.replacen('\\', "", 1));
-                } else {
-                    let number = match m.number.as_str() {
-                        "." => {
-                            *autonum += 1;
-                            autonum.to_string()
-                        }
-                        n => n.to_owned(),
-                    };
-                    out.push('<');
-                    out.push_str(&number);
-                    out.push('>');
-                    found.push(number);
-                }
-                p = m.end;
-            }
-            None => {
-                out.push(chars[p]);
-                p += 1;
+    for piece in callout_pieces(text, line_comment) {
+        match piece {
+            CalloutPiece::Text(t) => out.push_str(&t),
+            CalloutPiece::Callout { number, .. } => {
+                out.push('<');
+                out.push_str(&number);
+                out.push('>');
+                found.push(number);
             }
         }
     }
-    out
+    (out, found)
+}
+
+/// A piece of verbatim text, split at its callouts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalloutPiece {
+    Text(String),
+    /// A callout, numbered (`<.>` in order), with the line comment before it (`// `), its
+    /// guard, or `<!--` for an XML one (`<!--1-->`).
+    Callout {
+        number: String,
+        guard: String,
+    },
+}
+
+/// The pieces of verbatim text around its callouts (see [`callouts_found`]): an escaped
+/// callout is text, without its backslash.
+pub fn callout_pieces(text: &str, line_comment: Option<&str>) -> Vec<CalloutPiece> {
+    let mut autonum = 0;
+    let mut pieces: Vec<CalloutPiece> = Vec::new();
+    let push_text = |pieces: &mut Vec<CalloutPiece>, t: &str| {
+        if let Some(CalloutPiece::Text(prev)) = pieces.last_mut() {
+            prev.push_str(t);
+        } else if !t.is_empty() {
+            pieces.push(CalloutPiece::Text(t.to_owned()));
+        }
+    };
+    for (k, line) in text.split('\n').enumerate() {
+        if k > 0 {
+            push_text(&mut pieces, "\n");
+        }
+        if !line.contains('<') {
+            push_text(&mut pieces, line);
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let mut p = 0;
+        let mut run = String::new();
+        while p < chars.len() {
+            match callout_at(&chars, p, line_comment) {
+                Some(m) => {
+                    if m.escaped {
+                        // the match without its backslash
+                        let kept: String = chars[p..m.end].iter().collect();
+                        run.push_str(&kept.replacen('\\', "", 1));
+                    } else {
+                        let number = match m.number.as_str() {
+                            "." => {
+                                autonum += 1;
+                                autonum.to_string()
+                            }
+                            n => n.to_owned(),
+                        };
+                        // `$1 || ($3 == '--' ? ['<!--', '-->'] : nil)`
+                        let comment: String = chars[p..m.start].iter().collect();
+                        let guard = match (comment.is_empty(), m.xml) {
+                            (true, true) => "<!--".to_owned(),
+                            _ => comment,
+                        };
+                        push_text(&mut pieces, &std::mem::take(&mut run));
+                        pieces.push(CalloutPiece::Callout { number, guard });
+                    }
+                    p = m.end;
+                }
+                None => {
+                    run.push(chars[p]);
+                    p += 1;
+                }
+            }
+        }
+        push_text(&mut pieces, &run);
+    }
+    pieces
 }
 
 struct Callout {
+    /// Where the callout mark (or its backslash) starts, after the line comment.
+    start: usize,
     end: usize,
     escaped: bool,
+    /// Whether it is an XML callout (`<!--1-->`).
+    xml: bool,
     number: String,
 }
 
@@ -386,8 +425,10 @@ fn callout_at(chars: &[char], p: usize, line_comment: Option<&str>) -> Option<Ca
         loop {
             if k == chars.len() {
                 return Some(Callout {
+                    start: q,
                     end,
                     escaped,
+                    xml: guard,
                     number,
                 });
             }
