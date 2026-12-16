@@ -186,12 +186,13 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   (unsafe, as both CLIs are by default),
   extracts each page's text lines and their positions with pdf-reader, and compares the page
   count, the text of each page and the line positions (differences in `target/compare-pdf/`).
-  Over the first 60 documents (2026-12-16): 58 with the same page count, 52 with the same text
-  on every page, 126 of 162 pages with the same lines at the same places; lines off by 0 pt
+  Over the first 60 documents (2026-12-16): 59 with the same page count, 53 with the same text
+  on every page, 128 of 163 pages with the same lines at the same places; lines off by 0 pt
   (median and 90th percentile). The report lists every document with its differing pages and
   its largest line offset, so two runs can be compared document by document. Over the whole
-  corpus (before the list styles): 578 documents that both convert, 568 with the same page
-  count, 445 with the same text on every page, 1234 of 1705 pages with the same lines. What
+  corpus: 578 documents that both convert, 570 with the same page count, 482 with the same
+  text on every page, 1360 of 1705 pages with the same lines; 18 of the 96 that differ use
+  icons. What
   makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
