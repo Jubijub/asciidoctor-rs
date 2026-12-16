@@ -185,9 +185,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both,
   extracts each page's text lines and their positions with pdf-reader, and compares the page
   count, the text of each page and the line positions (differences in `target/compare-pdf/`).
-  Over the first 60 documents (2026-12-16): 56 with the same page count, 42 with the same text
-  on every page, 89 of 161 pages with the same lines at the same places; lines off by 0 pt
-  (median and 90th percentile). What makes this agree:
+  Over the first 60 documents (2026-12-16): 57 with the same page count, 45 with the same text
+  on every page, 96 of 161 pages with the same lines at the same places; lines off by 0 pt
+  (median and 90th percentile). Over the whole corpus (before the last fixes): 578 documents
+  that both convert, 555 with the same page count, 363 with the same text on every page. What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
    only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
@@ -209,9 +210,15 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    item is compound, `list_item_spacing` if something follows it, else nothing; no margin below
    a nested list; a description after `description_list_term_spacing`. A bare URL may break
    after its `/`, `?`, `&` and `#` (`breakable_uri`).
-* Known differences left: keep-together and orphan rules of section titles and blocks; the
-  collapsible block's marker (`▼`); counters in table cells; the alt text of a missing image;
-  the character spacing of -0.5 of list markers; glyphs missing from every font
+** A table with a cell narrower than a character of its text is left out, as Prawn raises
+   `CannotFit` (asciidoctor-pdf logs an error). An image that can't be read shows
+   `[alt] | target` (`image_alt_content`), aligned as the image would be; an inline image
+   shows `[alt]`; a caption below a block has the inside margin above it. A collapsible
+   example is its caption (`▼ ` and the title) over its content, indented. The title of the
+   table of contents is a level-2 heading.
+* Known differences left: keep-together and orphan rules of section titles and blocks;
+  inline images (shown as their alt text); admonition icons (`:icons: font` draws Font
+  Awesome glyphs, which aren't embedded); footnote references as superscripts; the character spacing of -0.5 of list markers; glyphs missing from every font
   (asciidoctor-pdf draws a fallback).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,
   `asciidoctor::html5::prepare`, gives the ids, numbers and captions). The table of contents is

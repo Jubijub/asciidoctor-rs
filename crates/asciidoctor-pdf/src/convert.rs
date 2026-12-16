@@ -472,8 +472,24 @@ impl Layout<'_> {
             if self.str("toc_title_font_style").is_none() {
                 base.bold = true;
             }
+            // a heading of level 2 (`theme_font_cascade [[:heading, level: 2], :toc_title]`,
+            // `ink_heading`)
+            base.line_height = self
+                .num("toc_title_line_height")
+                .or(self.num("heading_h2_line_height"))
+                .or(self.num("heading_line_height"))
+                .unwrap_or(base.line_height);
+            self.space(
+                self.num("heading_h2_margin_top")
+                    .or(self.num("heading_margin_top"))
+                    .unwrap_or(4.8),
+            );
             self.text(&Rich::plain(&title), &base, 0.0);
-            self.space(self.num("heading_margin_bottom").unwrap_or(10.8));
+            self.space(
+                self.num("heading_h2_margin_bottom")
+                    .or(self.num("heading_margin_bottom"))
+                    .unwrap_or(10.8),
+            );
         }
         let levels = self.toc_levels();
         let mut base = self.base("toc", None);
@@ -858,7 +874,22 @@ impl Layout<'_> {
 
     /// The title of a block, as a caption above it.
     fn block_title(&mut self, block: &Block) {
+        self.caption(block, false);
+    }
+
+    /// The title of a block as a caption below it (`ink_caption ... end: :bottom`): the inside
+    /// margin above it, the outside one below.
+    fn bottom_caption(&mut self, block: &Block) {
+        self.caption(block, true);
+    }
+
+    fn caption(&mut self, block: &Block, bottom: bool) {
         let Some(title) = &block.title else { return };
+        let (inside, outside) = (
+            self.num("caption_margin_inside").unwrap_or(4.0),
+            self.num("caption_margin_outside").unwrap_or(0.0),
+        );
+        self.space(if bottom { inside } else { outside });
         let base = self.base("caption", None);
         let mut rich = Rich::default();
         if let Some(caption) = &block.caption {
@@ -868,7 +899,7 @@ impl Layout<'_> {
         append(&mut rich, &titled);
         self.ensure(base.size * 3.0);
         self.text(&rich, &base, 0.0);
-        self.space(self.num("caption_margin_inside").unwrap_or(4.0));
+        self.space(if bottom { outside } else { inside });
     }
 
     /// `convert_collapsible`: a caption of `▼` and the title (or `Details`), the content
@@ -1470,26 +1501,83 @@ impl Layout<'_> {
         self.margin_bottom(self.block_margin());
     }
 
+    /// The alignment of a block image (`convert_image`): its `float` (left or right), its
+    /// `align`, its last role that is an alignment, the theme's `image_align`.
+    fn image_alignment<'b>(&'b self, block: &'b Block) -> &'b str {
+        const ALIGNMENTS: [&str; 3] = ["left", "center", "right"];
+        if let Some(float) = block
+            .metadata
+            .attr("float")
+            .filter(|f| matches!(*f, "left" | "right"))
+        {
+            return float;
+        }
+        if let Some(align) = block.metadata.attr("align") {
+            return if ALIGNMENTS.contains(&align) {
+                align
+            } else {
+                "left"
+            };
+        }
+        if let Some(role) = block
+            .metadata
+            .roles
+            .iter()
+            .rev()
+            .find(|r| ALIGNMENTS.contains(&r.as_str()))
+        {
+            return role;
+        }
+        self.str("image_align").unwrap_or("left")
+    }
+
     fn image(&mut self, block: &Block) {
         let target = block.target.as_deref().unwrap_or_default();
         let data = self.read_image(target, block.metadata.attr("imagesdir"));
         let size = data.as_ref().and_then(|d| crate::page::image_size(d));
         let (Some(data), Some((px_w, px_h))) = (data, size) else {
-            // an image that can't be read (or isn't raster) shows its alt text
+            // an image that can't be read (or isn't raster) shows its alt text and its target
+            // (`on_image_error`: `image_alt_content`, by default
+            // `%{link}[%{alt}]%{/link} | <em>%{target}</em>`)
             let alt = block.metadata.attr("alt").unwrap_or_default();
-            let base = self.base("base", None);
+            let mut base = self.base("image_alt", None);
+            base.align = alignment(Some(self.image_alignment(block)));
             let mut rich = Rich::default();
-            rich.push(
-                &format!("[{alt}]"),
-                Some(Style {
-                    italic: Some(true),
-                    ..Default::default()
-                }),
-            );
-            self.text(&rich, &base, 0.0);
+            match self.str("image_alt_content").map(str::to_owned) {
+                Some(content) if content.is_empty() => {}
+                Some(content) => {
+                    let text = content
+                        .replace("%{alt}", alt)
+                        .replace("%{target}", target)
+                        .replace("%{link}", "")
+                        .replace("%{/link}", "");
+                    rich.push(&text, None);
+                }
+                None => {
+                    let link = block.metadata.attr("link").map(Rc::from);
+                    rich.push(
+                        &format!("[{alt}]"),
+                        link.map(|link| Style {
+                            link: Some(link),
+                            color: self.color("link_font_color"),
+                            ..Default::default()
+                        }),
+                    );
+                    rich.push(" | ", None);
+                    rich.push(
+                        target,
+                        Some(Style {
+                            italic: Some(true),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            }
+            if !rich.text.is_empty() {
+                self.text(&rich, &base, 0.0);
+            }
             if block.title.is_some() {
-                self.space(self.num("caption_margin_inside").unwrap_or(4.0));
-                self.block_title(block);
+                self.bottom_caption(block);
             }
             self.margin_bottom(self.block_margin());
             return;
@@ -1515,11 +1603,7 @@ impl Layout<'_> {
             width = height / ratio;
         }
         self.ensure(height);
-        let align = block
-            .metadata
-            .attr("align")
-            .or(self.str("image_align"))
-            .unwrap_or("left");
+        let align = self.image_alignment(block);
         let x = match align {
             "center" => self.x + (self.width - width) / 2.0,
             "right" => self.x + self.width - width,
@@ -1543,8 +1627,7 @@ impl Layout<'_> {
         }
         self.y += height;
         if block.title.is_some() {
-            self.space(self.num("caption_margin_inside").unwrap_or(4.0));
-            self.block_title(block);
+            self.bottom_caption(block);
         }
         self.margin_bottom(self.block_margin());
     }
@@ -1871,6 +1954,14 @@ impl Layout<'_> {
             .chain(table.body.iter().map(|r| (r.as_slice(), false)))
             .chain(table.foot.iter().map(|r| (r.as_slice(), false)))
             .collect();
+        // a cell narrower than a character of its text: Prawn can't fit it (`CannotFit`, while
+        // it measures the rows), and asciidoctor-pdf leaves the table out
+        if self.cannot_fit(&rows, &widths, padding[1] + padding[3]) {
+            eprintln!(
+                "asciidoctor-pdf: ERROR: cannot fit contents of table cell into specified column width"
+            );
+            return;
+        }
         for (r, (row, head)) in rows.iter().enumerate() {
             // the cells, laid out in their columns
             let mut col = 0;
@@ -1950,6 +2041,48 @@ impl Layout<'_> {
     }
 
     /// The text of a cell (the paragraphs of an AsciiDoc cell, as text).
+    /// Whether a cell of the table is narrower than one of the characters of its text.
+    fn cannot_fit(
+        &mut self,
+        rows: &[(&[model::Cell], bool)],
+        widths: &[f32],
+        padding: f32,
+    ) -> bool {
+        for (row, head) in rows {
+            let mut col = 0;
+            for cell in row.iter() {
+                let span = cell.colspan.unwrap_or(1);
+                let width: f32 = widths[col.min(widths.len())..(col + span).min(widths.len())]
+                    .iter()
+                    .sum::<f32>()
+                    - padding;
+                col += span;
+                // no character is this wide
+                if width >= 40.0 {
+                    continue;
+                }
+                let mut base = self.base("base", None);
+                base.bold = *head || cell.style == Some('h');
+                base.align = Alignment::Left;
+                let rich = self.cell_rich(cell, &base);
+                if rich.text.trim().is_empty() {
+                    continue;
+                }
+                // a character a line
+                let laid = self.lay_out(&rich, &base, 1.0);
+                let widest = laid
+                    .lines
+                    .iter()
+                    .map(|l| l.runs.iter().map(|r| r.width).sum::<f32>())
+                    .fold(0.0, f32::max);
+                if widest > width + 0.01 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn cell_rich(&mut self, cell: &model::Cell, base: &Base) -> Rich {
         let mut rich = Rich::default();
         match &cell.content {
@@ -2119,9 +2252,16 @@ impl Layout<'_> {
                     rich.push(&format!("[{target}]"), styled(&s));
                 }
             }
-            Inline::Pass { inlines, .. }
-            | Inline::IndexTerm { inlines }
-            | Inline::Image { alt: inlines, .. } => self.inlines(rich, inlines, style, base),
+            Inline::Pass { inlines, .. } | Inline::IndexTerm { inlines } => {
+                self.inlines(rich, inlines, style, base)
+            }
+            // not drawn yet: its alt text, as asciidoctor-pdf shows an image it can't find
+            // (`convert_inline_image`)
+            Inline::Image { alt: inlines, .. } => {
+                rich.push("[", styled(style));
+                self.inlines(rich, inlines, style, base);
+                rich.push("]", styled(style));
+            }
             Inline::Footnote {
                 inlines, reference, ..
             } => {
