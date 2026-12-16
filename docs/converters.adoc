@@ -189,8 +189,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   Over the first 60 documents (2026-12-16): 58 with the same page count, 52 with the same text
   on every page, 126 of 162 pages with the same lines at the same places; lines off by 0 pt
   (median and 90th percentile). The report lists every document with its differing pages and
-  its largest line offset, so two runs can be compared document by document. Over the whole corpus (before the last fixes): 578 documents
-  that both convert, 555 with the same page count, 363 with the same text on every page. What makes this agree:
+  its largest line offset, so two runs can be compared document by document. Over the whole
+  corpus (before the list styles): 578 documents that both convert, 568 with the same page
+  count, 445 with the same text on every page, 1234 of 1705 pages with the same lines. What
+  makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
    only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
@@ -236,6 +238,11 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    page unless its caption and first line fit (`arrange_block`: the caption and the box don't
    count). Lines are at least as high as the base font's in list items, captions and the table
    of contents (`normalize_line_height`), and an empty line has the base font's height.
+** Lists: `%reversed` counts down; an explicit `decimal` style pads below 10 (`01.`);
+   `disc`, `circle`, `square` choose the bullet; a checklist item without a checkbox has no
+   marker. A `horizontal` description list puts its terms in a column (as wide as the widest,
+   at most half the width) and each description beside them; a `qanda` list is numbered, its
+   questions in italics.
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   inline images (shown as their alt text); admonition icons (`:icons: font` draws Font
   Awesome glyphs, which aren't embedded); the
