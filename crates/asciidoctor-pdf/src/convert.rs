@@ -95,6 +95,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         sections: Vec::new(),
         body_start: 0,
         titles: Default::default(),
+        title_ids: Default::default(),
         highlighter: None,
         next_block: false,
         item_next: None,
@@ -146,6 +147,8 @@ struct Layout<'a> {
     sections: Vec<SectionEntry>,
     /// The title (or reference text) of each id, for cross references without text.
     titles: std::collections::HashMap<String, Vec<Inline>>,
+    /// The id of each section by its title, for references by title (`<<Section Title>>`).
+    title_ids: std::collections::HashMap<String, String>,
     /// The highlighter, loaded with the first source block that needs it (`None` inside: it
     /// couldn't load).
     highlighter: Option<Option<asciidoctor::highlight::Highlighter>>,
@@ -432,6 +435,7 @@ impl Layout<'_> {
             }
         }
         collect_titles(&doc.blocks, &mut self.titles);
+        collect_title_ids(&doc.blocks, &mut self.title_ids);
         let has_sections = doc.blocks.iter().any(|b| b.name == "section");
         let placement = self.toc_placement();
         if placement == Some("auto") && has_sections {
@@ -450,6 +454,14 @@ impl Layout<'_> {
                 .blocks
                 .first()
                 .is_some_and(|first| first.name == "paragraph" && first.metadata.roles.is_empty());
+        // a man page starts with its Name section (`generate_manname_section`)
+        if self.parse.doctype == "manpage"
+            && let Some(name) = &doc.manpage_name
+        {
+            let section = self.manname_section(doc, name);
+            self.next_block = true;
+            self.block(&section);
+        }
         match preamble {
             Some(end) if placement == Some("preamble") => {
                 // the table of contents after the preamble (`convert_preamble`)
@@ -466,6 +478,96 @@ impl Layout<'_> {
             self.ink_toc(start, &doc.blocks);
             self.pages.cursor = end.0;
             self.y = end.1;
+        }
+    }
+
+    /// `generate_manname_section`: a section `manname-title` (the title of the Name section the
+    /// document's names come from; in capitals when the first section's title is), its text
+    /// `manname - manpurpose`.
+    fn manname_section(&self, doc: &model::Document, name: &model::ManpageName) -> Block {
+        let attributes = self.parse.attributes.at(self.parse.source.len() + 1);
+        let mut title = match model::plain_text(&name.title) {
+            t if t.is_empty() => "Name".to_owned(),
+            t => t,
+        };
+        let first = doc
+            .blocks
+            .iter()
+            .find(|b| b.name == "section")
+            .and_then(|b| b.title.as_ref())
+            .map(|t| model::plain_text(t));
+        if first.is_some_and(|t| t.to_uppercase() == t) {
+            title = title.to_uppercase();
+        }
+        let text = format!("{} - {}", name.names.join(", "), name.purpose);
+        Block {
+            name: "section".to_owned(),
+            level: Some(1),
+            id: name.id.clone(),
+            title: Some(model::text(&title, attributes.clone())),
+            content: Content::Blocks(vec![Block {
+                name: "paragraph".to_owned(),
+                content: Content::Inlines(model::text(&text, attributes)),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }
+    }
+
+    /// `convert_audio`, `convert_video` (without a poster): a play symbol, the linked target and
+    /// what it is, then the caption below.
+    fn media(&mut self, block: &Block) {
+        let target = block.target.as_deref().unwrap_or_default();
+        let (path, kind) = match (block.name.as_str(), block.metadata.attr("poster")) {
+            ("video", Some("youtube")) => (
+                format!("https://www.youtube.com/watch?v={target}"),
+                "YouTube video",
+            ),
+            ("video", Some("vimeo")) => (format!("https://vimeo.com/{target}"), "Vimeo video"),
+            ("video", _) => (self.media_uri(target), "video"),
+            _ => (self.media_uri(target), "audio"),
+        };
+        let base = self.base("base", None);
+        let mut rich = Rich::default();
+        match crate::icons::glyph("fas", "play").filter(|_| self.doc_attr("icons") == Some("font"))
+        {
+            Some(play) => rich.push(
+                &play.to_string(),
+                Some(Style {
+                    family: Some("fas".to_owned()),
+                    ..Default::default()
+                }),
+            ),
+            None => rich.push("\u{25ba}", None),
+        }
+        rich.push("\u{a0}", None);
+        rich.push(
+            &path,
+            Some(Style {
+                link: Some(Rc::from(path.as_str())),
+                color: self.color("link_font_color"),
+                ..Default::default()
+            }),
+        );
+        rich.push(" ", None);
+        rich.push(
+            &format!("({kind})"),
+            Some(Style {
+                italic: Some(true),
+                ..Default::default()
+            }),
+        );
+        self.text(&rich, &base, 0.0);
+        self.bottom_caption(block);
+        self.margin_bottom(self.block_margin());
+    }
+
+    /// `media_uri`: a target in `imagesdir`, unless it is a URL or absolute.
+    fn media_uri(&self, target: &str) -> String {
+        let url = target.contains("://") || target.starts_with('/');
+        match self.doc_attr("imagesdir").filter(|d| !d.is_empty() && !url) {
+            Some(dir) => format!("{}/{target}", dir.trim_end_matches('/')),
+            None => target.to_owned(),
         }
     }
 
@@ -962,6 +1064,7 @@ impl Layout<'_> {
             "dlist" => self.dlist(block),
             "table" => self.table(block),
             "image" => self.image(block),
+            "audio" | "video" => self.media(block),
             "break" if block.variant.as_deref() == Some("page") => {
                 if !self.at_page_top() {
                     self.new_page();
@@ -1510,19 +1613,29 @@ impl Layout<'_> {
             _ => {}
         }
         self.keep_newlines = before;
-        let attribution = block.metadata.attr("attribution");
-        let citetitle = block.metadata.attr("citetitle");
-        if attribution.is_some() || citetitle.is_some() {
+        let has = |name: &str| block.metadata.attr(name).is_some();
+        if has("attribution") || has("citetitle") {
             let cite = self.base(&format!("{category}_cite"), Some("quote_cite"));
-            let text = match (attribution, citetitle) {
-                (Some(a), Some(c)) => format!("\u{2014} {a}, {c}"),
-                (Some(a), None) => format!("\u{2014} {a}"),
-                (None, Some(c)) => format!("\u{2014} {c}"),
-                (None, None) => String::new(),
-            };
+            // `— attribution, citetitle`: substituted if single-quoted, else as written
+            let mut rich = Rich::plain("\u{2014} ");
+            let mut first = true;
+            for name in ["attribution", "citetitle"] {
+                let part = match block.metadata.inline(name) {
+                    Some(inlines) => self.rich(inlines, &cite),
+                    None => match block.metadata.attr(name) {
+                        Some(text) => Rich::plain(text),
+                        None => continue,
+                    },
+                };
+                if !first {
+                    rich.push(", ", None);
+                }
+                first = false;
+                append(&mut rich, &part);
+            }
             // a block margin above it (`convert_quote_or_verse`)
             self.space(self.block_margin());
-            self.text(&Rich::plain(&text), &cite, 0.0);
+            self.text(&rich, &cite, 0.0);
         }
         self.y += padding[2];
         self.x = x;
@@ -2963,6 +3076,20 @@ impl Layout<'_> {
                     return;
                 }
                 let internal = *variant == RefVariant::Xref && !target.contains('#');
+                // a reference to a section by its title (`resolve_id`), when no id is so named
+                let resolved;
+                let target = match self.title_ids.get(target) {
+                    Some(id)
+                        if internal
+                            && !self.titles.contains_key(target)
+                            && !self.dests.contains_key(target)
+                            && (target.contains(' ') || target.to_lowercase() != *target) =>
+                    {
+                        resolved = id.clone();
+                        &resolved
+                    }
+                    _ => target,
+                };
                 s.link = Some(Rc::from(if internal {
                     format!("#{target}")
                 } else {
@@ -3146,6 +3273,21 @@ fn collect_anchor_ids(inlines: &[Inline], out: &mut Vec<String>) {
 }
 
 /// The titles (or reference texts) of the ids of blocks, for cross references.
+/// The id of each section, by its title as text (the first section with a title).
+fn collect_title_ids(blocks: &[Block], out: &mut std::collections::HashMap<String, String>) {
+    for block in blocks {
+        if block.name == "section"
+            && let (Some(id), Some(title)) = (&block.id, &block.title)
+        {
+            out.entry(model::plain_text(title))
+                .or_insert_with(|| id.clone());
+        }
+        if let Content::Blocks(children) = &block.content {
+            collect_title_ids(children, out);
+        }
+    }
+}
+
 fn collect_titles(blocks: &[Block], out: &mut std::collections::HashMap<String, Vec<Inline>>) {
     for block in blocks {
         if let Some(id) = &block.id {

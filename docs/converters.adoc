@@ -238,6 +238,11 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    centred (`fit_icon_to_bounds`); an `icon:` macro is its character in the font of its set
    (`name@set`, `set`, `icon-set`, Font Awesome 4 names through prawn-icon's shims), `lg` or
    `Nx` larger, else `[alt]`. A line's leading is the block's, whatever the sizes on it.
+** A man page starts with its Name section (`generate_manname_section`, from the names and
+   purpose the model takes from it). Audio and video are a play symbol (`fas` `play` under
+   font icons, else `►`), their linked target and `(audio)` or `(video)` (YouTube and Vimeo:
+   their page). A single-quoted attribution or cite title is substituted. A reference by title
+   (`<<Section Title>>`) goes to the section so titled, as in HTML.
 ** Pages break as Prawn's `enough_height_for_this_line?`: a line fits when it does down to
    its descender (the leading below it may fall off the page); the last line of a box keeps
    the box's bottom padding free (`pad_box`'s `bottom_gutter`); a listing starts on the next
