@@ -99,7 +99,9 @@ stylesheet (giallo can) rather than inline styles?
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
 `.adoc` of the sibling clones with both and compares the output: 890 of 905 identical embedded,
-889 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+889 of 905 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
+(as strings, from `../asciidoctor/test`): 3206 of 3214 identical embedded, 3200 standalone; most
+of the rest pass options to the API that the extracted inputs don't carry. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,

@@ -142,6 +142,11 @@ pub fn convert(src: &str, options: &Options) -> String {
         .base_dir
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    if options.path.is_none() {
+        // a document from a string is in the base directory (`docdir`)
+        let docdir = base_dir.to_string_lossy().into_owned();
+        attributes.apply_api([("docdir", Some(docdir.as_str()))]);
+    }
     let loader = FsLoader {
         base_dir,
         jail: true,

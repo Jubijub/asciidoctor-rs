@@ -201,7 +201,11 @@ impl Html5<'_> {
                 }
             }
         }
-        if is_heading && block.id.is_none() && self.attr_at("sectids", offset).is_some() {
+        if is_heading
+            && block.id.is_none()
+            && !block.empty_id
+            && self.attr_at("sectids", offset).is_some()
+        {
             let title = self.inlines(block.title.as_deref().unwrap_or_default());
             block.id = Some(self.generate_id(&title, offset, &state.ids));
         }
@@ -1334,7 +1338,8 @@ impl Html5<'_> {
         if style == "asciimath" && equation.contains('\n') {
             equation = asciimath_breaks(&equation, open, close);
         }
-        if !equation.is_empty() && !(equation.starts_with(open) && equation.ends_with(close)) {
+        // an empty equation is wrapped too (`node.content` is a string)
+        if !(equation.starts_with(open) && equation.ends_with(close)) {
             equation = format!("{open}{equation}{close}");
         }
         let role = self.role(block).map_or(String::new(), |r| format!(" {r}"));
@@ -2350,7 +2355,7 @@ impl Html5<'_> {
         match inline {
             Inline::Text { value, raw, .. } => {
                 if *raw {
-                    out.push_str(value);
+                    out.push_str(&asciidoc_parser::subs::unmark(value));
                 } else if self.hardbreaks.get() && value.contains('\n') {
                     for (k, line) in value.split('\n').enumerate() {
                         if k > 0 {
@@ -2615,6 +2620,15 @@ impl Html5<'_> {
             fragment
         };
         let fragment = fragment.as_str();
+        if fragment.is_empty() {
+            // the top of the document
+            let text = if inlines.is_empty() {
+                "[^top]".to_owned()
+            } else {
+                self.inlines(inlines)
+            };
+            return format!("<a href=\"#\"{class}>{text}</a>");
+        }
         let text = if !inlines.is_empty() {
             self.inlines(inlines)
         } else {
@@ -2731,7 +2745,9 @@ impl Html5<'_> {
                 None => format!("[{alt}&#93;"),
             }
         } else {
-            let dir = self.doc_attr("imagesdir").unwrap_or_default();
+            let dir = get("imagesdir")
+                .or_else(|| self.doc_attr("imagesdir"))
+                .unwrap_or_default();
             src = web_path(target, dir);
             let options: Vec<&str> = get("opts")
                 .or(get("options"))
@@ -2918,13 +2934,69 @@ fn web_path(target: &str, dir: &str) -> String {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
-    if dir.is_empty() || is_uri || target.starts_with('/') {
+    if is_uri {
+        return target.to_owned();
+    }
+    // the directory, unless the target is from the root
+    let joined = if dir.is_empty() || target.starts_with('/') {
         target.to_owned()
     } else if dir.ends_with('/') {
         format!("{dir}{target}")
     } else {
         format!("{dir}/{target}")
+    };
+    // a URL keeps its scheme and the slashes after it (`extract_uri_prefix`)
+    let (prefix, path) = match uri_prefix_len(&joined) {
+        Some(len) if !dir.is_empty() && !target.starts_with('/') => joined.split_at(len),
+        _ => ("", joined.as_str()),
+    };
+    format!("{prefix}{}", normalize_web_path(path))
+}
+
+/// The length of what `UriSniffRx` matches at the start of `path` (`https://`), if anything.
+fn uri_prefix_len(path: &str) -> Option<usize> {
+    let mut chars = path.char_indices();
+    if !chars.next()?.1.is_alphabetic() {
+        return None;
     }
+    let colon = path.find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '+' | '-')))?;
+    if colon < 2 || path.as_bytes()[colon] != b':' {
+        return None;
+    }
+    let slashes = path[colon + 1..]
+        .bytes()
+        .take_while(|&b| b == b'/')
+        .count()
+        .min(2);
+    Some(colon + 1 + slashes)
+}
+
+/// `PathResolver#web_path`: the segments of the path without the `.` and empty ones, a `..`
+/// taking away the segment before it, the root (`/`, `./`) kept, spaces as `%20`.
+fn normalize_web_path(path: &str) -> String {
+    let root = if path.starts_with('/') {
+        "/"
+    } else if path.starts_with("./") {
+        "./"
+    } else {
+        ""
+    };
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => match segments.last() {
+                None if !root.is_empty() && root != "./" => {}
+                None => segments.push(".."),
+                Some(&"..") => segments.push(".."),
+                Some(_) => {
+                    segments.pop();
+                }
+            },
+            segment => segments.push(segment),
+        }
+    }
+    format!("{root}{}", segments.join("/")).replace(' ', "%20")
 }
 
 /// HTML without its `<a ...>` and `</a>` tags (`DropAnchorRx`).
@@ -3166,6 +3238,9 @@ fn escape_into(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
             '&' | asciidoc_parser::subs::AMP => out.push_str("&amp;"),
+            asciidoc_parser::subs::RAW_LT => out.push('<'),
+            asciidoc_parser::subs::RAW_GT => out.push('>'),
+            asciidoc_parser::subs::RAW_AMP => out.push('&'),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             c => out.push(c),

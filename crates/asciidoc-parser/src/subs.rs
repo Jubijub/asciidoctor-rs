@@ -24,6 +24,29 @@ pub enum Edge {
 /// (`\&sect;`). A real reference (`&sect;`) keeps its `&`. The ASG has `&` for it.
 pub const AMP: char = '\u{E002}';
 
+/// Stand for the `<`, `>` and `&` that `{lt}`, `{gt}` and `{amp}` put in the text: Asciidoctor
+/// substitutes attributes after the special characters, so HTML has them as they are (and the
+/// replacements don't see them). The ASG has the characters.
+pub const RAW_LT: char = '\u{E003}';
+pub const RAW_GT: char = '\u{E004}';
+pub const RAW_AMP: char = '\u{E005}';
+
+/// The text with the marks of this module ([`AMP`], [`RAW_LT`]...) as the characters they stand
+/// for.
+pub fn unmark(text: &str) -> String {
+    if !text.contains([AMP, RAW_LT, RAW_GT, RAW_AMP]) {
+        return text.to_owned();
+    }
+    text.chars()
+        .map(|c| match c {
+            AMP | RAW_AMP => '&',
+            RAW_LT => '<',
+            RAW_GT => '>',
+            c => c,
+        })
+        .collect()
+}
+
 /// Stands for the `<` or `>` of an HTML tag around a text node: no pattern matches it.
 const TAG: char = '\u{E000}';
 

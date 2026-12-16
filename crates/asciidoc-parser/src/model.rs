@@ -82,6 +82,9 @@ pub struct Block {
     /// The caption its `caption` attribute gives it, if any (the ASG doesn't keep it for a
     /// titled table or image, which take it as their caption).
     pub caption: Option<String>,
+    /// Whether it was given an empty id (`[id=]`, `[#]`), which keeps a section from getting
+    /// a generated one.
+    pub empty_id: bool,
     pub metadata: Metadata,
     pub content: Content,
     /// Whether the block has simple content: a paragraph written with a style (`NOTE: text`,
@@ -1186,6 +1189,7 @@ impl Lowering<'_> {
             _ => None,
         }
         .and_then(|i| title_anchor(&i));
+        out.empty_id = meta.shorthand.id.as_deref() == Some("");
         out.id = meta
             .shorthand
             .id
@@ -1819,11 +1823,21 @@ impl Lowering<'_> {
                     Some((value.clone(), first.clone(), last.clone()))
                 }
                 AstInline::Reference(token) => {
-                    let value = self
+                    let mut value = self
                         .reference_values
                         .get(&start_of(token))
                         .cloned()
                         .unwrap_or_else(|| token.text().to_owned());
+                    // `{lt}`, `{gt}` and `{amp}` give characters HTML has as they are
+                    let raw = match (token.text().to_lowercase().as_str(), value.as_str()) {
+                        ("{lt}", "<") => Some(subs::RAW_LT),
+                        ("{gt}", ">") => Some(subs::RAW_GT),
+                        ("{amp}", "&") => Some(subs::RAW_AMP),
+                        _ => None,
+                    };
+                    if let Some(raw) = raw {
+                        value = raw.to_string();
+                    }
                     if replace && let Some(values) = self.value_macros(token, &value) {
                         if let Some(r) = run.take() {
                             self.push_run(&mut out, r, Edge::Tag);
@@ -1933,7 +1947,7 @@ impl Lowering<'_> {
             .collect::<String>()
             .replace(DROP, "");
         // the replacements run before the macros, over the target too
-        subs::replacements(&raw, Edge::Tag, Edge::Tag).replace(subs::AMP, "&")
+        subs::unmark(&subs::replacements(&raw, Edge::Tag, Edge::Tag))
     }
 
     /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
@@ -2725,7 +2739,7 @@ fn push_text(out: &mut Vec<Inline>, value: Inline) {
 
 /// The text in `values`, markup left out (the text the ASG gives them).
 pub fn plain_text(values: &[Inline]) -> String {
-    plain_text_of(values).replace(subs::AMP, "&")
+    subs::unmark(&plain_text_of(values))
 }
 
 fn plain_text_of(values: &[Inline]) -> String {

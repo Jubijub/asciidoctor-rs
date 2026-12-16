@@ -278,9 +278,9 @@ impl Serializer<'_, '_> {
                 location,
             } => {
                 let value = if *raw {
-                    subs::decode_references(value)
+                    subs::unmark(&subs::decode_references(value))
                 } else {
-                    value.replace(subs::AMP, "&")
+                    subs::unmark(value)
                 };
                 push_text(out, self.text(&value, *location));
             }

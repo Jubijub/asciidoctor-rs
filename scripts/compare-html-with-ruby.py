@@ -6,6 +6,7 @@ Both convert every .adoc of the sibling clones as files (`Asciidoctor.convert_fi
 
     scripts/compare-html-with-ruby.py                # the corpus
     scripts/compare-html-with-ruby.py --standalone
+    scripts/compare-html-with-ruby.py --tests        # the AsciiDoc inputs of Asciidoctor's tests
     scripts/compare-html-with-ruby.py --only docs/modules/blocks   # paths containing this
 
 Before comparing, numeric character references are decoded on both sides: Asciidoctor writes
@@ -42,6 +43,27 @@ JSON.parse($stdin.read).each do |path|
       standalone: standalone, attributes: { 'reproducible' => '' })
   rescue Exception => e
     out[path] = "ERROR: #{e.class}"
+  end
+end
+puts JSON.generate(out)
+"""
+
+# the inputs of Asciidoctor's test suite: strings, converted from the test directory
+RUBY_TESTS = r"""
+require 'json'
+require 'logger'
+$LOAD_PATH.unshift File.join(ARGV[0], 'lib')
+require 'asciidoctor'
+standalone = ARGV[1] == 'standalone'
+out = {}
+Dir.chdir File.join(ARGV[0], 'test')
+JSON.parse($stdin.read).each do |label, contents|
+  begin
+    Asciidoctor::LoggerManager.logger = Logger.new(nil)
+    out[label] = Asciidoctor.convert(contents, safe: :safe, standalone: standalone,
+      base_dir: Dir.pwd, attributes: { 'reproducible' => '' }).to_s
+  rescue Exception => e
+    out[label] = "ERROR: #{e.class}"
   end
 end
 puts JSON.generate(out)
@@ -100,6 +122,41 @@ def rust(path, standalone):
         return "ERROR: timeout"
 
 
+def test_inputs():
+    out = subprocess.run(
+        ["ruby", str(REPO / "scripts/extract-ruby-test-inputs.rb")],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return [(f"{i['file']}:{i['line']}", i["contents"]) for i in json.loads(out)]
+
+
+def ruby_tests(cases, standalone):
+    chunks = [cases[i::8] for i in range(8)]
+
+    def run(chunk):
+        result = subprocess.run(
+            ["ruby", "-e", RUBY_TESTS, str(WORKSPACE / "asciidoctor"),
+             "standalone" if standalone else "embedded"],
+            input=json.dumps(chunk), capture_output=True, text=True)
+        return json.loads(result.stdout or "{}")
+
+    out = {}
+    with ThreadPoolExecutor(8) as pool:
+        for part in pool.map(run, chunks):
+            out.update(part)
+    return out
+
+
+def rust_test(contents, standalone):
+    cmd = [str(RS), "-o", "-", "-a", "reproducible"] + ([] if standalone else ["-s"]) + ["-"]
+    try:
+        result = subprocess.run(cmd, input=contents, capture_output=True, text=True, timeout=60,
+                                cwd=WORKSPACE / "asciidoctor/test")
+        return result.stdout.removesuffix("\n") if result.returncode == 0 else f"ERROR: {result.stderr}"
+    except subprocess.TimeoutExpired:
+        return "ERROR: timeout"
+
+
 def first_difference(a, b):
     la, lb = a.split("\n"), b.split("\n")
     for k, (x, y) in enumerate(zip(la, lb)):
@@ -113,8 +170,30 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--standalone", action="store_true")
     parser.add_argument("--only", help="only the documents whose path contains this")
+    parser.add_argument("--tests", action="store_true",
+                        help="the AsciiDoc inputs of Asciidoctor's test suite, not the corpus")
     args = parser.parse_args()
     subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoctor"], cwd=REPO, check=True)
+    if args.tests:
+        cases = [c for c in test_inputs() if not args.only or args.only in c[0]]
+        rb = ruby_tests(cases, args.standalone)
+        with ThreadPoolExecutor(8) as pool:
+            rs = list(pool.map(lambda c: rust_test(c[1], args.standalone), cases))
+        diffs = []
+        for (label, contents), b in zip(cases, rs):
+            a = normalize(rb.get(label, "ERROR: missing"))
+            b = normalize(b)
+            if a != b:
+                line, ruby_line, rs_line = first_difference(a, b)
+                diffs.append({"case": label, "contents": contents, "line": line,
+                              "ruby": ruby_line, "rs": rs_line})
+        out_dir = REPO / "target/compare-html"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out = out_dir / f"tests-{'standalone' if args.standalone else 'embedded'}.json"
+        out.write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
+        print(f"{len(cases) - len(diffs)} of {len(cases)} identical"
+              f" (differences in {out.relative_to(REPO)})")
+        return
     paths = list(corpus(args.only))
     rb = ruby(paths, args.standalone)
     with ThreadPoolExecutor(8) as pool:

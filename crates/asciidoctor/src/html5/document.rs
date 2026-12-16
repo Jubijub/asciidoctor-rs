@@ -50,17 +50,14 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
             ));
         }
     }
-    let authors: Vec<String> = doc
-        .header
-        .iter()
-        .flat_map(|h| h.authors.iter())
-        .filter_map(|a| a.name.clone())
-        .collect();
-    if !authors.is_empty() {
-        result.push(format!(
-            "<meta name=\"author\" content=\"{}\">",
-            escape(&authors.join(", "))
+    // `authors`, without its tags (`sub_replacements`, `XmlSanitizeRx`)
+    if let Some(authors) = attr("authors") {
+        let authors = escape(&asciidoc_parser::subs::replacements(
+            authors,
+            asciidoc_parser::subs::Edge::Text,
+            asciidoc_parser::subs::Edge::Text,
         ));
+        result.push(format!("<meta name=\"author\" content=\"{authors}\">"));
     }
     if let Some(copyright) = attr("copyright") {
         result.push(format!(
@@ -155,8 +152,14 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         let position = toc_settings.as_ref().and_then(|(_, p, _)| p.clone());
         classes.push(format!("toc-{}", position.as_deref().unwrap_or("header")));
     }
-    if let Some(header) = &doc.header {
-        classes.extend(header.roles.iter().cloned());
+    // the role of the document (`role` attribute, or the roles above its title)
+    match attr("role") {
+        Some(role) => classes.extend(role.split_whitespace().map(str::to_owned)),
+        None => {
+            if let Some(header) = &doc.header {
+                classes.extend(header.roles.iter().cloned());
+            }
+        }
     }
     let body_id = doc
         .header
@@ -175,12 +178,11 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
     if attr("noheader").is_none() {
         result.push(format!("<div id=\"header\"{max_width}>"));
         if doctype == "manpage" {
-            if let Some(header) = &doc.header {
-                result.push(format!(
-                    "<h1>{} Manual Page</h1>",
-                    html.inlines(&header.title)
-                ));
-            }
+            let title = doc
+                .header
+                .as_ref()
+                .map_or(String::new(), |h| html.inlines(&h.title));
+            result.push(format!("<h1>{title} Manual Page</h1>"));
             if toc_auto {
                 result.push(toc());
             }
@@ -311,9 +313,29 @@ MathJax.Hub.Register.StartupHook("AsciiMath Jax Ready", function () {{
     result.join(LF)
 }
 
+/// A title without its tags, its spaces squeezed and stripped (`sanitize: true`).
+fn sanitize(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut in_tag = false;
+    for c in title.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            ' ' if !in_tag && out.ends_with(' ') => {}
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim_matches(' ').to_owned()
+}
+
 /// `doctitle sanitize: true, use_fallback: true`: the title of the document, or else of its
 /// first section, without its tags; or `untitled-label`.
 fn doctitle(html: &Html5, doc: &model::Document) -> String {
+    // the `title` attribute wins
+    if let Some(title) = html.doc_attr("title") {
+        return sanitize(title);
+    }
     let title = doc
         .header
         .as_ref()
@@ -326,20 +348,7 @@ fn doctitle(html: &Html5, doc: &model::Document) -> String {
                 .and_then(|b| b.title.as_ref())
         });
     match title {
-        Some(title) => {
-            let title = html.inlines(title);
-            let mut out = String::with_capacity(title.len());
-            let mut in_tag = false;
-            for c in title.chars() {
-                match c {
-                    '<' => in_tag = true,
-                    '>' if in_tag => in_tag = false,
-                    c if !in_tag => out.push(c),
-                    _ => {}
-                }
-            }
-            out
-        }
+        Some(title) => sanitize(&html.inlines(title)),
         None => html
             .doc_attr("untitled-label")
             .unwrap_or("Untitled")

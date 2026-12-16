@@ -75,6 +75,9 @@ impl Attributes {
             ("basebackend-html", ""),
             ("doctype", "article"),
             ("doctype-article", ""),
+            // `#{backend}-#{doctype}` and `#{basebackend}-#{doctype}` (`update_backend_attributes`)
+            ("backend-html5-doctype-article", ""),
+            ("basebackend-html-doctype-article", ""),
             ("filetype", "html"),
             ("filetype-html", ""),
             ("outfilesuffix", ".html"),
