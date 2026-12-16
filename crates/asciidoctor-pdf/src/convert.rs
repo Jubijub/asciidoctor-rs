@@ -2297,8 +2297,8 @@ impl Layout<'_> {
     // -------------------------------------------------------------------------------------
 
     fn table(&mut self, block: &Block) {
-        self.block_title(block);
         let Content::Table(table) = &block.content else {
+            self.block_title(block);
             return;
         };
         let padding = expand_box(self.theme.get("table_cell_padding"), [3.0; 4]);
@@ -2313,18 +2313,6 @@ impl Layout<'_> {
             .and_then(|w| w.parse().ok())
             .unwrap_or(100.0);
         let total = self.width * pcwidth / 100.0;
-        let widths: Vec<f32> = table
-            .columns
-            .iter()
-            .map(|c| {
-                total
-                    * c.pcwidth
-                        .parse::<f32>()
-                        .unwrap_or(100.0 / table.columns.len() as f32)
-                    / 100.0
-            })
-            .collect();
-        let stripe = self.color("table_body_stripe_background_color");
         let rows: Vec<(&[model::Cell], bool)> = table
             .head
             .iter()
@@ -2332,19 +2320,84 @@ impl Layout<'_> {
             .chain(table.body.iter().map(|r| (r.as_slice(), false)))
             .chain(table.foot.iter().map(|r| (r.as_slice(), false)))
             .collect();
+        let widths: Vec<f32> = if block.metadata.has_option("autowidth") {
+            // Prawn's column widths from the content, in the width given, else as wide as
+            // the content (at most the column's)
+            let width = (block.metadata.attr("width").is_some()
+                || block.metadata.roles.iter().any(|r| r == "stretch"))
+            .then_some(total);
+            self.natural_columns(&rows, table.columns.len(), padding[1] + padding[3], width)
+        } else {
+            table
+                .columns
+                .iter()
+                .map(|c| {
+                    total
+                        * c.pcwidth
+                            .parse::<f32>()
+                            .unwrap_or(100.0 / table.columns.len() as f32)
+                        / 100.0
+                })
+                .collect()
+        };
+        // a table narrower than the column is aligned in it (`align`, a role, `table_align`),
+        // its caption as wide as it (`table_caption_max_width: fit-content`)
+        let table_width: f32 = widths.iter().sum();
+        const ALIGNMENTS: [&str; 3] = ["left", "center", "right"];
+        let align = block
+            .metadata
+            .attr("align")
+            .filter(|a| ALIGNMENTS.contains(a))
+            .or_else(|| {
+                block
+                    .metadata
+                    .roles
+                    .iter()
+                    .rev()
+                    .find(|r| ALIGNMENTS.contains(&r.as_str()))
+                    .map(String::as_str)
+            })
+            .or(self.str("table_align"))
+            .unwrap_or("left");
+        let offset = match align {
+            "center" => (self.width - table_width) / 2.0,
+            "right" => self.width - table_width,
+            _ => 0.0,
+        }
+        .max(0.0);
+        let (column_x, column_width) = (self.x, self.width);
+        self.x += offset;
+        self.width = table_width.min(column_width);
+        self.block_title(block);
+        self.table_rows(block, table, &rows, &widths, padding, (grid, grid_width));
+        (self.x, self.width) = (column_x, column_width);
+    }
+
+    /// The rows of a table in the current column, its columns that wide.
+    #[allow(clippy::too_many_arguments)]
+    fn table_rows(
+        &mut self,
+        block: &Block,
+        table: &model::Table,
+        rows: &[(&[model::Cell], bool)],
+        widths: &[f32],
+        padding: [f32; 4],
+        (grid, grid_width): (Rgb, f32),
+    ) {
+        let stripe = self.color("table_body_stripe_background_color");
         // a cell narrower than a character of its text: Prawn can't fit it (`CannotFit`, while
         // it measures the rows), and asciidoctor-pdf leaves the table out
-        if self.cannot_fit(&rows, &widths, padding[1] + padding[3]) {
+        if self.cannot_fit(rows, widths, padding[1] + padding[3]) {
             eprintln!(
                 "asciidoctor-pdf: ERROR: cannot fit contents of table cell into specified column width"
             );
             return;
         }
+        let (places, _) = place_cells(rows, widths.len());
+        // the cells laid out in their columns: (row, x, width, rowspan, laid)
+        let mut cells = Vec::new();
         for (r, (row, head)) in rows.iter().enumerate() {
-            // the cells, laid out in their columns
-            let mut col = 0;
-            let mut laid_cells = Vec::new();
-            for cell in row.iter() {
+            for (cell, &col) in row.iter().zip(&places[r]) {
                 let span = cell.colspan.unwrap_or(1);
                 let width: f32 = widths[col.min(widths.len())..(col + span).min(widths.len())]
                     .iter()
@@ -2361,16 +2414,48 @@ impl Layout<'_> {
                 };
                 let rich = self.cell_rich(cell, &base);
                 let laid = self.lay_out(&rich, &base, width - padding[1] - padding[3]);
-                laid_cells.push((x, width, laid));
-                col += span;
+                let rowspan = cell.rowspan.unwrap_or(1).max(1).min(rows.len() - r);
+                cells.push((r, x, width, rowspan, laid, cell.valign));
             }
-            let height = laid_cells
-                .iter()
-                .map(|(_, _, l)| l.height())
-                .fold(0.0, f32::max)
-                + padding[0]
-                + padding[2];
-            self.ensure(height);
+        }
+        // the height of each row: that of its highest cell, a cell over several rows counting
+        // for an even share in each (`Table#row_heights`)
+        let mut heights = vec![0.0f32; rows.len()];
+        for (r, _, _, rowspan, laid, _) in &cells {
+            let share = (laid.height() + padding[0] + padding[2]) / *rowspan as f32;
+            for height in &mut heights[*r..*r + rowspan] {
+                *height = height.max(share);
+            }
+        }
+        let head_rows = table.head.len();
+        let head_height: f32 = heights[..head_rows].iter().sum();
+        let mut next = 0;
+        let mut r = 0;
+        let mut repeat_from = None;
+        while r < rows.len() {
+            let head = rows[r].1;
+            let height = heights[r];
+            // the header stays with the first row of the body, and is repeated on each page the
+            // table goes on to (Prawn's `header: true`)
+            let page = self.pages.cursor;
+            if r == 0 && head_rows > 0 {
+                self.ensure(head_height + heights.get(head_rows).copied().unwrap_or(0.0));
+            } else {
+                self.ensure(height);
+            }
+            let fits = head_height + height <= self.bottom() - self.margin[0];
+            if r >= head_rows
+                && head_rows > 0
+                && self.pages.cursor != page
+                && repeat_from.is_none()
+                && fits
+            {
+                // draw the header rows again, then this row
+                repeat_from = Some((r, next));
+                r = 0;
+                next = 0;
+                continue;
+            }
             let top = self.y;
             // `stripes` (or `table-stripes`): none by default
             let body_row = r.saturating_sub(table.head.len());
@@ -2385,30 +2470,54 @@ impl Layout<'_> {
                     Some("odd") => body_row % 2 == 0,
                     _ => false,
                 };
-            for (x, width, laid) in &laid_cells {
+            while next < cells.len() && cells[next].0 < r {
+                next += 1;
+            }
+            while next < cells.len() && cells[next].0 == r {
+                let (_, x, width, rowspan, laid, valign) = &cells[next];
+                next += 1;
                 let x = self.x + x;
+                let h: f32 = heights[r..r + rowspan].iter().sum();
                 self.pages.push(Op::Rect {
                     x,
                     y: top,
                     w: *width,
-                    h: height,
+                    h,
                     fill: if striped { stripe } else { None },
                     stroke: Some((grid, grid_width)),
                     radius: 0.0,
                 });
-                let mut y = top + padding[0];
+                // `valign`: the text, down to its last descender, at the top, middle or bottom
+                // of the cell
+                let text: f32 = laid.lines.split_last().map_or(0.0, |(last, others)| {
+                    others.iter().map(|l| l.height).sum::<f32>() + last.fit
+                });
+                let room = h - padding[0] - padding[2] - text;
+                let shift = match *valign {
+                    "bottom" => room,
+                    "middle" => room / 2.0,
+                    _ => 0.0,
+                }
+                .max(0.0);
+                let mut y = top + padding[0] + shift;
                 for k in 0..laid.lines.len() {
                     self.pages.draw_line(laid, k, x + padding[3], y);
                     y += laid.lines[k].height;
                 }
             }
             self.y = top + height;
-            if *head && let Some(width) = self.num("table_head_border_bottom_width") {
+            r += 1;
+            if r == head_rows
+                && let Some((resume, resume_next)) = repeat_from.take()
+            {
+                (r, next) = (resume, resume_next);
+            }
+            if head && let Some(width) = self.num("table_head_border_bottom_width") {
                 // the line under the header row
                 self.pages.push(Op::Line {
                     x1: self.x,
                     y1: self.y,
-                    x2: self.x + total,
+                    x2: self.x + widths.iter().sum::<f32>(),
                     y2: self.y,
                     color: self.color("table_head_border_bottom_color").unwrap_or(grid),
                     width,
@@ -2419,6 +2528,104 @@ impl Layout<'_> {
     }
 
     /// The text of a cell (the paragraphs of an AsciiDoc cell, as text).
+    /// The widths of the columns of an autowidth table, as Prawn works them out
+    /// (`ColumnWidthCalculator`, `Table#column_widths`): each column as wide as its widest
+    /// cell unwrapped (rows with a cell over several columns aside), at least as wide as an `M`;
+    /// shrunk towards those minimums in proportion when the table is wider than `width` (the
+    /// column's width by default), stretched towards the column's when `width` is given and
+    /// wider.
+    fn natural_columns(
+        &mut self,
+        rows: &[(&[model::Cell], bool)],
+        columns: usize,
+        padding: f32,
+        width: Option<f32>,
+    ) -> Vec<f32> {
+        let columns = columns.max(rows.iter().map(|(r, _)| r.len()).max().unwrap_or(0));
+        let (mut natural, mut minimum) = (vec![0.0f32; columns], vec![0.0f32; columns]);
+        let bounds = self.width;
+        let (places, spanned) = place_cells(rows, columns);
+        // each cell: (row, column, columns spanned, natural width, minimum width)
+        let mut measured = Vec::new();
+        for (r, (row, head)) in rows.iter().enumerate() {
+            for (cell, &col) in row.iter().zip(&places[r]) {
+                if col >= columns {
+                    continue;
+                }
+                let mut base = self.base("base", None);
+                base.bold = *head || cell.style == Some('h');
+                base.align = Alignment::Left;
+                let rich = self.cell_rich(cell, &base);
+                let laid = self.lay_out(&rich, &base, f32::MAX);
+                // Prawn measures the whole text on one line (`width_of`), its line breaks
+                // included, at most as wide as the column
+                let content: f32 = laid
+                    .lines
+                    .iter()
+                    .map(|l| l.runs.iter().map(|r| r.width).sum::<f32>())
+                    .sum();
+                let m = self.width_of("M", &base);
+                let span = cell.colspan.unwrap_or(1).max(1).min(columns - col);
+                measured.push((
+                    r,
+                    col,
+                    span,
+                    content.min(bounds) + padding,
+                    content.min(m) + padding,
+                ));
+            }
+        }
+        // a row holding part of a cell over several columns or rows (a span dummy)
+        let dummy: Vec<bool> = (0..rows.len())
+            .map(|r| {
+                spanned[r]
+                    || measured
+                        .iter()
+                        .any(|&(mr, _, span, ..)| mr == r && span > 1)
+            })
+            .collect();
+        // `natural_widths`: the rows without span dummies, then the others, in order
+        for &(r, col, _, width, _) in &measured {
+            if !dummy[r] {
+                natural[col] = natural[col].max(width);
+            }
+        }
+        for &(r, col, span, width, _) in &measured {
+            if !dummy[r] {
+                continue;
+            }
+            if span == 1 {
+                natural[col] = natural[col].max(width);
+            } else if width - natural[col..col + span].iter().sum::<f32>() > 0.0001 {
+                for n in &mut natural[col..col + span] {
+                    *n = width / span as f32;
+                }
+            }
+        }
+        for &(_, col, span, _, min) in &measured {
+            if span == 1 {
+                minimum[col] = minimum[col].max(min);
+            }
+        }
+        let natural_sum: f32 = natural.iter().sum();
+        let min_sum: f32 = minimum.iter().sum();
+        let width = width.unwrap_or_else(|| natural_sum.min(bounds));
+        if width < natural_sum - 0.0001 && natural_sum > min_sum {
+            let f = (width - min_sum) / (natural_sum - min_sum);
+            natural
+                .iter()
+                .zip(&minimum)
+                .map(|(nat, min)| min + f * (nat - min))
+                .collect()
+        } else if width > natural_sum + 0.0001 {
+            let max_sum = bounds * columns as f32;
+            let f = (width - natural_sum) / (max_sum - natural_sum);
+            natural.iter().map(|nat| nat + f * (bounds - nat)).collect()
+        } else {
+            natural
+        }
+    }
+
     /// Whether a cell of the table is narrower than one of the characters of its text.
     fn cannot_fit(
         &mut self,
@@ -2882,6 +3089,37 @@ fn parse_tag_attributes(mut s: &str) -> Option<Vec<(String, String)>> {
         out.push((name, after[1..close].to_owned()));
         s = &after[close + 1..];
     }
+}
+
+/// The column of each cell of the rows of a table, a cell going in the first column that a
+/// cell above over several rows doesn't take; and for each row, whether such a cell above
+/// reaches into it.
+fn place_cells(rows: &[(&[model::Cell], bool)], columns: usize) -> (Vec<Vec<usize>>, Vec<bool>) {
+    let mut taken = vec![0usize; columns];
+    let mut places = Vec::with_capacity(rows.len());
+    let mut spanned = Vec::with_capacity(rows.len());
+    for (row, _) in rows {
+        spanned.push(taken.iter().any(|&n| n > 0));
+        let mut col = 0;
+        let mut row_places = Vec::with_capacity(row.len());
+        for cell in row.iter() {
+            while col < columns && taken[col] > 0 {
+                col += 1;
+            }
+            row_places.push(col);
+            let span = cell.colspan.unwrap_or(1).max(1);
+            let rowspan = cell.rowspan.unwrap_or(1).max(1);
+            for t in taken.iter_mut().skip(col).take(span) {
+                *t = rowspan;
+            }
+            col += span;
+        }
+        for t in &mut taken {
+            *t = t.saturating_sub(1);
+        }
+        places.push(row_places);
+    }
+    (places, spanned)
 }
 
 /// A circled number (`conum_glyphs: circled`): ① to ⑳.
