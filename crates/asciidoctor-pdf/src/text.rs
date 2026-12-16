@@ -8,6 +8,16 @@ use parley::{Alignment, AlignmentOptions, LayoutContext};
 
 use crate::fonts::Fonts;
 
+/// Where Prawn's line wrap breaks (`word_division_scan_pattern`): after a space, a tab, a
+/// hyphen, a zero-width space or a soft hyphen; nowhere else (not after `/`, as Unicode's line
+/// breaking would).
+static PRAWN_LINE_BREAKS: &parley::LineBreakOverrideFn =
+    &(prawn_line_breaks as fn(parley::LineBreakContext) -> Option<bool>);
+
+fn prawn_line_breaks(cx: parley::LineBreakContext) -> Option<bool> {
+    Some(matches!(cx.before, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}') && cx.after != ' ')
+}
+
 /// An RGB colour.
 pub type Rgb = [u8; 3];
 
@@ -137,15 +147,19 @@ pub fn lay_out(
     let stack = family_stack(&base.family, fonts);
     let text = rich.text.as_str();
     let mut builder = lcx.ranged_builder(&mut fonts.cx, text, 1.0, false);
+    builder.set_line_break_override(Some(PRAWN_LINE_BREAKS));
+    // a word longer than the line breaks anywhere, as Prawn wraps by character
+    builder.push_default(StyleProperty::OverflowWrap(
+        parley::style::OverflowWrap::Anywhere,
+    ));
     let names: Vec<FontFamilyName> = stack
         .iter()
         .map(|f| FontFamilyName::Named(f.clone().into()))
         .collect();
     builder.push_default(StyleProperty::FontFamily(FontFamily::List(names.into())));
     builder.push_default(StyleProperty::FontSize(base.size));
-    builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-        base.line_height,
-    )));
+    // the font's own line height; the leading is added below, as Prawn does
+    builder.push_default(StyleProperty::LineHeight(LineHeight::MetricsRelative(1.0)));
     builder.push_default(StyleProperty::Brush(Brush {
         color: base.color,
         link: None,
@@ -266,9 +280,26 @@ pub fn lay_out(
                 strikethrough: style.strikethrough.is_some(),
             });
         }
+        // Prawn's line: the height of its tallest font (`Font#height`, from the fonts'
+        // typographic metrics), then the leading `(line_height - 1) * size`, half of it above
+        // the ascender (`calc_line_metrics`)
+        let size = runs.iter().map(|r| r.size).fold(base.size, f32::max);
+        let leading = (base.line_height - 1.0) * size;
+        let (mut ascent, mut height) = (0.0f32, 0.0f32);
+        for run in &runs {
+            let m = fonts.metrics(&run.font);
+            ascent = ascent.max(m.ascender * run.size);
+            height = height.max(m.height() * run.size);
+        }
+        if runs.is_empty() {
+            // an empty line: the base font's metrics, approximately
+            ascent = 0.9 * base.size;
+            height = metrics.line_height;
+        }
+        let _ = top;
         lines.push(Line {
-            height: metrics.line_height,
-            baseline: metrics.baseline - top,
+            height: height + leading,
+            baseline: ascent + leading / 2.0,
             runs,
         });
         top += metrics.line_height;

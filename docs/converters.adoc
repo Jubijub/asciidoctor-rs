@@ -170,8 +170,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 
 * Themes: `crates/asciidoctor-pdf/src/theme.rs` loads asciidoctor-pdf's YAML themes as
   `theme_loader.rb` does. `scripts/compare-pdf-themes-with-ruby.py` loads the bundled themes and
-  those of asciidoctor-pdf's test fixtures with both: 28 of 28 identical. (Prawn isn't needed for
-  that; the rest of asciidoctor-pdf needs it, which isn't installed.)
+  those of asciidoctor-pdf's test fixtures with both: 28 of 28 identical.
 * The converter (`asciidoctor-pdf` binary): `fonts.rs` registers the theme's font catalog with
   parley under the theme's family names (the embedded subsets, or files; the PDF base fonts
   `Helvetica`, `Times-Roman`, `Courier` stand for Noto Sans, Noto Serif and M+ 1mn); `text.rs`
@@ -181,8 +180,17 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   callouts), examples, sidebars, quotes and verses, lists (ordered styles, checklists, callout
   lists), description lists, tables (column widths, stripes, header), breaks, footnotes (at the
   end), the page number in the footer.
-  All 902 `.adoc` of the clones convert (6 s for all of them). Prawn isn't installed, so the
-  output isn't compared with Ruby's yet: it was checked by eye, page by page.
+  All 902 `.adoc` of the clones convert (11 s for all of them, with highlighting).
+* Compared with Ruby's asciidoctor-pdf (run from the clone, its gems installed as user gems):
+  `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both,
+  extracts each page's text lines and their positions with pdf-reader, and compares the page
+  count, the text of each page and the line positions (differences in `target/compare-pdf/`).
+  Over the first 60 documents (2026-12-16): 55 with the same page count, 32 with the same text
+  on every page; lines off by 1 pt (median), 6 pt (90th percentile). What makes this agree:
+  Prawn's line metrics (the font's ascender and descender, plus `(line_height - 1) * size` of
+  leading), its line breaking (only after spaces and hyphens, never after `/` as Unicode would:
+  a parley line-break override), and the block layout of `converter.rb` (admonition, lead,
+  title of an article, table stripes and rules, rounded boxes).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,
   `asciidoctor::html5::prepare`, gives the ids, numbers and captions). The table of contents is
   laid out once to measure it (`allocate_toc`), then inked once the pages of the sections are
@@ -201,8 +209,20 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A, AsciiDoc cells as
   blocks.
 
-== Formatter and linter (later)
+== Formatter and linter (after the PDF details)
 
 * Both work on the lossless syntax tree, which keeps comments, whitespace and directives.
   The linter can use the semantic model for rules about meaning (broken cross references,
   unused attributes), with the model's source ranges pointing back into the tree.
+* Decided 2026-12-16 (the user chose):
+** Configuration in TOML (an `asciidoc.toml`, like Ruff and rustfmt), for rule selection and
+   options.
+** The formatter is configurable with good defaults. By default it normalizes the markup
+   (whitespace, one blank line between blocks, consistent markers and delimiters, attribute
+   list spacing) and wraps prose at a line width. Option `prose-wrap`: `wrap` (the default, at
+   `line-width`, 80 by default), `keep` (lines as written), `sentence` (one sentence per line),
+   `never` (a paragraph on one line). For reference, the Markdown formatters default to keeping
+   prose lines as written (Prettier `proseWrap: preserve`, mdformat `--wrap keep`, dprint
+   `textWrap: maintain`).
+* Order of the work (the user chose, 2026-12-16): more PDF fidelity first, then the formatter and
+  the linter.

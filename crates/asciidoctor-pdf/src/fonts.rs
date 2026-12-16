@@ -94,6 +94,61 @@ pub struct Fonts {
     pub fallbacks: Vec<String>,
     /// The data of each font file, for the PDF, by the id of its blob.
     pub data: HashMap<u64, Arc<Vec<u8>>>,
+    /// The metrics Prawn uses of each font, by the id of its blob.
+    metrics: HashMap<u64, Metrics>,
+}
+
+/// The vertical metrics of a font as Prawn reads them (ttfunk): the OS/2 typographic ascender,
+/// descender and line gap when the font has them, else those of `hhea`; in ems.
+#[derive(Debug, Clone, Copy)]
+pub struct Metrics {
+    pub ascender: f32,
+    pub descender: f32,
+    pub line_gap: f32,
+}
+
+impl Metrics {
+    /// `Font#height`: from the top of the ascender to the bottom of the line gap, in ems.
+    pub fn height(&self) -> f32 {
+        self.ascender - self.descender + self.line_gap
+    }
+}
+
+/// The metrics of a TrueType or OpenType font from its tables.
+fn read_metrics(data: &[u8]) -> Option<Metrics> {
+    let u16_at =
+        |o: usize| -> Option<u16> { Some(u16::from_be_bytes([*data.get(o)?, *data.get(o + 1)?])) };
+    let i16_at = |o: usize| -> Option<i16> { u16_at(o).map(|v| v as i16) };
+    let u32_at = |o: usize| -> Option<u32> {
+        Some(u32::from_be_bytes([
+            *data.get(o)?,
+            *data.get(o + 1)?,
+            *data.get(o + 2)?,
+            *data.get(o + 3)?,
+        ]))
+    };
+    let tables = u16_at(4)? as usize;
+    let table = |tag: &[u8; 4]| -> Option<usize> {
+        (0..tables).find_map(|k| {
+            let record = 12 + 16 * k;
+            (data.get(record..record + 4)? == tag)
+                .then(|| u32_at(record + 8).map(|o| o as usize))?
+        })
+    };
+    let head = table(b"head")?;
+    let units = u16_at(head + 18)? as f32;
+    let hhea = table(b"hhea");
+    let os2 = table(b"OS/2");
+    let pick = |os2_offset: usize, hhea_offset: usize| -> Option<f32> {
+        let typo = os2.and_then(|o| i16_at(o + os2_offset)).filter(|v| *v != 0);
+        typo.or_else(|| hhea.and_then(|h| i16_at(h + hhea_offset)))
+            .map(|v| v as f32 / units)
+    };
+    Some(Metrics {
+        ascender: pick(68, 4)?,
+        descender: pick(70, 6)?,
+        line_gap: pick(72, 8).unwrap_or(0.0),
+    })
 }
 
 impl Fonts {
@@ -111,6 +166,7 @@ impl Fonts {
             families: Vec::new(),
             fallbacks: Vec::new(),
             data: HashMap::new(),
+            metrics: HashMap::new(),
         };
         if let Some(Value::Map(catalog)) = theme.get("font_catalog") {
             for (family, styles) in catalog {
@@ -169,6 +225,17 @@ impl Fonts {
         if !self.families.iter().any(|f| f == family) {
             self.families.push(family.to_owned());
         }
+    }
+
+    /// The metrics of a font Prawn would use.
+    pub fn metrics(&mut self, font: &parley::FontData) -> Metrics {
+        *self.metrics.entry(font.data.id()).or_insert_with(|| {
+            read_metrics(font.data.data()).unwrap_or(Metrics {
+                ascender: 0.8,
+                descender: -0.2,
+                line_gap: 0.0,
+            })
+        })
     }
 
     /// A family to use for `name`: itself if registered, else the base font standing for it.

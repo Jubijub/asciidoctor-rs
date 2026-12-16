@@ -153,6 +153,16 @@ struct SectionEntry {
     y: f32,
 }
 
+/// How a box is painted behind its content.
+#[derive(Default)]
+struct BoxPaint {
+    fill: Option<Rgb>,
+    stroke: Option<(Rgb, f32)>,
+    /// A rule down the box's left side (a quote's), its colour and width.
+    left_rule: Option<(Rgb, f32)>,
+    radius: f32,
+}
+
 /// Where a box starts, to draw it once its content is laid out.
 struct BoxStart {
     page: usize,
@@ -274,15 +284,13 @@ impl Layout<'_> {
     }
 
     /// Draws the box of content laid out since `start`, behind it, on each page it spans.
-    fn end_box(
-        &mut self,
-        start: BoxStart,
-        x: f32,
-        w: f32,
-        fill: Option<Rgb>,
-        stroke: Option<(Rgb, f32)>,
-        left_rule: Option<(Rgb, f32)>,
-    ) {
+    fn end_box(&mut self, start: BoxStart, x: f32, w: f32, paint: BoxPaint) {
+        let BoxPaint {
+            fill,
+            stroke,
+            left_rule,
+            radius,
+        } = paint;
         let last = self.pages.cursor;
         for page in start.page..=last {
             let top = if page == start.page {
@@ -303,6 +311,7 @@ impl Layout<'_> {
                     h: bottom - top,
                     fill,
                     stroke,
+                    radius,
                 });
             }
             if let Some((color, width)) = left_rule {
@@ -313,6 +322,7 @@ impl Layout<'_> {
                     h: bottom - top,
                     fill: Some(color),
                     stroke: None,
+                    radius: 0.0,
                 });
             }
             let at = if page == start.page { start.op } else { 0 };
@@ -341,10 +351,10 @@ impl Layout<'_> {
                 self.text(
                     &rich,
                     &Base {
-                        align: alignment(
-                            self.str("heading_h1_text_align")
-                                .or(self.str("heading_text_align")),
-                        ),
+                        // `heading_h1_text_align`, else centred (`ink_general_heading`)
+                        align: alignment(Some(
+                            self.str("heading_h1_text_align").unwrap_or("center"),
+                        )),
                         ..base
                     },
                     0.0,
@@ -360,7 +370,22 @@ impl Layout<'_> {
         if book {
             self.body_start = self.pages.cursor;
         }
-        self.blocks(&doc.blocks);
+        // the first paragraph of the preamble is a lead (`convert_preamble`)
+        let first_section = doc.blocks.iter().position(|b| b.name == "section");
+        let has_title = doc.header.as_ref().is_some_and(|h| !h.title.is_empty());
+        if has_title
+            && first_section.is_some_and(|n| n > 0)
+            && let Some(first) = doc.blocks.first()
+            && first.name == "paragraph"
+            && first.metadata.roles.is_empty()
+        {
+            let mut lead = first.clone();
+            lead.metadata.roles.push("lead".to_owned());
+            self.block(&lead);
+            self.blocks(&doc.blocks[1..]);
+        } else {
+            self.blocks(&doc.blocks);
+        }
         self.footnotes_section();
         if let Some(start) = toc_start {
             let end = (self.pages.cursor, self.y);
@@ -913,14 +938,17 @@ impl Layout<'_> {
     /// Whether the lines of a block's text end with hard line breaks (`%hardbreaks`,
     /// `:hardbreaks-option:`).
     fn hardbreaks(&self, block: &Block) -> bool {
-        block.metadata.has_option("hardbreaks")
-            || self.doc_attr("hardbreaks-option").is_some()
-            || self.doc_attr("hardbreaks").is_some()
+        // the document attributes where the block is
+        let at = block.location.map_or(0, |l| l.0);
+        let attr = |name: &str| self.parse.attributes.get(name, at).is_some();
+        block.metadata.has_option("hardbreaks") || attr("hardbreaks-option") || attr("hardbreaks")
     }
 
     fn listing(&mut self, block: &Block) {
         self.block_title(block);
-        let base = self.base("code", Some("codespan"));
+        let mut base = self.base("code", Some("codespan"));
+        // code is set with the base line height (`convert_code`)
+        base.line_height = self.num("base_line_height").unwrap_or(base.line_height);
         let Content::Inlines(inlines) = &block.content else {
             return;
         };
@@ -961,7 +989,18 @@ impl Layout<'_> {
             .filter(|_| border_width > 0.0)
             .map(|c| (c, border_width));
         let (x, w) = (self.x, self.width);
-        self.end_box(start, x, w, fill, stroke, None);
+        let radius = self.num("code_border_radius").unwrap_or(0.0);
+        self.end_box(
+            start,
+            x,
+            w,
+            BoxPaint {
+                fill,
+                stroke,
+                left_rule: None,
+                radius,
+            },
+        );
         self.space(self.block_margin());
     }
 
@@ -1111,7 +1150,20 @@ impl Layout<'_> {
             .color(&format!("{category}_border_color"))
             .filter(|_| border_width > 0.0)
             .map(|c| (c, border_width));
-        self.end_box(start, x, width, fill, stroke, None);
+        let radius = self
+            .num(&format!("{category}_border_radius"))
+            .unwrap_or(0.0);
+        self.end_box(
+            start,
+            x,
+            width,
+            BoxPaint {
+                fill,
+                stroke,
+                left_rule: None,
+                radius,
+            },
+        );
         self.space(self.block_margin());
     }
 
@@ -1178,10 +1230,20 @@ impl Layout<'_> {
         self.y += padding[2];
         self.x = x;
         self.width = width;
-        self.end_box(start, x, width, None, None, Some((rule_color, rule)));
+        self.end_box(
+            start,
+            x,
+            width,
+            BoxPaint {
+                left_rule: Some((rule_color, rule)),
+                ..BoxPaint::default()
+            },
+        );
         self.space(self.block_margin());
     }
 
+    /// `convert_admonition`: the label in a column on the left, centred on the content, a rule
+    /// after it, then the content; with the padding of the theme around each.
     fn admonition(&mut self, block: &Block) {
         let name = block.variant.as_deref().unwrap_or("note");
         let label = block
@@ -1196,67 +1258,98 @@ impl Layout<'_> {
         };
         let mut label_base = self.base("admonition_label", None);
         label_base.align = Alignment::Left;
-        let padding = expand_box(self.theme.get("admonition_padding"), [4.0, 12.0, 4.0, 12.0]);
-        // the label's own width, then laid out again centred in its column
+        label_base.line_height = 1.0;
+        let cpad = expand_box(self.theme.get("admonition_padding"), [4.0, 12.0, 4.0, 12.0]);
+        let lpad = match self.theme.get("admonition_label_padding") {
+            Some(v) => expand_box(Some(v), cpad),
+            None => cpad,
+        };
+        // the label's width (`rendered_width_of_string`), at least `admonition_label_min_width`
         let natural = self
             .lay_out(&Rich::plain(&label), &label_base, self.width)
             .lines
             .iter()
             .flat_map(|l| l.runs.iter().map(|r| r.x + r.width))
             .fold(0.0, f32::max);
-        let label_width = natural + padding[3];
-        label_base.align = Alignment::Center;
+        let label_width = natural.max(self.num("admonition_label_min_width").unwrap_or(0.0));
+        label_base.align = match self.str("admonition_label_text_align") {
+            Some("left") => Alignment::Left,
+            Some("right") => Alignment::Right,
+            _ => Alignment::Center,
+        };
         let label_laid = self.lay_out(&Rich::plain(&label), &label_base, label_width);
         let rule_color = self
             .color("admonition_column_rule_color")
             .or(self.color("base_border_color"))
             .unwrap_or([238, 238, 238]);
-        let rule_width = self.num("admonition_column_rule_width").unwrap_or(0.5);
-        self.ensure(label_laid.height() + padding[0] + padding[2]);
-        let top = self.y;
-        let page = self.pages.cursor;
-        // the label, in its column
-        self.pages
-            .draw_line(&label_laid, 0, self.x, top + padding[0]);
+        let rule_width = self.num("admonition_column_rule_width").unwrap_or(0.0);
+        self.ensure(label_laid.height() + cpad[0] + cpad[2]);
+        let start = self.begin_box();
         let (x, width) = (self.x, self.width);
-        self.x += label_width + padding[1];
-        self.width -= label_width + padding[1];
-        self.y += padding[0];
+        let label_x = x + lpad[3];
+        let rule_x = label_x + label_width + lpad[1];
+        self.x = rule_x + cpad[3];
+        self.width = x + width - cpad[1] - self.x;
+        self.y += cpad[0];
         if let Some(title) = &block.title {
             let base = self.base("admonition_title", Some("base"));
             let mut rich = self.rich(title, &base);
-            for (_, s) in &mut rich.spans {
-                s.bold = Some(true);
-            }
-            if rich.spans.is_empty() {
-                let len = rich.text.len();
-                rich.spans.push((
+            let len = rich.text.len();
+            rich.spans.insert(
+                0,
+                (
                     0..len,
                     Style {
                         bold: Some(true),
                         ..Default::default()
                     },
-                ));
-            }
+                ),
+            );
             self.text(&rich, &base, 0.0);
             self.space(4.0);
         }
         self.content(block);
-        self.trim_trailing_margin(top);
-        self.y += padding[2];
-        let rule_x = x + label_width + padding[1] / 2.0;
-        if self.pages.cursor == page {
-            self.pages.push(Op::Line {
-                x1: rule_x,
-                y1: top,
-                x2: rule_x,
-                y2: self.y,
-                color: rule_color,
-                width: rule_width,
-            });
-        }
+        self.trim_trailing_margin(start.y);
+        self.y += cpad[2];
         self.x = x;
         self.width = width;
+        // the label, centred on the block (on its first page)
+        let first_bottom = if self.pages.cursor == start.page {
+            self.y
+        } else {
+            self.bottom()
+        };
+        let label_y = start.y + ((first_bottom - start.y) - label_laid.height()).max(0.0) / 2.0;
+        let mut label_ops = crate::page::Pages::new(self.pages.width, self.pages.height);
+        for k in 0..label_laid.lines.len() {
+            let top = label_y + label_laid.lines[..k].iter().map(|l| l.height).sum::<f32>();
+            label_ops.draw_line(&label_laid, k, label_x, top);
+        }
+        let ops = std::mem::take(&mut label_ops.pages[0].ops);
+        self.pages.pages[start.page].ops.extend(ops);
+        // the rule, on each page the block spans
+        if rule_width > 0.0 {
+            for page in start.page..=self.pages.cursor {
+                let top = if page == start.page {
+                    start.y
+                } else {
+                    self.margin[0]
+                };
+                let bottom = if page == self.pages.cursor {
+                    self.y
+                } else {
+                    self.bottom()
+                };
+                self.pages.pages[page].ops.push(Op::Line {
+                    x1: rule_x,
+                    y1: top,
+                    x2: rule_x,
+                    y2: bottom,
+                    color: rule_color,
+                    width: rule_width,
+                });
+            }
+        }
         self.space(self.block_margin());
     }
 
@@ -1422,7 +1515,11 @@ impl Layout<'_> {
             .style
             .clone()
             .unwrap_or_else(|| marker_style(block.marker.as_deref().unwrap_or(".")));
-        self.list_depth += 1;
+        // the level of a list counts the ordered and unordered lists around it (`list_level`)
+        let counted = !callout;
+        if counted {
+            self.list_depth += 1;
+        }
         for (k, item) in items.iter().enumerate() {
             let marker = if callout {
                 circled(k + 1)
@@ -1435,7 +1532,9 @@ impl Layout<'_> {
                     "\u{2610}".to_owned()
                 }
             } else {
-                ["\u{2022}", "\u{25e6}", "\u{25aa}"][(self.list_depth - 1) % 3].to_owned()
+                // disc, circle, then square
+                ["\u{2022}", "\u{25e6}", "\u{25aa}"][self.list_depth.saturating_sub(1).min(2)]
+                    .to_owned()
             };
             let mut marker_base = base.clone();
             if callout {
@@ -1450,7 +1549,9 @@ impl Layout<'_> {
                 self.space(spacing);
             }
         }
-        self.list_depth -= 1;
+        if counted {
+            self.list_depth -= 1;
+        }
         self.space(self.block_margin());
     }
 
@@ -1475,8 +1576,14 @@ impl Layout<'_> {
             self.lay_out(&Rich::plain(marker), &marker_base, indent - base.size * 0.4);
         let first = laid.lines.first().map_or(base.size, |l| l.height);
         self.ensure(first);
-        if !marker_laid.lines.is_empty() {
-            self.pages.draw_line(&marker_laid, 0, self.x, self.y);
+        if let Some(marker_line) = marker_laid.lines.first() {
+            // the marker on the baseline of the first line of the text
+            let baseline = laid
+                .lines
+                .first()
+                .map_or(marker_line.baseline, |l| l.baseline);
+            let y = self.y + baseline - marker_line.baseline;
+            self.pages.draw_line(&marker_laid, 0, self.x, y);
         }
         let x = self.x + indent;
         self.draw_text(&laid, x);
@@ -1618,7 +1725,19 @@ impl Layout<'_> {
                 + padding[2];
             self.ensure(height);
             let top = self.y;
-            let striped = !head && stripe.is_some() && r % 2 == usize::from(table.head.is_empty());
+            // `stripes` (or `table-stripes`): none by default
+            let body_row = r.saturating_sub(table.head.len());
+            let striped = !head
+                && match block
+                    .metadata
+                    .attr("stripes")
+                    .or(self.doc_attr("table-stripes"))
+                {
+                    Some("all") => true,
+                    Some("even") => body_row % 2 == 1,
+                    Some("odd") => body_row % 2 == 0,
+                    _ => false,
+                };
             for (x, width, laid) in &laid_cells {
                 let x = self.x + x;
                 self.pages.push(Op::Rect {
@@ -1628,6 +1747,7 @@ impl Layout<'_> {
                     h: height,
                     fill: if striped { stripe } else { None },
                     stroke: Some((grid, grid_width)),
+                    radius: 0.0,
                 });
                 let mut y = top + padding[0];
                 for k in 0..laid.lines.len() {
@@ -1636,6 +1756,17 @@ impl Layout<'_> {
                 }
             }
             self.y = top + height;
+            if *head && let Some(width) = self.num("table_head_border_bottom_width") {
+                // the line under the header row
+                self.pages.push(Op::Line {
+                    x1: self.x,
+                    y1: self.y,
+                    x2: self.x + total,
+                    y2: self.y,
+                    color: self.color("table_head_border_bottom_color").unwrap_or(grid),
+                    width,
+                });
+            }
         }
         self.space(self.block_margin());
     }
@@ -1751,10 +1882,39 @@ impl Layout<'_> {
                 variant,
                 target,
                 inlines,
+                xref,
                 ..
             } => {
                 let mut s = style.clone();
                 s.color = self.color("link_font_color").or(s.color);
+                // a cross reference to another document: its file (`path.pdf`)
+                if let Some(x) = xref
+                    && let Some(path) = &x.path
+                    && self.doc_attr("docname") != Some(path.as_str())
+                {
+                    let suffix = if x.src2src {
+                        self.doc_attr("relfilesuffix")
+                            .or(self.doc_attr("outfilesuffix"))
+                            .unwrap_or(".pdf")
+                    } else {
+                        ""
+                    };
+                    let file = format!(
+                        "{}{path}{suffix}",
+                        self.doc_attr("relfileprefix").unwrap_or_default()
+                    );
+                    let href = match &x.fragment {
+                        Some(f) => format!("{file}#{f}"),
+                        None => file.clone(),
+                    };
+                    s.link = Some(Rc::from(href.as_str()));
+                    if inlines.is_empty() {
+                        rich.push(&file, styled(&s));
+                    } else {
+                        self.inlines(rich, inlines, &s, base);
+                    }
+                    return;
+                }
                 let internal = *variant == RefVariant::Xref && !target.contains('#');
                 s.link = Some(Rc::from(if internal {
                     format!("#{target}")

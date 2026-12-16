@@ -35,6 +35,8 @@ pub enum Op {
         h: f32,
         fill: Option<Rgb>,
         stroke: Option<(Rgb, f32)>,
+        /// The radius of the corners.
+        radius: f32,
     },
     Line {
         x1: f32,
@@ -243,13 +245,31 @@ impl Pages {
                             h,
                             fill: f,
                             stroke,
+                            radius,
                         } => {
                             let Some(rect) = Rect::from_xywh(*x, *y, w.max(0.01), h.max(0.01))
                             else {
                                 continue;
                             };
                             let mut path = PathBuilder::new();
-                            path.push_rect(rect);
+                            let r = radius.min(w / 2.0).min(h / 2.0);
+                            if r > 0.0 {
+                                // a rounded rectangle, its corners as quarter circles (cubic)
+                                let k = 0.552_284_8 * r;
+                                let (x0, y0, x1, y1) = (*x, *y, x + w, y + h);
+                                path.move_to(x0 + r, y0);
+                                path.line_to(x1 - r, y0);
+                                path.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+                                path.line_to(x1, y1 - r);
+                                path.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+                                path.line_to(x0 + r, y1);
+                                path.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
+                                path.line_to(x0, y0 + r);
+                                path.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
+                                path.close();
+                            } else {
+                                path.push_rect(rect);
+                            }
                             let Some(path) = path.finish() else { continue };
                             surface.set_fill(f.map(fill));
                             surface.set_stroke(stroke.map(|(color, width)| Stroke {
