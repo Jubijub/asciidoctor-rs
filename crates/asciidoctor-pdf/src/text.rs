@@ -26,6 +26,15 @@ pub type Rgb = [u8; 3];
 pub struct Brush {
     pub color: Rgb,
     pub link: Option<Rc<str>>,
+    pub script: Option<Script>,
+}
+
+/// Superscript or subscript text: Prawn sets it at 0.583 of the size, raised by 0.85 of its
+/// ascender or lowered by its descender (`Fragment#y_offset`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Script {
+    Super,
+    Sub,
 }
 
 /// The style of a range of text.
@@ -39,6 +48,7 @@ pub struct Style {
     pub underline: bool,
     pub strikethrough: bool,
     pub link: Option<Rc<str>>,
+    pub script: Option<Script>,
 }
 
 /// Text with styled ranges.
@@ -107,6 +117,8 @@ pub struct GlyphRun {
     pub width: f32,
     pub underline: bool,
     pub strikethrough: bool,
+    /// How far the run is raised from the baseline (a superscript; lowered when negative).
+    pub rise: f32,
 }
 
 /// A line of text.
@@ -163,6 +175,7 @@ pub fn lay_out(
     builder.push_default(StyleProperty::Brush(Brush {
         color: base.color,
         link: None,
+        script: None,
     }));
     builder.push_default(StyleProperty::FontWeight(FontWeight::new(if base.bold {
         700.0
@@ -186,14 +199,19 @@ pub fn lay_out(
                 range.clone(),
             );
         }
-        if let Some(size) = style.size {
+        let size = match style.script {
+            Some(_) => Some(style.size.unwrap_or(base.size) * 0.583),
+            None => style.size,
+        };
+        if let Some(size) = size {
             builder.push(StyleProperty::FontSize(size), range.clone());
         }
-        if style.color.is_some() || style.link.is_some() {
+        if style.color.is_some() || style.link.is_some() || style.script.is_some() {
             builder.push(
                 StyleProperty::Brush(Brush {
                     color: style.color.unwrap_or(base.color),
                     link: style.link.clone(),
+                    script: style.script,
                 }),
                 range.clone(),
             );
@@ -278,6 +296,7 @@ pub fn lay_out(
                 width: glyph_run.advance(),
                 underline: style.underline.is_some(),
                 strikethrough: style.strikethrough.is_some(),
+                rise: 0.0,
             });
         }
         // Prawn's line: the height of its tallest font (`Font#height`, from the fonts'
@@ -287,8 +306,13 @@ pub fn lay_out(
         let size = runs.iter().map(|r| r.size).fold(base.size, f32::max);
         let leading = (base.line_height - 1.0) * size;
         let (mut ascent, mut height, mut gap) = (0.0f32, 0.0f32, 0.0f32);
-        for run in &runs {
+        for run in &mut runs {
             let m = fonts.metrics(&run.font);
+            run.rise = match run.brush.script {
+                Some(Script::Super) => 0.85 * m.ascender * run.size,
+                Some(Script::Sub) => m.descender * run.size,
+                None => 0.0,
+            };
             ascent = ascent.max(m.ascender * run.size);
             if m.height() * run.size > height {
                 height = m.height() * run.size;

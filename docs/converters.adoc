@@ -224,9 +224,14 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    decided from the attributes as the header leaves them (`toc`, `toc-placement`,
    `toc-position`, as `save_attributes` combines them): at the top (`auto`), after the
    preamble (`preamble`), or where `toc::[]` is (`macro`).
+** A heading goes to the next page unless it fits with `heading_min_height_after` and its
+   bottom margin below it (`arrange_heading`). Superscripts, subscripts and footnote
+   references are at 0.583 of the size, raised by 0.85 of their ascender or lowered by their
+   descender (Prawn's `Fragment#y_offset`). The footnotes end the document at the bottom of
+   its last page (`footnotes_margin_top: auto`), each a bold `n.` and its text.
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   inline images (shown as their alt text); admonition icons (`:icons: font` draws Font
-  Awesome glyphs, which aren't embedded); footnote references as superscripts; the
+  Awesome glyphs, which aren't embedded); the
   character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
   draws a fallback).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,

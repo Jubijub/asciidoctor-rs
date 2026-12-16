@@ -14,7 +14,7 @@ use parley::{Alignment, LayoutContext};
 
 use crate::fonts::Fonts;
 use crate::page::{Op, Pages};
-use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Style};
+use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Script, Style};
 use crate::theme::{Color, Theme, Value};
 
 /// How to convert a document to PDF.
@@ -758,39 +758,51 @@ impl Layout<'_> {
     }
 
     /// The footnotes, at the end of the document.
+    /// `ink_footnotes`: the footnotes at the end of the document, each a bold `n.` and its
+    /// text, pushed down to the bottom of the page when they fit on it (`footnotes_margin_top`,
+    /// `auto` by default).
     fn footnotes_section(&mut self) {
         if self.footnotes.is_empty() {
             return;
         }
         let footnotes = std::mem::take(&mut self.footnotes);
-        self.space(self.num("block_margin_bottom").unwrap_or(12.0));
-        let base = self.base("footnotes", None);
-        let color = self
-            .color("footnotes_border_color")
-            .or(self.color("base_border_color"));
-        self.ensure(base.size * 2.0);
-        if let Some(color) = color {
-            self.pages.push(Op::Line {
-                x1: self.x,
-                y1: self.y,
-                x2: self.x + self.width * 0.4,
-                y2: self.y,
-                color,
-                width: 0.5,
-            });
+        self.space(self.block_margin());
+        let auto = self
+            .theme
+            .get("footnotes_margin_top")
+            .is_none_or(|v| v.as_str() == Some("auto"));
+        if !auto {
+            self.space(self.num("footnotes_margin_top").unwrap_or(0.0));
         }
-        self.y += base.size * 0.6;
-        for (k, note) in footnotes.iter().enumerate() {
-            let mut rich = Rich::plain(&format!("[{}] ", k + 1));
-            let shift = rich.text.len();
-            rich.text.push_str(&note.text);
-            rich.spans.extend(
-                note.spans
-                    .iter()
-                    .map(|(r, s)| (r.start + shift..r.end + shift, s.clone())),
-            );
-            self.text(&rich, &base, 0.0);
-            self.space(self.num("footnotes_item_spacing").unwrap_or(3.0));
+        let base = self.base("footnotes", None);
+        let spacing = self.num("footnotes_item_spacing").unwrap_or(0.0);
+        let label_style = Style {
+            bold: Some(true),
+            color: self.color("link_font_color"),
+            ..Default::default()
+        };
+        let notes: Vec<Laid> = footnotes
+            .iter()
+            .enumerate()
+            .map(|(k, note)| {
+                let mut rich = Rich::default();
+                rich.push(&format!("{}.", k + 1), Some(label_style.clone()));
+                rich.push(" ", None);
+                append(&mut rich, note);
+                self.lay_out(&rich, &base, self.width)
+            })
+            .collect();
+        if auto {
+            let height: f32 = notes.iter().map(|n| n.height() + spacing).sum();
+            let room = self.bottom() - self.y;
+            if height <= room {
+                self.y += room - height;
+            }
+        }
+        for laid in &notes {
+            let x = self.x;
+            self.draw_text(laid, x);
+            self.space(spacing);
         }
     }
 
@@ -1031,7 +1043,21 @@ impl Layout<'_> {
         );
         let rich = self.section_title(block, &base);
         let laid = self.lay_out(&rich, &base, self.width);
-        let after = self.num("heading_min_height_after").unwrap_or(18.0);
+        let margin_bottom = self
+            .num(&format!("{category}_margin_bottom"))
+            .or(self.num("heading_margin_bottom"))
+            .unwrap_or(10.8);
+        // `arrange_heading`: the heading goes to the next page unless it fits with
+        // `heading_min_height_after` and its bottom margin below it (when its section has
+        // blocks, or something follows a discrete heading)
+        let has_after = match &block.content {
+            Content::Blocks(blocks) => !blocks.is_empty(),
+            _ => self.next_block,
+        };
+        let after = match self.num("heading_min_height_after").unwrap_or(18.0) {
+            after if after > 0.0 && has_after => after + margin_bottom,
+            _ => 0.0,
+        };
         self.space(
             self.num(&format!("{category}_margin_top"))
                 .or(self.num("heading_margin_top"))
@@ -1052,11 +1078,7 @@ impl Layout<'_> {
         }
         let x = self.x;
         self.draw_text(&laid, x);
-        self.space(
-            self.num(&format!("{category}_margin_bottom"))
-                .or(self.num("heading_margin_bottom"))
-                .unwrap_or(10.8),
-        );
+        self.space(margin_bottom);
     }
 
     /// The title of a section with its number (`numbered_title`): an appendix's caption, the
@@ -2252,9 +2274,8 @@ impl Layout<'_> {
                             .or(s.family);
                         s.color = self.color("codespan_font_color").or(s.color);
                     }
-                    SpanVariant::Superscript | SpanVariant::Subscript => {
-                        s.size = Some(base.size * 0.75);
-                    }
+                    SpanVariant::Superscript => s.script = Some(Script::Super),
+                    SpanVariant::Subscript => s.script = Some(Script::Sub),
                     SpanVariant::DoubleQuoted => {
                         rich.push("\u{201c}", styled(style));
                         self.inlines(rich, inlines, &s, base);
@@ -2354,8 +2375,9 @@ impl Layout<'_> {
                     self.footnotes.push(note);
                     self.footnotes.len()
                 };
+                // `<sup>[n]</sup>` (`convert_inline_footnote`)
                 let mut s = style.clone();
-                s.size = Some(base.size * 0.75);
+                s.script = Some(Script::Super);
                 s.color = self.color("link_font_color").or(s.color);
                 rich.push(&format!("[{index}]"), Some(s));
             }

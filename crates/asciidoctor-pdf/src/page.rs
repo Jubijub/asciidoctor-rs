@@ -163,7 +163,7 @@ impl Pages {
             }
             self.push(Op::Glyphs {
                 x: rx,
-                y: baseline,
+                y: baseline - run.rise,
                 run: run.clone(),
                 text: laid.text.clone(),
             });
