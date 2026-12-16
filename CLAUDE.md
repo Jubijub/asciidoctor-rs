@@ -24,7 +24,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 
 ## Workflow
 
-- Commit straight to `main`; there is one implementor, so no feature branches. Commits are signed with the user's YubiKey: ask before committing. When the user drives the session remotely (iPhone), only prepare the commits (staged files, message files, the commands to run) for them to sign at the desk.
+- Commit straight to `main`; there is one implementor, so no feature branches. Claude signs commits with its own key (`~/.ssh/id_ed25519_sk_claude`, no touch needed), so it commits whenever useful without asking. That key only signs: pushing goes through the user's YubiKey, so ask before pushing (from a remote iPhone session, leave the push for when the user is at the desk).
 - Follow Asciidoctor (Ruby) over the spec when they disagree; the only exception is when that would prevent a complete syntax tree (see `docs/parser.adoc`).
 
 ## Tooling
