@@ -72,7 +72,8 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         .clone()
         .or_else(|| attr("pdf-fontsdir").map(PathBuf::from));
     let fonts = Fonts::new(&theme, fonts_dir.as_deref());
-    let doc = model::document(&parse);
+    // ids, numbers and captions, as the HTML converter's first pass gives them
+    let doc = asciidoctor::html5::prepare(&parse);
     let (width, height) = page_size(&theme);
     let margin = expand_box(theme.get("page_margin"), [36.0, 48.24, 48.24, 48.24]);
     let mut layout = Layout {
@@ -89,6 +90,10 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         title_page: false,
         list_depth: 0,
         keep_newlines: false,
+        dests: Default::default(),
+        sections: Vec::new(),
+        body_start: 0,
+        titles: Default::default(),
     };
     layout.document(&doc);
     layout.footers();
@@ -97,7 +102,10 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         .as_ref()
         .map(|h| model::plain_text(&h.title))
         .filter(|t| !t.is_empty());
-    layout.pages.render(title.as_deref())
+    let outline = layout.outline();
+    layout
+        .pages
+        .render(title.as_deref(), &layout.dests, outline)
 }
 
 struct Layout<'a> {
@@ -118,9 +126,27 @@ struct Layout<'a> {
     /// Whether the first page is a title page (no running content on it).
     title_page: bool,
     list_depth: usize,
+    /// The page and position of each id (sections, blocks, anchors), for internal links.
+    dests: std::collections::HashMap<String, (usize, f32)>,
+    /// The sections, in order: their level, title, id, page and position (the outline, the
+    /// table of contents).
+    sections: Vec<SectionEntry>,
+    /// The title (or reference text) of each id, for cross references without text.
+    titles: std::collections::HashMap<String, Vec<Inline>>,
+    /// The index of the first page of the body (after the title page and the table of
+    /// contents of a book), where page numbers start.
+    body_start: usize,
     /// Whether the newlines of the text are line breaks (verbatim text, verses, hard line
     /// breaks); elsewhere a newline is a space.
     keep_newlines: bool,
+}
+
+/// A section, for the outline and the table of contents.
+struct SectionEntry {
+    level: usize,
+    title: Rich,
+    page: usize,
+    y: f32,
 }
 
 /// Where a box starts, to draw it once its content is laid out.
@@ -195,7 +221,7 @@ impl Layout<'_> {
     }
 
     fn new_page(&mut self) {
-        self.pages.pages.push(Default::default());
+        self.pages.advance();
         self.y = self.margin[0];
     }
 
@@ -235,7 +261,7 @@ impl Layout<'_> {
     }
 
     fn begin_box(&self) -> BoxStart {
-        let page = self.pages.pages.len() - 1;
+        let page = self.pages.cursor;
         BoxStart {
             page,
             op: self.pages.pages[page].ops.len(),
@@ -253,7 +279,7 @@ impl Layout<'_> {
         stroke: Option<(Rgb, f32)>,
         left_rule: Option<(Rgb, f32)>,
     ) {
-        let last = self.pages.pages.len() - 1;
+        let last = self.pages.cursor;
         for page in start.page..=last {
             let top = if page == start.page {
                 start.y
@@ -322,8 +348,203 @@ impl Layout<'_> {
                 self.space(self.num("heading_margin_bottom").unwrap_or(10.8));
             }
         }
+        collect_titles(&doc.blocks, &mut self.titles);
+        let toc = self.doc_attr("toc").is_some()
+            && !matches!(self.doc_attr("toc-placement"), Some("macro" | "preamble"))
+            && doc.blocks.iter().any(|b| b.name == "section");
+        let toc_start = toc.then(|| self.allocate_toc(&doc.blocks, book));
+        if book {
+            self.body_start = self.pages.cursor;
+        }
         self.blocks(&doc.blocks);
         self.footnotes_section();
+        if let Some(start) = toc_start {
+            let end = (self.pages.cursor, self.y);
+            self.ink_toc(start, &doc.blocks);
+            self.pages.cursor = end.0;
+            self.y = end.1;
+        }
+    }
+
+    /// The levels of sections in the table of contents (`toclevels`, 2 by default).
+    fn toc_levels(&self) -> usize {
+        self.doc_attr("toclevels")
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(2)
+            .max(1)
+    }
+
+    /// `allocate_toc`: lays the table of contents out once (a dry run) to learn how much room it
+    /// takes, and reserves that room; returns where it starts. In a book it has pages of its
+    /// own.
+    fn allocate_toc(&mut self, blocks: &[Block], book: bool) -> (usize, f32) {
+        let start = (self.pages.cursor, self.y);
+        let saved_pages = self.pages.pages.clone();
+        self.ink_toc(start, blocks);
+        let end = (self.pages.cursor, self.y);
+        self.pages.pages = saved_pages;
+        self.pages.cursor = start.0;
+        self.y = start.1;
+        // reserve the pages it takes
+        while self.pages.cursor < end.0 {
+            self.new_page();
+        }
+        if book {
+            self.new_page();
+        } else {
+            self.y = end.1;
+            self.space(self.block_margin());
+        }
+        start
+    }
+
+    /// `ink_toc`: the title of the table of contents, then an entry per section: its title, a dot
+    /// leader and its page number, linked to the section.
+    fn ink_toc(&mut self, start: (usize, f32), blocks: &[Block]) {
+        self.pages.cursor = start.0;
+        self.y = start.1;
+        if let Some(title) = self.doc_attr("toc-title").map(str::to_owned) {
+            let mut base = self.base("toc_title", Some("heading_h2"));
+            base.align = alignment(
+                self.str("toc_title_text_align")
+                    .or(self.str("heading_h2_text_align"))
+                    .or(self.str("heading_text_align")),
+            );
+            if self.str("toc_title_font_style").is_none() {
+                base.bold = true;
+            }
+            self.text(&Rich::plain(&title), &base, 0.0);
+            self.space(self.num("heading_margin_bottom").unwrap_or(10.8));
+        }
+        let levels = self.toc_levels();
+        let mut base = self.base("toc", None);
+        base.align = Alignment::Left;
+        let indent = self.num("toc_indent").unwrap_or(15.0);
+        let dot_color = self
+            .color("toc_dot_leader_font_color")
+            .unwrap_or([169, 169, 169]);
+        let mut entries = Vec::new();
+        toc_entries(blocks, levels, &mut entries);
+        for (section, level) in entries {
+            let title = self.section_title(section, &base);
+            let page = section
+                .id
+                .as_ref()
+                .and_then(|id| self.dests.get(id))
+                .map(|&(page, _)| page);
+            let label = page.map_or("?".to_owned(), |p| {
+                if p >= self.body_start {
+                    (p + 1 - self.body_start).to_string()
+                } else {
+                    to_roman(p + 1)
+                }
+            });
+            let x = self.x + indent * (level.saturating_sub(1)) as f32;
+            let number = self.lay_out(&Rich::plain(&label), &base, self.width);
+            let number_width = number.lines.first().map_or(0.0, |l| {
+                l.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max)
+            });
+            let width = self.width - (x - self.x) - number_width * 2.0 - 8.0;
+            let mut title = title;
+            if let Some(id) = &section.id {
+                let link: Rc<str> = Rc::from(format!("#{id}").as_str());
+                let len = title.text.len();
+                title.spans.push((
+                    0..len,
+                    Style {
+                        link: Some(link),
+                        ..Default::default()
+                    },
+                ));
+            }
+            let laid = self.lay_out(&title, &base, width);
+            let last_end = laid.lines.last().map_or(0.0, |l| {
+                l.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max)
+            });
+            self.draw_text(&laid, x);
+            // the dot leader and the page number, on the last line of the title
+            let line_height = laid.lines.last().map_or(base.size, |l| l.height);
+            let top = self.y - line_height;
+            let right = self.x + self.width;
+            let dots_from = x + last_end + 4.0;
+            let dots_to = right - number_width - 4.0;
+            if dots_to > dots_from {
+                let dot = self.lay_out(
+                    &Rich::plain(". "),
+                    &Base {
+                        color: dot_color,
+                        ..base.clone()
+                    },
+                    self.width,
+                );
+                let dot_width = dot
+                    .lines
+                    .first()
+                    .map_or(0.0, |l| l.runs.iter().map(|r| r.width).sum::<f32>());
+                if dot_width > 0.0 {
+                    let count = ((dots_to - dots_from) / dot_width).floor() as usize;
+                    let dots = ". ".repeat(count);
+                    let laid_dots = self.lay_out(
+                        &Rich::plain(dots.trim_end()),
+                        &Base {
+                            color: dot_color,
+                            ..base.clone()
+                        },
+                        self.width,
+                    );
+                    if !laid_dots.lines.is_empty() {
+                        self.pages.draw_line(
+                            &laid_dots,
+                            0,
+                            dots_to - count as f32 * dot_width,
+                            top,
+                        );
+                    }
+                }
+            }
+            if !number.lines.is_empty() {
+                self.pages.draw_line(&number, 0, right - number_width, top);
+            }
+        }
+    }
+
+    /// The PDF outline: the sections, nested by level, to `outlinelevels` (or `toclevels`).
+    fn outline(&self) -> Option<krilla::outline::Outline> {
+        use krilla::destination::XyzDestination;
+        use krilla::geom::Point;
+        use krilla::outline::{Outline, OutlineNode};
+        if self.sections.is_empty() {
+            return None;
+        }
+        let levels = self
+            .doc_attr("outlinelevels")
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or_else(|| self.toc_levels());
+        // nodes are built bottom up: a stack of (level, node)
+        let mut stack: Vec<(usize, OutlineNode)> = Vec::new();
+        let mut outline = Outline::new();
+        let pop = |stack: &mut Vec<(usize, OutlineNode)>, outline: &mut Outline| {
+            if let Some((_, node)) = stack.pop() {
+                match stack.last_mut() {
+                    Some((_, parent)) => parent.push_child(node),
+                    None => outline.push_child(node),
+                }
+            }
+        };
+        for entry in self.sections.iter().filter(|e| e.level <= levels) {
+            while stack.last().is_some_and(|(l, _)| *l >= entry.level) {
+                pop(&mut stack, &mut outline);
+            }
+            let node = OutlineNode::new(
+                entry.title.text.replace('\u{2028}', " "),
+                XyzDestination::new(entry.page, Point::from_xy(0.0, entry.y)),
+            );
+            stack.push((entry.level, node));
+        }
+        while !stack.is_empty() {
+            pop(&mut stack, &mut outline);
+        }
+        Some(outline)
     }
 
     /// The title page of a book: the title, the authors and the revision.
@@ -425,7 +646,7 @@ impl Layout<'_> {
         let border = self.color("footer_border_color");
         let border_width = self.num("footer_border_width").unwrap_or(0.25);
         let count = self.pages.pages.len();
-        let first = usize::from(self.title_page);
+        let first = self.body_start;
         for index in first..count {
             let number = index + 1 - first;
             let top = self.pages.height - height;
@@ -488,6 +709,7 @@ impl Layout<'_> {
     }
 
     fn block(&mut self, block: &Block) {
+        self.record_dests(block);
         match block.name.as_str() {
             "section" => self.section(block),
             "heading" => self.heading(block, block.level.unwrap_or(1)),
@@ -563,8 +785,7 @@ impl Layout<'_> {
             self.str(&format!("{category}_text_align"))
                 .or(self.str("heading_text_align")),
         );
-        let title = block.title.as_deref().unwrap_or_default();
-        let rich = self.rich(title, &base);
+        let rich = self.section_title(block, &base);
         let laid = self.lay_out(&rich, &base, self.width);
         let after = self.num("heading_min_height_after").unwrap_or(18.0);
         self.space(
@@ -573,6 +794,18 @@ impl Layout<'_> {
                 .unwrap_or(4.8),
         );
         self.ensure(laid.height() + after);
+        // where the heading is: its destination, its entry in the outline and the toc
+        if let Some(id) = &block.id {
+            self.dests.insert(id.clone(), (self.pages.cursor, self.y));
+        }
+        if block.name == "section" {
+            self.sections.push(SectionEntry {
+                level,
+                title: rich.clone(),
+                page: self.pages.cursor,
+                y: self.y,
+            });
+        }
         let x = self.x;
         self.draw_text(&laid, x);
         self.space(
@@ -580,6 +813,76 @@ impl Layout<'_> {
                 .or(self.num("heading_margin_bottom"))
                 .unwrap_or(10.8),
         );
+    }
+
+    /// The title of a section with its number (`numbered_title`): an appendix's caption, the
+    /// number of a numbered section within `sectnumlevels`, the signifier of a book's chapter
+    /// or part.
+    fn section_title(&mut self, block: &Block, base: &Base) -> Rich {
+        let title = self.rich(block.title.as_deref().unwrap_or_default(), base);
+        let level = block.level.unwrap_or(1);
+        let sectnumlevels = self
+            .doc_attr("sectnumlevels")
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap_or(3);
+        let book = self.doc_attr("doctype") == Some("book");
+        let prefix = if let Some(caption) = &block.caption {
+            Some(caption.clone())
+        } else {
+            match block.metadata.attr("sectnum") {
+                Some(number) if level <= sectnumlevels && block.name == "section" => {
+                    let signifier = |name: &str| {
+                        self.doc_attr(name)
+                            .map_or(String::new(), |s| format!("{s} "))
+                    };
+                    Some(match block.metadata.attr("sectname") {
+                        Some("chapter") if book && level < 2 => {
+                            format!("{}{number} ", signifier("chapter-signifier"))
+                        }
+                        Some("part") if book && level < 2 => format!(
+                            "{}{}: ",
+                            signifier("part-signifier"),
+                            number.trim_end_matches('.')
+                        ),
+                        _ => format!("{number} "),
+                    })
+                }
+                _ => None,
+            }
+        };
+        let mut rich = Rich::default();
+        if let Some(prefix) = prefix {
+            rich.push(&prefix, None);
+        }
+        append(&mut rich, &title);
+        rich
+    }
+
+    /// Records the destination of a block and of the anchors in its text, at the cursor.
+    fn record_dests(&mut self, block: &Block) {
+        let here = (self.pages.cursor, self.y);
+        if let Some(id) = &block.id
+            && block.name != "section"
+        {
+            self.dests.insert(id.clone(), here);
+        }
+        let mut anchors = Vec::new();
+        if let Content::Inlines(inlines) = &block.content {
+            collect_anchor_ids(inlines, &mut anchors);
+        }
+        if let Content::Items(items) = &block.content {
+            for item in items {
+                for term in &item.terms {
+                    collect_anchor_ids(term, &mut anchors);
+                }
+                if let Some(p) = &item.principal {
+                    collect_anchor_ids(p, &mut anchors);
+                }
+            }
+        }
+        for id in anchors {
+            self.dests.entry(id).or_insert(here);
+        }
     }
 
     fn paragraph(&mut self, block: &Block) {
@@ -788,7 +1091,7 @@ impl Layout<'_> {
         let rule_width = self.num("admonition_column_rule_width").unwrap_or(0.5);
         self.ensure(label_laid.height() + padding[0] + padding[2]);
         let top = self.y;
-        let page = self.pages.pages.len();
+        let page = self.pages.cursor;
         // the label, in its column
         self.pages
             .draw_line(&label_laid, 0, self.x, top + padding[0]);
@@ -819,7 +1122,7 @@ impl Layout<'_> {
         self.trim_trailing_margin(top);
         self.y += padding[2];
         let rule_x = x + label_width + padding[1] / 2.0;
-        if self.pages.pages.len() == page {
+        if self.pages.cursor == page {
             self.pages.push(Op::Line {
                 x1: rule_x,
                 y1: top,
@@ -1233,13 +1536,20 @@ impl Layout<'_> {
             } => {
                 let mut s = style.clone();
                 s.color = self.color("link_font_color").or(s.color);
-                if *variant == RefVariant::Link {
-                    s.link = Some(Rc::from(target.as_str()));
-                }
-                if inlines.is_empty() {
-                    rich.push(&format!("[{target}]"), styled(&s));
+                let internal = *variant == RefVariant::Xref && !target.contains('#');
+                s.link = Some(Rc::from(if internal {
+                    format!("#{target}")
                 } else {
+                    target.clone()
+                }));
+                if !inlines.is_empty() {
                     self.inlines(rich, inlines, &s, base);
+                } else if let Some(title) = internal.then(|| self.titles.get(target)).flatten() {
+                    // the reference text, or the title, of the target
+                    let title = title.clone();
+                    self.inlines(rich, &title, &s, base);
+                } else {
+                    rich.push(&format!("[{target}]"), styled(&s));
                 }
             }
             Inline::Pass { inlines, .. }
@@ -1297,6 +1607,71 @@ impl Layout<'_> {
                 s.color = self.color("conum_font_color").or(s.color);
                 rich.push(&circled(number.parse().unwrap_or(0)), Some(s));
             }
+        }
+    }
+}
+
+/// The sections of the table of contents, with their level, to `levels`.
+fn toc_entries<'b>(blocks: &'b [Block], levels: usize, out: &mut Vec<(&'b Block, usize)>) {
+    for block in blocks {
+        if block.name != "section" {
+            continue;
+        }
+        let level = block.level.unwrap_or(1);
+        if level > levels {
+            continue;
+        }
+        out.push((block, level.max(1)));
+        if let Content::Blocks(children) = &block.content {
+            toc_entries(children, levels, out);
+        }
+    }
+}
+
+/// A page number in lower case roman numerals (front matter).
+fn to_roman(n: usize) -> String {
+    list_number(n as i64, "lowerroman")
+}
+
+/// The ids of the inline anchors of a text.
+fn collect_anchor_ids(inlines: &[Inline], out: &mut Vec<String>) {
+    for inline in inlines {
+        match inline {
+            Inline::Anchor { id, .. } => out.push(id.clone()),
+            Inline::Span { inlines, .. }
+            | Inline::Ref { inlines, .. }
+            | Inline::Pass { inlines, .. }
+            | Inline::Footnote { inlines, .. } => collect_anchor_ids(inlines, out),
+            _ => {}
+        }
+    }
+}
+
+/// The titles (or reference texts) of the ids of blocks, for cross references.
+fn collect_titles(blocks: &[Block], out: &mut std::collections::HashMap<String, Vec<Inline>>) {
+    for block in blocks {
+        if let Some(id) = &block.id {
+            let text = match (&block.reftext, &block.title) {
+                (Some(r), _) if !r.is_empty() => Some(vec![Inline::Text {
+                    value: r.clone(),
+                    raw: false,
+                    location: None,
+                }]),
+                (_, Some(title)) => Some(title.clone()),
+                _ => None,
+            };
+            if let Some(text) = text {
+                out.entry(id.clone()).or_insert(text);
+            }
+        }
+        match &block.content {
+            Content::Blocks(children) => collect_titles(children, out),
+            Content::Items(items) => {
+                for item in items {
+                    collect_titles(&item.blocks, out);
+                }
+            }
+            _ => {}
         }
     }
 }

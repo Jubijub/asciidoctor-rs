@@ -19,28 +19,44 @@ use asciidoc_parser::model::{self, Block, Content, Inline, ListItem, RefVariant}
 /// Converts a parsed document; `standalone` for a whole HTML document.
 pub fn convert(parse: &Parse, standalone: bool) -> String {
     let mut doc = model::document(parse);
-    let mut html = Html5 {
-        parse,
-        refs: HashMap::new(),
-        footnotes: RefCell::new(Vec::new()),
-        footnote_ids: RefCell::new(HashMap::new()),
-        resolving_xref: Cell::new(false),
-        body_start: Cell::new(0),
-        hardbreaks: Cell::new(false),
-        title_ids: HashMap::new(),
-        highlighter: RefCell::new(None),
-        highlighted: Cell::new(false),
-        verbatim: Cell::new(false),
-        doc_blocks: Vec::new(),
-        manname_id: None,
-        in_part: Cell::new(false),
-        converted_footnotes: RefCell::new(HashMap::new()),
-    };
+    let mut html = Html5::new(parse);
     html.prepare(&mut doc);
     if standalone {
         html.document(&doc)
     } else {
         html.embedded(&doc)
+    }
+}
+
+/// The model of a parsed document after the first pass of the converter, as Asciidoctor's
+/// parser leaves it: sections and discrete headings with their ids (generated from their
+/// titles), sections with their kind and number (`sectname`, `sectnum` in their attributes),
+/// titled blocks with their caption (`Example 1. `). For other converters (PDF).
+pub fn prepare(parse: &Parse) -> model::Document {
+    let mut doc = model::document(parse);
+    Html5::new(parse).prepare(&mut doc);
+    doc
+}
+
+impl<'p> Html5<'p> {
+    fn new(parse: &'p Parse) -> Html5<'p> {
+        Html5 {
+            parse,
+            refs: HashMap::new(),
+            footnotes: RefCell::new(Vec::new()),
+            footnote_ids: RefCell::new(HashMap::new()),
+            resolving_xref: Cell::new(false),
+            body_start: Cell::new(0),
+            hardbreaks: Cell::new(false),
+            title_ids: HashMap::new(),
+            highlighter: RefCell::new(None),
+            highlighted: Cell::new(false),
+            verbatim: Cell::new(false),
+            doc_blocks: Vec::new(),
+            manname_id: None,
+            in_part: Cell::new(false),
+            converted_footnotes: RefCell::new(HashMap::new()),
+        }
     }
 }
 

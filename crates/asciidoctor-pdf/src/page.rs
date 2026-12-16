@@ -65,6 +65,8 @@ pub struct Pages {
     pub width: f32,
     pub height: f32,
     pub pages: Vec<Page>,
+    /// The page being drawn on (layout can go back to pages it reserved).
+    pub cursor: usize,
 }
 
 impl Pages {
@@ -73,6 +75,7 @@ impl Pages {
             width,
             height,
             pages: vec![Page::default()],
+            cursor: 0,
         }
     }
 
@@ -80,8 +83,16 @@ impl Pages {
         if self.pages.is_empty() {
             self.pages.push(Page::default());
         }
-        let last = self.pages.len() - 1;
-        &mut self.pages[last]
+        let cursor = self.cursor.min(self.pages.len() - 1);
+        &mut self.pages[cursor]
+    }
+
+    /// Moves to the next page, adding one after the last.
+    pub fn advance(&mut self) {
+        if self.cursor + 1 >= self.pages.len() {
+            self.pages.push(Page::default());
+        }
+        self.cursor += 1;
     }
 
     pub fn push(&mut self, op: Op) {
@@ -128,11 +139,20 @@ impl Pages {
         }
     }
 
-    /// Writes the PDF.
-    pub fn render(&self, title: Option<&str>) -> Result<Vec<u8>, String> {
+    /// Writes the PDF. A link to `#id` goes to the destination of that id (a page index and
+    /// the position on it); `outline` gives the bookmarks.
+    pub fn render(
+        &self,
+        title: Option<&str>,
+        dests: &HashMap<String, (usize, f32)>,
+        outline: Option<krilla::outline::Outline>,
+    ) -> Result<Vec<u8>, String> {
         let mut document = Document::new();
         if let Some(title) = title {
             document.set_metadata(krilla::metadata::Metadata::new().title(title.to_owned()));
+        }
+        if let Some(outline) = outline {
+            document.set_outline(outline);
         }
         let mut fonts: HashMap<(u64, u32), Font> = HashMap::new();
         for page in &self.pages {
@@ -242,8 +262,18 @@ impl Pages {
                 surface.finish();
             }
             for (rect, uri) in annotations {
+                let target = match uri.strip_prefix('#') {
+                    Some(id) => match dests.get(id) {
+                        Some(&(page, y)) => Target::Destination(
+                            krilla::destination::XyzDestination::new(page, Point::from_xy(0.0, y))
+                                .into(),
+                        ),
+                        None => continue,
+                    },
+                    None => Target::Action(LinkAction::new(uri).into()),
+                };
                 pdf_page.add_annotation(Annotation::new_link(
-                    LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into())),
+                    LinkAnnotation::new(rect, target),
                     None,
                 ));
             }
