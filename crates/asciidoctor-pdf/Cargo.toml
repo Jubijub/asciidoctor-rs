@@ -1,0 +1,12 @@
+[package]
+name = "asciidoctor-pdf"
+description = "Converts AsciiDoc to PDF, following asciidoctor-pdf (Ruby): its themes, fonts and layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+saphyr = "0.0"
+serde_json.workspace = true

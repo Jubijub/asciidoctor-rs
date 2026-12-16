@@ -166,6 +166,15 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    Sans, M+ 1mn, Noto Emoji: OFL), so it works with nothing installed; themes can name other font
    files.
 
+=== Status (2026-12-16)
+
+* Themes: `crates/asciidoctor-pdf/src/theme.rs` loads asciidoctor-pdf's YAML themes as
+  `theme_loader.rb` does. `scripts/compare-pdf-themes-with-ruby.py` loads the bundled themes and
+  those of asciidoctor-pdf's test fixtures with both: 28 of 28 identical. (Prawn isn't needed for
+  that; the rest of asciidoctor-pdf needs it, which isn't installed.)
+* Next: fonts (the embedded subsets, the theme's font catalog), the layout engine on parley, PDF
+  output on krilla, then the converter, block by block, following `converter.rb`.
+
 == Formatter and linter (later)
 
 * Both work on the lossless syntax tree, which keeps comments, whitespace and directives.
