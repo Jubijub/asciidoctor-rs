@@ -95,6 +95,8 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         body_start: 0,
         titles: Default::default(),
         highlighter: None,
+        next_block: false,
+        item_next: None,
     };
     layout.document(&doc);
     layout.footers();
@@ -143,6 +145,11 @@ struct Layout<'a> {
     /// Whether the newlines of the text are line breaks (verbatim text, verses, hard line
     /// breaks); elsewhere a newline is a space.
     keep_newlines: bool,
+    /// Whether a block follows the one being laid out in its enclosure, which gives it its
+    /// bottom margin (`next_enclosed_block`).
+    next_block: bool,
+    /// For the blocks of a list item: whether something follows the item.
+    item_next: Option<bool>,
 }
 
 /// A section, for the outline and the table of contents.
@@ -161,6 +168,19 @@ struct BoxPaint {
     /// A rule down the box's left side (a quote's), its colour and width.
     left_rule: Option<(Rgb, f32)>,
     radius: f32,
+}
+
+/// Whether an item is compound (`ListItem#compound?`): it has blocks other than one nested
+/// ordered or unordered list.
+fn compound(item: &ListItem) -> bool {
+    match item.blocks.as_slice() {
+        [] => false,
+        [list] => {
+            !(list.name == "list"
+                && matches!(list.variant.as_deref(), Some("ordered" | "unordered")))
+        }
+        _ => true,
+    }
 }
 
 /// Where the marker of a list item goes.
@@ -390,10 +410,11 @@ impl Layout<'_> {
         {
             let mut lead = first.clone();
             lead.metadata.roles.push("lead".to_owned());
+            self.next_block = doc.blocks.len() > 1;
             self.block(&lead);
-            self.blocks(&doc.blocks[1..]);
+            self.blocks_in(&doc.blocks[1..], false, None);
         } else {
-            self.blocks(&doc.blocks);
+            self.blocks_in(&doc.blocks, false, None);
         }
         self.footnotes_section();
         if let Some(start) = toc_start {
@@ -736,8 +757,14 @@ impl Layout<'_> {
     // Blocks
     // -------------------------------------------------------------------------------------
 
-    fn blocks(&mut self, blocks: &[Block]) {
+    /// The blocks of an enclosure. The last of them has a block after it only if the enclosure
+    /// passes on its own (`inherit`: a section, an open block, a list item); `item` is set for
+    /// the blocks of a list item, with whether something follows the item.
+    fn blocks_in(&mut self, blocks: &[Block], inherit: bool, item: Option<bool>) {
+        let outer = (self.next_block, self.item_next);
         for (k, block) in blocks.iter().enumerate() {
+            self.next_block = k + 1 < blocks.len() || inherit && outer.0;
+            self.item_next = item;
             // a callout list pulls up under its code (`callout_list_margin_top_after_code`)
             if block.variant.as_deref() == Some("callout")
                 && k > 0
@@ -756,6 +783,23 @@ impl Layout<'_> {
             }
             self.block(block);
         }
+        (self.next_block, self.item_next) = outer;
+    }
+
+    /// The blocks of a block that ends their enclosure (an example, a sidebar...).
+    fn blocks(&mut self, blocks: &[Block]) {
+        self.blocks_in(blocks, false, None);
+    }
+
+    /// A bottom margin, if a block follows (`theme_margin ... next_enclosed_block`).
+    fn margin_bottom(&mut self, margin: f32) {
+        if self.next_block {
+            self.space(margin);
+        }
+    }
+
+    fn prose_margin(&self) -> f32 {
+        self.num("prose_margin_bottom").unwrap_or(12.0)
     }
 
     fn block_margin(&self) -> f32 {
@@ -775,7 +819,12 @@ impl Layout<'_> {
             "quote" | "verse" => self.quote(block),
             "open" => {
                 self.block_title(block);
-                self.content(block);
+                match &block.content {
+                    Content::Blocks(blocks) if block.style.as_deref() != Some("abstract") => {
+                        self.blocks_in(blocks, true, None)
+                    }
+                    _ => self.content(block),
+                }
             }
             "pass" | "stem" => self.listing(block),
             "list" => self.list(block),
@@ -800,7 +849,7 @@ impl Layout<'_> {
                 let base = self.base("base", None);
                 let rich = self.rich(inlines, &base);
                 self.text(&rich, &base, 0.0);
-                self.space(self.num("prose_margin_bottom").unwrap_or(12.0));
+                self.margin_bottom(self.prose_margin());
             }
             _ => {}
         }
@@ -829,7 +878,9 @@ impl Layout<'_> {
             self.new_page();
         }
         self.heading(block, level);
-        self.content(block);
+        if let Content::Blocks(blocks) = &block.content {
+            self.blocks_in(blocks, true, None);
+        }
     }
 
     fn heading(&mut self, block: &Block, level: usize) {
@@ -957,7 +1008,7 @@ impl Layout<'_> {
         let rich = self.rich(inlines, &base);
         self.keep_newlines = before;
         self.text(&rich, &base, 0.0);
-        self.space(self.num("prose_margin_bottom").unwrap_or(12.0));
+        self.margin_bottom(self.prose_margin());
     }
 
     /// Whether the lines of a block's text end with hard line breaks (`%hardbreaks`,
@@ -1025,7 +1076,7 @@ impl Layout<'_> {
                 radius,
             },
         );
-        self.space(self.block_margin());
+        self.margin_bottom(self.block_margin());
     }
 
     /// A source block highlighted with giallo (`:source-highlighter: shiki`): its text with the
@@ -1163,7 +1214,6 @@ impl Layout<'_> {
             self.space(self.num("heading_margin_bottom").unwrap_or(10.0));
         }
         self.content(block);
-        self.trim_trailing_margin(start.y);
         self.y += padding[2];
         self.x = x;
         self.width = width;
@@ -1188,15 +1238,7 @@ impl Layout<'_> {
                 radius,
             },
         );
-        self.space(self.block_margin());
-    }
-
-    /// Takes back the margin after the last block of a box.
-    fn trim_trailing_margin(&mut self, floor: f32) {
-        let margin = self.block_margin();
-        if self.y - margin >= floor && !self.at_page_top() {
-            self.y -= margin;
-        }
+        self.margin_bottom(self.block_margin());
     }
 
     fn quote(&mut self, block: &Block) {
@@ -1222,18 +1264,21 @@ impl Layout<'_> {
                 self.text(&rich, &base, 0.0);
             }
             Content::Blocks(blocks) => {
-                for child in blocks {
+                let outer = (self.next_block, self.item_next);
+                for (k, child) in blocks.iter().enumerate() {
+                    self.next_block = k + 1 < blocks.len();
+                    self.item_next = None;
                     if child.name == "paragraph"
                         && let Content::Inlines(inlines) = &child.content
                     {
                         let rich = self.rich(inlines, &base);
                         self.text(&rich, &base, 0.0);
-                        self.space(self.num("prose_margin_bottom").unwrap_or(12.0));
+                        self.margin_bottom(self.prose_margin());
                     } else {
                         self.block(child);
                     }
                 }
-                self.trim_trailing_margin(start.y);
+                (self.next_block, self.item_next) = outer;
             }
             _ => {}
         }
@@ -1263,7 +1308,7 @@ impl Layout<'_> {
                 ..BoxPaint::default()
             },
         );
-        self.space(self.block_margin());
+        self.margin_bottom(self.block_margin());
     }
 
     /// `convert_admonition`: the label in a column on the left, centred on the content, a rule
@@ -1333,7 +1378,6 @@ impl Layout<'_> {
             self.space(4.0);
         }
         self.content(block);
-        self.trim_trailing_margin(start.y);
         self.y += cpad[2];
         self.x = x;
         self.width = width;
@@ -1374,7 +1418,7 @@ impl Layout<'_> {
                 });
             }
         }
-        self.space(self.block_margin());
+        self.margin_bottom(self.block_margin());
     }
 
     fn thematic_break(&mut self) {
@@ -1397,7 +1441,7 @@ impl Layout<'_> {
             width,
         });
         self.y += padding[2];
-        self.space(self.block_margin());
+        self.margin_bottom(self.block_margin());
     }
 
     fn image(&mut self, block: &Block) {
@@ -1421,7 +1465,7 @@ impl Layout<'_> {
                 self.space(self.num("caption_margin_inside").unwrap_or(4.0));
                 self.block_title(block);
             }
-            self.space(self.block_margin());
+            self.margin_bottom(self.block_margin());
             return;
         };
         // the width: pdfwidth, scaledwidth, width (in pixels), or the image's own (96 dpi)
@@ -1476,7 +1520,7 @@ impl Layout<'_> {
             self.space(self.num("caption_margin_inside").unwrap_or(4.0));
             self.block_title(block);
         }
-        self.space(self.block_margin());
+        self.margin_bottom(self.block_margin());
     }
 
     /// A length of a block attribute: `50%` (of the column), `3in`, `2cm`, `100` (points), or
@@ -1543,6 +1587,10 @@ impl Layout<'_> {
             .style
             .clone()
             .unwrap_or_else(|| marker_style(block.marker.as_deref().unwrap_or(".")));
+        // directly in a list item: whether something follows that item
+        let nested = self.item_next;
+        let list_next = self.next_block;
+        let item_spacing = self.num("list_item_spacing").unwrap_or(6.0);
         // the level of a list counts the ordered and unordered lists around it (`list_level`)
         let counted = !callout;
         if counted {
@@ -1587,15 +1635,47 @@ impl Layout<'_> {
                 let width = self.width_of(&marker, &marker_base);
                 Marker::Before(indent, width + gap - 0.5 * marker.chars().count() as f32)
             };
-            self.item(item, &marker, placement, &base, &marker_base);
-            if k + 1 < items.len() {
-                self.space(spacing);
-            }
+            // whether something follows the item (`next_enclosed_block`): the next item, or
+            // what follows the item a nested list is in
+            let item_next = k + 1 < items.len() || nested == Some(true);
+            // the margin below its text (`convert_list_item`, `convert_colist`)
+            let after_text = if callout {
+                if k + 1 < items.len() { spacing } else { 0.0 }
+            } else if compound(item) {
+                self.prose_margin()
+            } else if !item.blocks.is_empty() || item_next {
+                item_spacing
+            } else {
+                0.0
+            };
+            self.item(
+                item,
+                &marker,
+                placement,
+                (&base, &marker_base),
+                after_text,
+                item_next,
+            );
         }
         if counted {
             self.list_depth -= 1;
         }
-        self.space(self.block_margin());
+        // a nested list has no margin below it
+        if nested.is_none() {
+            self.next_block = list_next;
+            self.margin_bottom(self.prose_margin());
+        }
+    }
+
+    /// The blocks of a list item (or of a description), beside its marker: they end with the
+    /// item, which passes on whether something follows it.
+    fn item_blocks(&mut self, blocks: &[Block], indent: f32, item_next: bool) {
+        let (x, width, next) = (self.x, self.width, self.next_block);
+        self.x += indent;
+        self.width -= indent;
+        self.next_block = item_next;
+        self.blocks_in(blocks, true, Some(item_next));
+        (self.x, self.width, self.next_block) = (x, width, next);
     }
 
     /// An item: its marker, its text and blocks beside it.
@@ -1604,8 +1684,9 @@ impl Layout<'_> {
         item: &ListItem,
         marker: &str,
         placement: Marker,
-        base: &Base,
-        marker_base: &Base,
+        (base, marker_base): (&Base, &Base),
+        after_text: f32,
+        item_next: bool,
     ) {
         let indent = match placement {
             Marker::Centered(width) | Marker::Before(width, _) => width,
@@ -1632,15 +1713,11 @@ impl Layout<'_> {
         }
         let x = self.x + indent;
         self.draw_text(&laid, x);
+        if item.principal.is_some() {
+            self.space(after_text);
+        }
         if !item.blocks.is_empty() {
-            self.space(self.num("list_item_spacing").unwrap_or(6.0));
-            let (x, width) = (self.x, self.width);
-            self.x += indent;
-            self.width -= indent;
-            self.blocks(&item.blocks);
-            self.trim_trailing_margin(0.0);
-            self.x = x;
-            self.width = width;
+            self.item_blocks(&item.blocks, indent, item_next);
         }
     }
 
@@ -1664,13 +1741,35 @@ impl Layout<'_> {
             .num("description_list_description_indent")
             .unwrap_or(15.0);
         let term_spacing = self.num("description_list_term_spacing").unwrap_or(3.0);
+        let nested = self.item_next;
+        let list_next = self.next_block;
+        let mut term_base = base.clone();
+        term_base.bold = self
+            .str("description_list_term_font_style")
+            .is_some_and(|s| s.contains("bold"));
+        let line = self.lay_out(&Rich::plain("A"), &base, f32::MAX).height();
+        let term_line = self
+            .lay_out(&Rich::plain("A"), &term_base, f32::MAX)
+            .height();
         for (k, item) in items.iter().enumerate() {
-            for term in &item.terms {
+            let item_next = k + 1 < items.len() || nested == Some(true);
+            // room for the terms and the first line of the description
+            let lines = item.terms.len() + usize::from(item.principal.is_some());
+            let blocks_only = item.principal.is_none() && !item.blocks.is_empty();
+            let need = lines as f32 * term_line
+                + lines.saturating_sub(1) as f32 * term_spacing
+                + if blocks_only {
+                    term_spacing + line
+                } else {
+                    0.0
+                };
+            self.ensure(need);
+            for (t, term) in item.terms.iter().enumerate() {
+                if t > 0 {
+                    self.space(term_spacing);
+                }
                 let mut rich = self.rich(term, &base);
-                let bold = self
-                    .str("description_list_term_font_style")
-                    .is_some_and(|s| s.contains("bold"));
-                if bold {
+                if term_base.bold {
                     let len = rich.text.len();
                     rich.spans.insert(
                         0,
@@ -1683,29 +1782,27 @@ impl Layout<'_> {
                         ),
                     );
                 }
-                self.ensure(base.size * 3.0);
                 self.text(&rich, &base, 0.0);
+            }
+            if item.principal.is_none() && item.blocks.is_empty() {
+                continue;
             }
             self.space(term_spacing);
             if let Some(principal) = &item.principal {
                 let rich = self.rich(principal, &base);
                 self.text(&rich, &base, indent);
+                if !item.blocks.is_empty() || item_next {
+                    self.space(self.prose_margin());
+                }
             }
             if !item.blocks.is_empty() {
-                self.space(self.num("list_item_spacing").unwrap_or(6.0));
-                let (x, width) = (self.x, self.width);
-                self.x += indent;
-                self.width -= indent;
-                self.blocks(&item.blocks);
-                self.trim_trailing_margin(0.0);
-                self.x = x;
-                self.width = width;
-            }
-            if k + 1 < items.len() {
-                self.space(self.num("list_item_spacing").unwrap_or(6.0));
+                self.item_blocks(&item.blocks, indent, item_next);
             }
         }
-        self.space(self.block_margin());
+        if nested.is_none() {
+            self.next_block = list_next;
+            self.margin_bottom(self.prose_margin());
+        }
     }
 
     // -------------------------------------------------------------------------------------
@@ -1823,7 +1920,7 @@ impl Layout<'_> {
                 });
             }
         }
-        self.space(self.block_margin());
+        self.margin_bottom(self.block_margin());
     }
 
     /// The text of a cell (the paragraphs of an AsciiDoc cell, as text).
@@ -1938,6 +2035,7 @@ impl Layout<'_> {
                 target,
                 inlines,
                 xref,
+                attributes,
                 ..
             } => {
                 let mut s = style.clone();
@@ -1976,7 +2074,16 @@ impl Layout<'_> {
                 } else {
                     target.clone()
                 }));
-                if !inlines.is_empty() {
+                let role = attributes.get("role").map(String::as_str);
+                let bare = role.is_some_and(|r| r.split(' ').any(|r| r == "bare"));
+                if *variant == RefVariant::Link
+                    && bare
+                    && (role == Some("bare") || !role.is_some_and(|r| r.contains("nobreak")))
+                {
+                    // a URL may break after its slashes (`breakable_uri`)
+                    let text = model::plain_text(inlines);
+                    rich.push(&breakable_uri(&text), styled(&s));
+                } else if !inlines.is_empty() {
                     self.inlines(rich, inlines, &s, base);
                 } else if let Some(title) = internal.then(|| self.titles.get(target)).flatten() {
                     // the reference text, or the title, of the target
@@ -2120,6 +2227,25 @@ fn append(rich: &mut Rich, other: &Rich) {
             .iter()
             .map(|(r, s)| (r.start + shift..r.end + shift, s.clone())),
     );
+}
+
+/// `breakable_uri`: a zero-width space after each `/`, `?`, `&` and `#` of the address of a
+/// URL (after its scheme), but not before its last character.
+fn breakable_uri(uri: &str) -> String {
+    let (scheme, address) = match uri.find("://") {
+        Some(k) => uri.split_at(k + 3),
+        None => ("", uri),
+    };
+    let mut out = String::from(scheme);
+    let count = address.chars().count();
+    for (k, c) in address.chars().enumerate() {
+        out.push(c);
+        // not after the last character, nor before it
+        if matches!(c, '/' | '?' | '&' | '#') && k + 2 < count {
+            out.push('\u{200b}');
+        }
+    }
+    out
 }
 
 /// A circled number (`conum_glyphs: circled`): ① to ⑳.

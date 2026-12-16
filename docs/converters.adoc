@@ -185,8 +185,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both,
   extracts each page's text lines and their positions with pdf-reader, and compares the page
   count, the text of each page and the line positions (differences in `target/compare-pdf/`).
-  Over the first 60 documents (2026-12-16): 56 with the same page count, 39 with the same text
-  on every page; lines off by 0 pt (median), 2 pt (90th percentile). What makes this agree:
+  Over the first 60 documents (2026-12-16): 56 with the same page count, 42 with the same text
+  on every page, 89 of 161 pages with the same lines at the same places; lines off by 0 pt
+  (median and 90th percentile). What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
    only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
@@ -202,8 +203,13 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `x` wide before the text; a callout number centred in the width of itself and an `x`, in
    `conum_line_height`), a callout list pulled up under its code
    (`callout_list_margin_top_after_code`).
-* Known differences left: Prawn breaks inside a URL (after `/`, through asciidoctor-pdf's
-  zero-width spaces); keep-together and orphan rules of section titles and blocks; the
+** Margins as `next_enclosed_block` gives them: a block has its bottom margin only if a block
+   follows it in its enclosure (sections, open blocks and list items pass on theirs; examples,
+   sidebars, quotes and admonitions don't); below a list item's text, the prose margin if the
+   item is compound, `list_item_spacing` if something follows it, else nothing; no margin below
+   a nested list; a description after `description_list_term_spacing`. A bare URL may break
+   after its `/`, `?`, `&` and `#` (`breakable_uri`).
+* Known differences left: keep-together and orphan rules of section titles and blocks; the
   collapsible block's marker (`▼`); counters in table cells; the alt text of a missing image;
   the character spacing of -0.5 of list markers; glyphs missing from every font
   (asciidoctor-pdf draws a fallback).
