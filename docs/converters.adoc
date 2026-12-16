@@ -192,8 +192,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   its largest line offset, so two runs can be compared document by document. Over the whole
   corpus: 578 documents that both convert, 570 with the same page count, 482 with the same
   text on every page, 1360 of 1705 pages with the same lines; 18 of the 96 that differ use
-  icons. What
-  makes this agree:
+  icons. What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
    only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
