@@ -63,6 +63,28 @@ pub enum Op {
     },
 }
 
+impl Op {
+    /// The operation moved by `(dx, dy)`.
+    pub fn translated(mut self, dx: f32, dy: f32) -> Op {
+        match &mut self {
+            Op::Glyphs { x, y, .. }
+            | Op::Rect { x, y, .. }
+            | Op::Link { x, y, .. }
+            | Op::Image { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Op::Line { x1, y1, x2, y2, .. } => {
+                *x1 += dx;
+                *x2 += dx;
+                *y1 += dy;
+                *y2 += dy;
+            }
+        }
+        self
+    }
+}
+
 /// The size in pixels of a raster image krilla can read, if it is one.
 pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     load_image(data).map(|image| image.size())

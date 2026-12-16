@@ -212,6 +212,35 @@ struct AdmonitionIcon {
     size: f32,
 }
 
+/// What a table cell holds, laid out.
+enum CellBody {
+    /// Its text, and the line gap of its font.
+    Text { laid: Laid, base_gap: f32 },
+    /// The blocks of an AsciiDoc cell: what they draw from (0, 0), and their height.
+    Blocks { ops: Vec<Op>, height: f32 },
+}
+
+impl CellBody {
+    /// The height the cell's content takes in its row.
+    fn height(&self) -> f32 {
+        match self {
+            CellBody::Text { laid, .. } => laid.height(),
+            CellBody::Blocks { height, .. } => *height,
+        }
+    }
+
+    /// The height of the content for its vertical alignment: text down to its last
+    /// descender.
+    fn extent(&self) -> f32 {
+        match self {
+            CellBody::Text { laid, .. } => laid.lines.split_last().map_or(0.0, |(last, others)| {
+                others.iter().map(|l| l.height).sum::<f32>() + last.fit
+            }),
+            CellBody::Blocks { height, .. } => *height,
+        }
+    }
+}
+
 /// Where the marker of a list item goes.
 #[derive(Clone, Copy)]
 enum Marker {
@@ -2619,25 +2648,37 @@ impl Layout<'_> {
                     "right" => Alignment::Right,
                     _ => Alignment::Left,
                 };
-                let rich = self.cell_rich(cell, &base);
-                // a point wider than the cell's content (prawn-table's `FPTolerance`)
-                let laid = self.lay_out(&rich, &base, width - padding[1] - padding[3] + 1.0);
                 let rowspan = cell.rowspan.unwrap_or(1).max(1).min(rows.len() - r);
-                // the line gap of the cell's font, which asciidoctor-pdf puts above its text
-                // (`padding_top`), where the first line's own (a code span's) isn't
-                let base_gap = self
-                    .lay_out(&Rich::plain("x"), &base, f32::MAX)
-                    .lines
-                    .first()
-                    .map_or(0.0, |l| l.gap);
-                cells.push((r, x, width, rowspan, laid, cell.valign, base_gap));
+                let body = match &cell.content {
+                    // an AsciiDoc cell: its blocks (`Cell::AsciiDoc`)
+                    CellContent::Document(doc) => {
+                        let (ops, height) = self.cell_blocks(doc, width - padding[1] - padding[3]);
+                        CellBody::Blocks { ops, height }
+                    }
+                    _ => {
+                        let rich = self.cell_rich(cell, &base);
+                        // a point wider than the cell's content (prawn-table's `FPTolerance`)
+                        let laid =
+                            self.lay_out(&rich, &base, width - padding[1] - padding[3] + 1.0);
+                        // the line gap of the cell's font, which asciidoctor-pdf puts above
+                        // its text (`padding_top`), where the first line's own (a code span's)
+                        // isn't
+                        let base_gap = self
+                            .lay_out(&Rich::plain("x"), &base, f32::MAX)
+                            .lines
+                            .first()
+                            .map_or(0.0, |l| l.gap);
+                        CellBody::Text { laid, base_gap }
+                    }
+                };
+                cells.push((r, x, width, rowspan, body, cell.valign));
             }
         }
         // the height of each row: that of its highest cell, a cell over several rows counting
         // for an even share in each (`Table#row_heights`)
         let mut heights = vec![0.0f32; rows.len()];
-        for (r, _, _, rowspan, laid, _, _) in &cells {
-            let share = (laid.height() + padding[0] + padding[2]) / *rowspan as f32;
+        for (r, _, _, rowspan, body, _) in &cells {
+            let share = (body.height() + padding[0] + padding[2]) / *rowspan as f32;
             for height in &mut heights[*r..*r + rowspan] {
                 *height = height.max(share);
             }
@@ -2689,7 +2730,7 @@ impl Layout<'_> {
                 next += 1;
             }
             while next < cells.len() && cells[next].0 == r {
-                let (_, x, width, rowspan, laid, valign, base_gap) = &cells[next];
+                let (_, x, width, rowspan, body, valign) = &cells[next];
                 next += 1;
                 let x = self.x + x;
                 let h: f32 = heights[r..r + rowspan].iter().sum();
@@ -2704,10 +2745,7 @@ impl Layout<'_> {
                 });
                 // `valign`: the text, down to its last descender, at the top, middle or bottom
                 // of the cell
-                let text: f32 = laid.lines.split_last().map_or(0.0, |(last, others)| {
-                    others.iter().map(|l| l.height).sum::<f32>() + last.fit
-                });
-                let room = h - padding[0] - padding[2] - text;
+                let room = h - padding[0] - padding[2] - body.extent();
                 let shift = match *valign {
                     "bottom" => room,
                     "middle" => room / 2.0,
@@ -2716,10 +2754,22 @@ impl Layout<'_> {
                 .max(0.0);
                 // a cell's text is a Prawn text box (`Cell::Text#draw_content`), without the
                 // line gap above its first line
-                let mut y = top + padding[0] + shift - (laid.box_offset() - base_gap);
-                for k in 0..laid.lines.len() {
-                    self.pages.draw_line(laid, k, x + padding[3], y);
-                    y += laid.lines[k].height;
+                match body {
+                    CellBody::Text { laid, base_gap } => {
+                        let mut y = top + padding[0] + shift - (laid.box_offset() - base_gap);
+                        for k in 0..laid.lines.len() {
+                            self.pages.draw_line(laid, k, x + padding[3], y);
+                            y += laid.lines[k].height;
+                        }
+                    }
+                    CellBody::Blocks { ops, .. } => {
+                        for op in ops {
+                            let op = op
+                                .clone()
+                                .translated(x + padding[3], top + padding[0] + shift);
+                            self.pages.push(op);
+                        }
+                    }
                 }
             }
             self.y = top + height;
@@ -2782,13 +2832,13 @@ impl Layout<'_> {
                     .sum();
                 let m = self.width_of("M", &base);
                 let span = cell.colspan.unwrap_or(1).max(1).min(columns - col);
-                measured.push((
-                    r,
-                    col,
-                    span,
-                    content.min(bounds) + padding,
-                    content.min(m) + padding,
-                ));
+                // an AsciiDoc cell is as wide as it may be, and no narrower than its padding
+                // (`Cell::AsciiDoc#natural_content_width`)
+                let (natural, min) = match cell.content {
+                    CellContent::Document(_) => (bounds, padding),
+                    _ => (content.min(bounds) + padding, content.min(m) + padding),
+                };
+                measured.push((r, col, span, natural, min));
             }
         }
         // a row holding part of a cell over several columns or rows (a span dummy)
@@ -2881,6 +2931,30 @@ impl Layout<'_> {
             }
         }
         false
+    }
+
+    /// The blocks of an AsciiDoc cell laid out in `width`, from (0, 0) on a page as long as
+    /// they need: what they draw, and their height. They start as though not at the top of a
+    /// page (`conceal_page_top`), and the last of them has no margin below it.
+    fn cell_blocks(&mut self, doc: &model::Document, width: f32) -> (Vec<Op>, f32) {
+        let scratch = Pages::new(self.pages.width, 1.0e7);
+        let saved_pages = std::mem::replace(&mut self.pages, scratch);
+        let saved = (self.x, self.y, self.width, self.next_block, self.item_next);
+        // the ids in it would point into the scratch page: not kept
+        let dests = self.dests.clone();
+        // below the top margin, so as not to be at the top of the page
+        let start = self.margin[0] + 1.0;
+        (self.x, self.y, self.width) = (0.0, start, width);
+        self.blocks_in(&doc.blocks, false, None);
+        self.dests = dests;
+        let height = self.y - start;
+        let ops = std::mem::take(&mut self.pages.pages[0].ops)
+            .into_iter()
+            .map(|op| op.translated(0.0, -start))
+            .collect();
+        self.pages = saved_pages;
+        (self.x, self.y, self.width, self.next_block, self.item_next) = saved;
+        (ops, height)
     }
 
     /// The font of a cell (`convert_table`): the header's in the header and for `h`, italic for
