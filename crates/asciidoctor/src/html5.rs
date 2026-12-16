@@ -33,6 +33,7 @@ pub fn convert(parse: &Parse, standalone: bool) -> String {
         verbatim: Cell::new(false),
         doc_blocks: Vec::new(),
         manname_id: None,
+        in_part: Cell::new(false),
     };
     html.prepare(&mut doc);
     if standalone {
@@ -82,6 +83,8 @@ struct Html5<'p> {
     doc_blocks: Vec<Block>,
     /// The id generated for the Name section of a man page.
     manname_id: Option<String>,
+    /// Whether the blocks being converted are those of a part (a level-0 section of a book).
+    in_part: Cell<bool>,
 }
 
 /// The state of the first pass.
@@ -357,6 +360,12 @@ impl Html5<'_> {
             .metadata
             .attributes
             .insert("sectname".into(), sectname.clone());
+        if special {
+            block
+                .metadata
+                .attributes
+                .insert("special".into(), String::new());
+        }
         let Some(as_chapter) = numbered else {
             return;
         };
@@ -626,8 +635,12 @@ impl Html5<'_> {
         let sections: Vec<&Block> = blocks.iter().filter(|b| b.name == "section").collect();
         let first = sections.first()?;
         // a multipart book's outline starts at the parts
-        let parts =
-            sections.iter().any(|s| s.level == Some(0)) && self.doc_attr("doctype") == Some("book");
+        // `Document#multipart?`: in a book, the first section that isn't special is a part
+        let parts = self.doc_attr("doctype") == Some("book")
+            && sections
+                .iter()
+                .find(|s| s.level == Some(0) || s.metadata.attr("special").is_none())
+                .is_some_and(|s| s.level == Some(0));
         let sectlevel = if parts { 0 } else { first.level.unwrap_or(1) };
         let toclevels = toclevels.unwrap_or_else(|| {
             self.doc_attr("toclevels")
@@ -706,10 +719,10 @@ impl Html5<'_> {
     // ---------------------------------------------------------------------------------
 
     fn blocks(&self, blocks: &[Block]) -> String {
+        // `content`: the blocks joined, an empty one making an empty line, as in Asciidoctor
         blocks
             .iter()
             .map(|b| self.block(b))
-            .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(LF)
     }
@@ -856,7 +869,9 @@ impl Html5<'_> {
             }
         }
         let role = self.role(block).map_or(String::new(), |r| format!(" {r}"));
+        let before = self.in_part.replace(level == 0);
         let content = self.block_content(block);
+        self.in_part.set(before);
         if level == 0 {
             format!("<h1{id_attr} class=\"sect0{role}\">{title}</h1>\n{content}")
         } else {
@@ -1354,6 +1369,12 @@ impl Html5<'_> {
         let role = self.role(block).map_or(String::new(), |r| format!(" {r}"));
         let title = self.title_div(self.title(block));
         let content = self.block_content(block);
+        if style == Some("partintro")
+            && (!self.in_part.get() || self.doc_attr("doctype") != Some("book"))
+        {
+            // only the first block of a part of a book can be its introduction
+            return String::new();
+        }
         if style == Some("abstract") {
             return format!(
                 "<div{id} class=\"quoteblock abstract{role}\">\n{title}<blockquote>\n{content}\n</blockquote>\n</div>"
