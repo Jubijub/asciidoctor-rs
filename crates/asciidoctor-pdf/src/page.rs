@@ -51,6 +51,35 @@ pub enum Op {
         h: f32,
         uri: Rc<str>,
     },
+    /// A raster image (PNG, JPEG, GIF, WebP), its top left corner at `(x, y)`.
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        data: Rc<Vec<u8>>,
+    },
+}
+
+/// The size in pixels of a raster image krilla can read, if it is one.
+pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
+    load_image(data).map(|image| image.size())
+}
+
+fn load_image(data: &[u8]) -> Option<krilla::image::Image> {
+    use krilla::image::Image;
+    let bytes: krilla::Data = data.to_vec().into();
+    if data.starts_with(b"\x89PNG") {
+        Image::from_png(bytes, true).ok()
+    } else if data.starts_with(&[0xFF, 0xD8]) {
+        Image::from_jpeg(bytes, true).ok()
+    } else if data.starts_with(b"GIF8") {
+        Image::from_gif(bytes, true).ok()
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        Image::from_webp(bytes, true).ok()
+    } else {
+        None
+    }
 }
 
 /// A page and what is drawn on it.
@@ -251,6 +280,17 @@ impl Pages {
                             }));
                             surface.draw_path(&path);
                             surface.set_stroke(None);
+                        }
+                        Op::Image { x, y, w, h, data } => {
+                            let (Some(image), Some(size)) =
+                                (load_image(data), krilla::geom::Size::from_wh(*w, *h))
+                            else {
+                                continue;
+                            };
+                            surface
+                                .push_transform(&krilla::geom::Transform::from_translate(*x, *y));
+                            surface.draw_image(image, size);
+                            surface.pop();
                         }
                         Op::Link { x, y, w, h, uri } => {
                             if let Some(rect) = Rect::from_xywh(*x, *y, w.max(0.01), h.max(0.01)) {

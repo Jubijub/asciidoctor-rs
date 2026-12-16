@@ -94,6 +94,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         sections: Vec::new(),
         body_start: 0,
         titles: Default::default(),
+        highlighter: None,
     };
     layout.document(&doc);
     layout.footers();
@@ -133,6 +134,9 @@ struct Layout<'a> {
     sections: Vec<SectionEntry>,
     /// The title (or reference text) of each id, for cross references without text.
     titles: std::collections::HashMap<String, Vec<Inline>>,
+    /// The highlighter, loaded with the first source block that needs it (`None` inside: it
+    /// couldn't load).
+    highlighter: Option<Option<asciidoctor::highlight::Highlighter>>,
     /// The index of the first page of the body (after the title page and the table of
     /// contents of a book), where page numbers start.
     body_start: usize,
@@ -920,9 +924,16 @@ impl Layout<'_> {
         let Content::Inlines(inlines) = &block.content else {
             return;
         };
-        let before = std::mem::replace(&mut self.keep_newlines, true);
-        let rich = self.rich(inlines, &base);
-        self.keep_newlines = before;
+        let highlighted = self.highlight(block, inlines, &base);
+        let rich = match &highlighted {
+            Some((rich, _)) => rich.clone(),
+            None => {
+                let before = std::mem::replace(&mut self.keep_newlines, true);
+                let rich = self.rich(inlines, &base);
+                self.keep_newlines = before;
+                rich
+            }
+        };
         let padding = expand_box(self.theme.get("code_padding"), [11.0; 4]);
         let border_width = self.num("code_border_width").unwrap_or(0.75);
         let start = {
@@ -941,7 +952,10 @@ impl Layout<'_> {
         let x = self.x + padding[3];
         self.draw_text(&laid, x);
         self.y += padding[2];
-        let fill = self.color("code_background_color");
+        let fill = match &highlighted {
+            Some((_, Some(background))) => Some(*background),
+            _ => self.color("code_background_color"),
+        };
         let stroke = self
             .color("code_border_color")
             .filter(|_| border_width > 0.0)
@@ -949,6 +963,115 @@ impl Layout<'_> {
         let (x, w) = (self.x, self.width);
         self.end_box(start, x, w, fill, stroke, None);
         self.space(self.block_margin());
+    }
+
+    /// A source block highlighted with giallo (`:source-highlighter: shiki`): its text with the
+    /// colours of the tokens, the callouts after their lines; and the background of the
+    /// highlighting theme if the document chose one (`shiki-theme`). `None` when it isn't
+    /// highlighted.
+    fn highlight(
+        &mut self,
+        block: &Block,
+        inlines: &[Inline],
+        base: &Base,
+    ) -> Option<(Rich, Option<Rgb>)> {
+        if !matches!(
+            self.doc_attr("source-highlighter"),
+            Some("shiki" | "giallo")
+        ) {
+            return None;
+        }
+        let source = match block.style.as_deref() {
+            Some("source") => true,
+            None => {
+                block.metadata.attr("$2").is_some()
+                    || (block
+                        .delimiter
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with('-'))
+                        && self.doc_attr("source-language").is_some())
+            }
+            _ => false,
+        };
+        if !source {
+            return None;
+        }
+        let lang = block
+            .delimiter
+            .as_deref()
+            .and_then(|d| d.strip_prefix("```"))
+            .map(|f| f.split(',').next().unwrap_or_default().trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .or_else(|| block.metadata.attr("language").map(str::to_owned))
+            .or_else(|| block.metadata.attr("$2").map(str::to_owned))
+            .or_else(|| self.doc_attr("source-language").map(str::to_owned));
+        // the lines, and the callouts at the end of each
+        let mut lines: Vec<(String, Vec<&Inline>)> = vec![(String::new(), Vec::new())];
+        for inline in inlines {
+            match inline {
+                Inline::Text {
+                    value, raw: false, ..
+                } => {
+                    let value = asciidoc_parser::subs::unmark(value);
+                    for (k, part) in value.split('\n').enumerate() {
+                        if k > 0 {
+                            lines.push((String::new(), Vec::new()));
+                        }
+                        lines.last_mut()?.0.push_str(part);
+                    }
+                }
+                Inline::Callout { .. } => lines.last_mut()?.1.push(inline),
+                _ => return None,
+            }
+        }
+        if self.highlighter.is_none() {
+            self.highlighter = Some(asciidoctor::highlight::Highlighter::new());
+        }
+        let docdir = self.doc_attr("docdir").unwrap_or(".").to_owned();
+        let chosen = self.doc_attr("shiki-theme").map(str::to_owned);
+        let highlighter = self.highlighter.as_mut()?.as_mut()?;
+        let theme = match chosen.as_deref() {
+            Some(t) if t.ends_with(".json") => highlighter
+                .add_theme_file(&std::path::Path::new(&docdir).join(t))
+                .ok(),
+            Some(t) if highlighter.has_theme(&t.to_lowercase()) => Some(t.to_lowercase()),
+            _ => None,
+        }
+        .unwrap_or_else(|| asciidoctor::highlight::DEFAULT_THEME.to_owned());
+        let code: Vec<&str> = lines.iter().map(|(l, _)| l.as_str()).collect();
+        let tokens = highlighter.tokens(&code.join("\n"), lang.as_deref(), &theme)?;
+        let mut rich = Rich::default();
+        for (k, ((_, callouts), line)) in lines.iter().zip(&tokens.lines).enumerate() {
+            if k > 0 {
+                rich.push("\n", None);
+            }
+            for token in line {
+                rich.push(
+                    &token.text,
+                    Some(Style {
+                        color: Some(token.color),
+                        bold: token.bold.then_some(true),
+                        italic: token.italic.then_some(true),
+                        underline: token.underline,
+                        ..Default::default()
+                    }),
+                );
+            }
+            for callout in callouts {
+                if let Inline::Callout { number, .. } = callout {
+                    rich.push(" ", None);
+                    let style = Style {
+                        family: self.str("conum_font_family").map(str::to_owned),
+                        color: self.color("conum_font_color"),
+                        ..Default::default()
+                    };
+                    rich.push(&circled(number.parse().unwrap_or(0)), Some(style));
+                }
+            }
+        }
+        let _ = base;
+        let background = chosen.is_some().then_some(tokens.background);
+        Some((rich, background))
     }
 
     /// An example or sidebar: a box with padding around the content.
@@ -1161,23 +1284,119 @@ impl Layout<'_> {
     }
 
     fn image(&mut self, block: &Block) {
-        // NOTE: images are not drawn yet: their alt text stands for them
-        let alt = block.metadata.attr("alt").unwrap_or_default();
-        let base = self.base("base", None);
-        let mut rich = Rich::default();
-        rich.push(
-            &format!("[{alt}]"),
-            Some(Style {
-                italic: Some(true),
-                ..Default::default()
-            }),
-        );
-        self.text(&rich, &base, 0.0);
+        let target = block.target.as_deref().unwrap_or_default();
+        let data = self.read_image(target, block.metadata.attr("imagesdir"));
+        let size = data.as_ref().and_then(|d| crate::page::image_size(d));
+        let (Some(data), Some((px_w, px_h))) = (data, size) else {
+            // an image that can't be read (or isn't raster) shows its alt text
+            let alt = block.metadata.attr("alt").unwrap_or_default();
+            let base = self.base("base", None);
+            let mut rich = Rich::default();
+            rich.push(
+                &format!("[{alt}]"),
+                Some(Style {
+                    italic: Some(true),
+                    ..Default::default()
+                }),
+            );
+            self.text(&rich, &base, 0.0);
+            if block.title.is_some() {
+                self.space(self.num("caption_margin_inside").unwrap_or(4.0));
+                self.block_title(block);
+            }
+            self.space(self.block_margin());
+            return;
+        };
+        // the width: pdfwidth, scaledwidth, width (in pixels), or the image's own (96 dpi)
+        let ratio = px_h as f32 / px_w.max(1) as f32;
+        let mut width = self
+            .measure(block.metadata.attr("pdfwidth"))
+            .or_else(|| self.measure(block.metadata.attr("scaledwidth")))
+            .or_else(|| {
+                block
+                    .metadata
+                    .attr("width")
+                    .and_then(|w| w.trim_end_matches("px").parse::<f32>().ok())
+                    .map(|w| w * 0.75)
+            })
+            .unwrap_or(px_w as f32 * 0.75);
+        width = width.min(self.width);
+        let mut height = width * ratio;
+        let max_height = self.bottom() - self.margin[0];
+        if height > max_height {
+            height = max_height;
+            width = height / ratio;
+        }
+        self.ensure(height);
+        let align = block
+            .metadata
+            .attr("align")
+            .or(self.str("image_align"))
+            .unwrap_or("left");
+        let x = match align {
+            "center" => self.x + (self.width - width) / 2.0,
+            "right" => self.x + self.width - width,
+            _ => self.x,
+        };
+        self.pages.push(Op::Image {
+            x,
+            y: self.y,
+            w: width,
+            h: height,
+            data: Rc::new(data),
+        });
+        if let Some(link) = block.metadata.attr("link") {
+            self.pages.push(Op::Link {
+                x,
+                y: self.y,
+                w: width,
+                h: height,
+                uri: Rc::from(link),
+            });
+        }
+        self.y += height;
         if block.title.is_some() {
             self.space(self.num("caption_margin_inside").unwrap_or(4.0));
             self.block_title(block);
         }
         self.space(self.block_margin());
+    }
+
+    /// A length of a block attribute: `50%` (of the column), `3in`, `2cm`, `100` (points), or
+    /// `200px` (at 96 dpi).
+    fn measure(&self, value: Option<&str>) -> Option<f32> {
+        let value = value?.trim();
+        if let Some(pct) = value.strip_suffix('%') {
+            return pct.parse::<f32>().ok().map(|p| self.width * p / 100.0);
+        }
+        if let Some(px) = value.strip_suffix("px") {
+            return px.parse::<f32>().ok().map(|p| p * 0.75);
+        }
+        for unit in ["in", "mm", "cm", "pt", "pc"] {
+            if let Some(n) = value.strip_suffix(unit) {
+                return n
+                    .parse::<f64>()
+                    .ok()
+                    .map(|n| crate::theme::to_pt(n, unit) as f32);
+            }
+        }
+        value.parse::<f32>().ok()
+    }
+
+    /// The bytes of a local image: the target in `imagesdir`, from the document's directory.
+    fn read_image(&self, target: &str, imagesdir: Option<&str>) -> Option<Vec<u8>> {
+        if target.contains("://") || target.starts_with("data:") {
+            return None;
+        }
+        let docdir = std::path::PathBuf::from(self.doc_attr("docdir").unwrap_or("."));
+        let path = std::path::Path::new(target);
+        let path = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            let dir = imagesdir.or(self.doc_attr("imagesdir")).unwrap_or_default();
+            docdir.join(dir).join(target)
+        };
+        std::fs::read(path).ok()
     }
 
     // -------------------------------------------------------------------------------------

@@ -35,6 +35,33 @@ pub struct Highlighted {
     pub highlight_style: Option<String>,
 }
 
+/// A token of highlighted code, for converters that don't write HTML (PDF).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Token {
+    pub text: String,
+    /// `RRGGBB`.
+    pub color: [u8; 3],
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+/// The tokens of each line of highlighted code, and the background and text colours of the
+/// theme.
+#[derive(Debug, Clone)]
+pub struct Tokens {
+    pub lines: Vec<Vec<Token>>,
+    pub background: [u8; 3],
+    pub foreground: [u8; 3],
+}
+
+fn rgb(color: &giallo::Color) -> [u8; 3] {
+    let hex = color.as_hex();
+    let v = u32::from_str_radix(hex.trim_start_matches('#').get(..6).unwrap_or("000000"), 16)
+        .unwrap_or(0);
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
 /// The grammars and themes.
 pub struct Highlighter {
     registry: Registry,
@@ -60,6 +87,42 @@ impl Highlighter {
             .add_theme_from_bytes(&bytes)
             .map_err(|e| e.to_string())?;
         Ok(name)
+    }
+
+    /// Highlights `code` as `lang` with one theme, as tokens.
+    pub fn tokens(&self, code: &str, lang: Option<&str>, theme: &str) -> Option<Tokens> {
+        let lang = lang.unwrap_or("plain").to_lowercase();
+        let options =
+            HighlightOptions::new(&lang, ThemeVariant::Single(theme)).fallback_to_plain(true);
+        let highlighted = self.registry.highlight(code, &options).ok()?;
+        let ThemeVariant::Single(compiled) = &highlighted.theme else {
+            return None;
+        };
+        let mut lines: Vec<Vec<Token>> = highlighted
+            .tokens
+            .iter()
+            .map(|tokens| {
+                tokens
+                    .iter()
+                    .filter_map(|t| match &t.style {
+                        ThemeVariant::Single(style) => Some(Token {
+                            text: t.text.clone(),
+                            color: rgb(&style.foreground),
+                            bold: style.font_style.contains(FontStyle::BOLD),
+                            italic: style.font_style.contains(FontStyle::ITALIC),
+                            underline: style.font_style.contains(FontStyle::UNDERLINE),
+                        }),
+                        ThemeVariant::Dual { .. } => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        lines.truncate(code.split('\n').count());
+        Some(Tokens {
+            lines,
+            background: rgb(&compiled.default_style.background),
+            foreground: rgb(&compiled.default_style.foreground),
+        })
     }
 
     pub fn has_theme(&self, name: &str) -> bool {

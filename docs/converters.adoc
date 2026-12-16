@@ -189,7 +189,13 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   known, with dot leaders and links; the PDF outline has the sections; cross references are
   internal links to their target, with its title when they have no text. Page numbers start at
   the body (after the title page and the table of contents of a book).
-* Not yet: images, source highlighting (giallo, as in HTML), running content other than
+* Images: block images that are PNG, JPEG, GIF or WebP files (`imagesdir`, from the document's
+  directory), sized by `pdfwidth`, `scaledwidth` or `width` (pixels at 96 dpi), else their own
+  size, within the column and the page, aligned (`align`, `image_align`), with their caption
+  below. Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
+  token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
+  the document names it) and the callouts after their lines.
+* Not yet: SVG and remote images, inline images, running content other than
   the page number (headers, `{chapter-title}`...), icons, kbd/mark/button boxes, the table and
   admonition details (cell valign, rowspan, frame and grid, icons), keeping blocks together,
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A, AsciiDoc cells as
