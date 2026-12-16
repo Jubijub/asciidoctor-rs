@@ -207,11 +207,14 @@ impl Html5<'_> {
             self.number_section(block, offset, state);
         }
         if let Some(id) = &block.id {
-            if let Some(title) = &block.title {
-                state
-                    .title_ids
-                    .entry(model::plain_text(title))
-                    .or_insert_with(|| id.clone());
+            // a block is referred to by its reference text, or else its title
+            let text = match (&block.reftext, &block.title) {
+                (Some(reftext), _) if !reftext.is_empty() => Some(reftext.clone()),
+                (_, Some(title)) => Some(model::plain_text(title)),
+                _ => None,
+            };
+            if let Some(text) = text {
+                state.title_ids.entry(text).or_insert_with(|| id.clone());
             }
             state.ids.insert(id.clone());
             let reftext = match (&block.reftext, &block.title) {
@@ -981,7 +984,7 @@ impl Html5<'_> {
                         .delimiter
                         .as_deref()
                         .is_some_and(|d| d.starts_with('-'))
-                        && self.attr(block, "source-language").is_some())
+                        && self.default_source_language(block).is_some())
             }
             _ => false,
         }
@@ -1027,6 +1030,14 @@ impl Html5<'_> {
             Self::id_attr(block),
             self.title_div(self.captioned_title(block)),
         )
+    }
+
+    /// `source-language`, which in compat mode `language` gives (`save_attributes`).
+    fn default_source_language<'a>(&'a self, block: &'a Block) -> Option<&'a str> {
+        self.attr(block, "source-language").or_else(|| {
+            self.doc_attr("compat-mode")
+                .and_then(|_| self.doc_attr("language"))
+        })
     }
 
     /// The `<pre>` of a source block with a syntax highlighter (`SyntaxHighlighter#format`), or
@@ -1285,7 +1296,7 @@ impl Html5<'_> {
             .metadata
             .attr("language")
             .or_else(|| block.metadata.attr("$2"))
-            .or_else(|| self.attr(block, "source-language"))
+            .or_else(|| self.default_source_language(block))
     }
 
     fn literal(&self, block: &Block) -> String {
@@ -2236,7 +2247,8 @@ impl Html5<'_> {
         ));
         result.extend(self.list_title(block));
         let items = Self::items(block);
-        let has_text = |item: &ListItem| item.principal.as_ref().is_some_and(|p| !p.is_empty());
+        // `dd.text?`: it has text, even if the substitutions leave nothing of it
+        let has_text = |item: &ListItem| item.principal.is_some();
         let dd = |result: &mut Vec<String>, item: &ListItem| {
             if has_text(item) {
                 result.push(format!("<p>{}</p>", self.item_text(item)));
