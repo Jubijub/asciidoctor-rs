@@ -1853,10 +1853,10 @@ impl Html5<'_> {
                 format!("<div class=\"content\">{}</div>", self.blocks(&doc.blocks))
             }
             CellContent::Literal(text) => {
-                format!(
-                    "<div class=\"literal\"><pre>{}</pre></div>",
-                    self.inlines(text)
-                )
+                let before = self.verbatim.replace(true);
+                let text = self.inlines(text);
+                self.verbatim.set(before);
+                format!("<div class=\"literal\"><pre>{text}</pre></div>")
             }
             CellContent::Paragraphs(paragraphs) => {
                 if head {

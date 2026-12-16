@@ -1853,7 +1853,9 @@ impl Lowering<'_> {
                 r.value.push_str(&value);
                 r.first.get_or_insert(first);
                 r.last = Some(last);
-                r.before.get_or_insert(edge(i == 0));
+                // at the start of the text when nothing came before it but references that
+                // gave nothing (`{empty}--`): Asciidoctor substitutes them first
+                r.before.get_or_insert(edge(i == 0 || out.is_empty()));
                 continue;
             }
             if let Some(r) = run.take() {

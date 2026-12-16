@@ -31,6 +31,54 @@ pub struct Options {
     pub path: Option<String>,
 }
 
+/// `Document#fill_datetime_attributes`: `localdate`, `localtime`, `localyear`,
+/// `localdatetime` from now, and `docdate`, `doctime`, `docyear`, `docdatetime` from the
+/// modification time of the input (or now), in the local time zone; both from
+/// `SOURCE_DATE_EPOCH` (in UTC) if it is set. The API's values win; the document may set them.
+fn datetime_attributes(
+    attributes: &mut Attributes,
+    mtime: Option<std::time::SystemTime>,
+    api: &[(String, Option<String>)],
+) {
+    use jiff::{Timestamp, Zoned, tz::TimeZone};
+    let given = |name: &str| {
+        api.iter()
+            .any(|(k, _)| k.trim_end_matches(['@', '!']) == name)
+    };
+    let epoch = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .and_then(|s| Timestamp::from_second(s).ok())
+        .map(|t| t.to_zoned(TimeZone::UTC));
+    let now = epoch.clone().unwrap_or_else(Zoned::now);
+    let input = epoch.clone().unwrap_or_else(|| {
+        mtime
+            .and_then(|m| Timestamp::try_from(m).ok())
+            .map_or_else(|| now.clone(), |t| t.to_zoned(TimeZone::system()))
+    });
+    let time = |z: &Zoned| {
+        let offset = if z.offset().seconds() == 0 {
+            "UTC".to_owned()
+        } else {
+            z.strftime("%z").to_string()
+        };
+        format!("{} {offset}", z.strftime("%T"))
+    };
+    let mut set = |name: &str, value: String| {
+        if !given(name) {
+            attributes.apply_api([(format!("{name}@").as_str(), Some(value.as_str()))]);
+        }
+    };
+    for (prefix, z) in [("local", &now), ("doc", &input)] {
+        let date = z.strftime("%F").to_string();
+        let time = time(z);
+        set(&format!("{prefix}year"), z.year().to_string());
+        set(&format!("{prefix}datetime"), format!("{date} {time}"));
+        set(&format!("{prefix}date"), date);
+        set(&format!("{prefix}time"), time);
+    }
+}
+
 /// Converts an AsciiDoc document to HTML.
 pub fn convert(src: &str, options: &Options) -> String {
     let mut attributes = Attributes::with_defaults();
@@ -78,6 +126,12 @@ pub fn convert(src: &str, options: &Options) -> String {
             ("docfilesuffix", Some(suffix.as_str())),
         ]);
     }
+    let mtime = options
+        .path
+        .as_deref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok());
+    datetime_attributes(&mut attributes, mtime, &options.attributes);
     attributes.apply_api(
         options
             .attributes

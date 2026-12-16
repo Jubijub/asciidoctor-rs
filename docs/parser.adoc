@@ -550,7 +550,8 @@ footnote with that id, or the id).
 * Single-quoted attribute values (`[quote, 'who https://x.org[y]']`) get the normal
   substitutions in the model (`Metadata::substituted`), as Asciidoctor gives them; the ASG keeps
   them as written (the Ruby adapter shows the placeholders of its own inline converter there).
-* `docdate`, `doctime`, `docyear`, `docdatetime`, `localdate`... are not set.
+* `docdate`, `doctime`, `docyear`, `docdatetime`, `localdate`... are set by the converter
+  (`crates/asciidoctor`, with the time zone of the system), not by `Attributes::with_defaults`.
 * A link whose target holds brackets (`link:https://example.org/?q=[a b][text]`) isn't found.
 * A character reference in brackets at the start of a list item (`[&#10004;] done`) is left
   escaped.
