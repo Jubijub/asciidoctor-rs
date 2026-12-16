@@ -1344,7 +1344,10 @@ impl Lowering<'_> {
     /// The columns and cells of a table (`Table#create_columns`, `Table::Cell#initialize`,
     /// `partition_header_footer`).
     fn table(&self, table: &crate::table::Table, metadata: &Metadata, offset: usize) -> Table {
-        let attributes = self
+        // the cells are substituted in order, a counter in one stepping it for the next
+        // (Asciidoctor converts them in order); what they do to the attributes stays in the
+        // table
+        let mut attributes = self
             .attributes
             .map_or_else(crate::Attributes::with_defaults, |a| a.at(offset));
         // without `cols`, the columns are those of the first row, alike
@@ -1388,8 +1391,13 @@ impl Lowering<'_> {
                 } else {
                     source.spec.style.or(column.and_then(|c| c.style))
                 };
-                let content =
-                    self.cell_content(&source.text, style, in_header, &attributes, source.start);
+                let content = self.cell_content(
+                    &source.text,
+                    style,
+                    in_header,
+                    &mut attributes,
+                    source.start,
+                );
                 cells.push(Cell {
                     style,
                     halign: source
@@ -1428,10 +1436,10 @@ impl Lowering<'_> {
         text: &str,
         style: Option<char>,
         in_header: bool,
-        attributes: &crate::Attributes,
+        attributes: &mut crate::Attributes,
         offset: usize,
     ) -> CellContent {
-        let inlines = |text: &str, subs: Subs| -> Vec<Inline> {
+        let mut inlines = |text: &str, subs: Subs| -> Vec<Inline> {
             if text.is_empty() {
                 return Vec::new();
             }
@@ -1441,7 +1449,7 @@ impl Lowering<'_> {
                 compat: attributes.get("compat-mode").is_some(),
                 ..Default::default()
             };
-            let parse = crate::parser::parse_inline_with(text, context, attributes.clone());
+            let parse = crate::parser::parse_inline_on(text, context, attributes);
             self.parsed_inlines(&parse, (offset, offset + text.len()))
         };
         match style {

@@ -814,6 +814,7 @@ impl Layout<'_> {
             "paragraph" => self.paragraph(block),
             "admonition" => self.admonition(block),
             "listing" | "literal" => self.listing(block),
+            "example" if block.metadata.has_option("collapsible") => self.collapsible(block),
             "example" => self.boxed(block, "example"),
             "sidebar" => self.boxed(block, "sidebar"),
             "quote" | "verse" => self.quote(block),
@@ -868,6 +869,31 @@ impl Layout<'_> {
         self.ensure(base.size * 3.0);
         self.text(&rich, &base, 0.0);
         self.space(self.num("caption_margin_inside").unwrap_or(4.0));
+    }
+
+    /// `convert_collapsible`: a caption of `▼` and the title (or `Details`), the content
+    /// indented by the width of the marker, without a box.
+    fn collapsible(&mut self, block: &Block) {
+        let base = self.base("caption", None);
+        let marker = "\u{25bc} ";
+        let mut rich = Rich::plain(marker);
+        match &block.title {
+            Some(title) => {
+                let titled = self.rich(title, &base);
+                append(&mut rich, &titled);
+            }
+            None => rich.push("Details", None),
+        }
+        self.ensure(base.size * 3.0);
+        self.text(&rich, &base, 0.0);
+        self.space(self.num("caption_margin_inside").unwrap_or(4.0));
+        let indent = self.width_of(marker, &base);
+        let (x, width) = (self.x, self.width);
+        self.x += indent;
+        self.width -= indent;
+        self.content(block);
+        (self.x, self.width) = (x, width);
+        self.margin_bottom(self.block_margin());
     }
 
     fn section(&mut self, block: &Block) {

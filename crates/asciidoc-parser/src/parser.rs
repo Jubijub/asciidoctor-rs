@@ -216,6 +216,16 @@ pub(crate) fn parse_inline_with(
     context: inline::Context,
     mut attributes: Attributes,
 ) -> Parse {
+    parse_inline_on(src, context, &mut attributes)
+}
+
+/// [`parse_inline_with`], leaving in `attributes` what the text's references did to them
+/// (`{counter:...}`, `{set:...}`), for text substituted after it.
+pub(crate) fn parse_inline_on(
+    src: &str,
+    context: inline::Context,
+    attributes: &mut Attributes,
+) -> Parse {
     let mut sink = Sink::new(src, []);
     let mut reference_values = HashMap::new();
     sink.start(INLINE_ROOT, 0);

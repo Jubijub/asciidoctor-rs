@@ -401,6 +401,11 @@ The parser resolves each one as it reads the text, with the attributes in effect
 (`attribute-missing: skip`).
 The lowering joins the text around references before applying replacements, and drops a
 line left with only `{set:...}` or `{counter2:...}` references, as Ruby does.
+The text of table cells is substituted when the model is lowered, cell after cell from the
+attributes in effect at the table, so a counter steps from one cell to the next as when
+Asciidoctor converts them; but what the cells do to the attributes stays in the table, where
+Asciidoctor carries it on into the rest of the conversion (a gap: the attributes of the rest
+of the document are fixed when it is parsed).
 A `{set:name!}` (under the default `attribute-undefined: drop-line`) and a missing
 attribute under `attribute-missing: drop-line` drop their whole line, whatever else is on
 it (`CAN` in Ruby, `attributes::DROP_LINE` here); in an attribute entry value, they leave
