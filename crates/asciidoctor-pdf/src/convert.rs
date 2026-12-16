@@ -199,6 +199,16 @@ fn compound(item: &ListItem) -> bool {
     }
 }
 
+/// The icon of an admonition: its set and character, colour, the width of its column and its
+/// size.
+struct AdmonitionIcon {
+    set: &'static str,
+    glyph: char,
+    color: Rgb,
+    width: f32,
+    size: f32,
+}
+
 /// Where the marker of a list item goes.
 #[derive(Clone, Copy)]
 enum Marker {
@@ -1558,7 +1568,14 @@ impl Layout<'_> {
             .iter()
             .flat_map(|l| l.runs.iter().map(|r| r.x + r.width))
             .fold(0.0, f32::max);
-        let label_width = natural.max(self.num("admonition_label_min_width").unwrap_or(0.0));
+        // under `:icons: font`, an icon (`admonition_icon_data`): its column `size` wide, the
+        // icon `scale` of that
+        let icon = self.admonition_icon(block, name);
+        let label_width = match &icon {
+            Some(icon) => icon.width,
+            None => natural,
+        }
+        .max(self.num("admonition_label_min_width").unwrap_or(0.0));
         label_base.align = match self.str("admonition_label_text_align") {
             Some("left") => Alignment::Left,
             Some("right") => Alignment::Right,
@@ -1590,11 +1607,52 @@ impl Layout<'_> {
         } else {
             self.bottom()
         };
-        let label_y = start.y + ((first_bottom - start.y) - label_laid.height()).max(0.0) / 2.0;
         let mut label_ops = crate::page::Pages::new(self.pages.width, self.pages.height);
-        for k in 0..label_laid.lines.len() {
-            let top = label_y + label_laid.lines[..k].iter().map(|l| l.height).sum::<f32>();
-            label_ops.draw_line(&label_laid, k, label_x, top);
+        if let Some(icon) = &icon {
+            // `fit_icon_to_bounds`: no larger than the block, and smaller when the font is
+            // taller than its size; then centred
+            let label_height = first_bottom - start.y;
+            let preferred = icon.size.min(label_height);
+            let mut base = Base {
+                family: icon.set.to_owned(),
+                size: preferred,
+                color: icon.color,
+                bold: false,
+                italic: false,
+                line_height: 1.0,
+                align: Alignment::Start,
+                normalize: false,
+            };
+            let laid = self.lay_out(&Rich::plain(&icon.glyph.to_string()), &base, f32::MAX);
+            let rendered = laid
+                .lines
+                .first()
+                .and_then(|l| l.runs.first())
+                .map(|run| {
+                    let m = self.fonts.metrics(&run.font);
+                    (m.ascender - m.descender) * preferred
+                })
+                .unwrap_or(preferred);
+            let laid = if rendered > preferred {
+                base.size = preferred / rendered * preferred;
+                self.lay_out(&Rich::plain(&icon.glyph.to_string()), &base, f32::MAX)
+            } else {
+                laid
+            };
+            let advance: f32 = laid
+                .lines
+                .first()
+                .map_or(0.0, |l| l.runs.iter().map(|r| r.width).sum());
+            let top = start.y + ((label_height - preferred) / 2.0).max(0.0) - laid.box_offset();
+            if !laid.lines.is_empty() {
+                label_ops.draw_line(&laid, 0, label_x + (label_width - advance) / 2.0, top);
+            }
+        } else {
+            let label_y = start.y + ((first_bottom - start.y) - label_laid.height()).max(0.0) / 2.0;
+            for k in 0..label_laid.lines.len() {
+                let top = label_y + label_laid.lines[..k].iter().map(|l| l.height).sum::<f32>();
+                label_ops.draw_line(&label_laid, k, label_x, top);
+            }
         }
         let ops = std::mem::take(&mut label_ops.pages[0].ops);
         self.pages.pages[start.page].ops.extend(ops);
@@ -1622,6 +1680,48 @@ impl Layout<'_> {
             }
         }
         self.margin_bottom(self.block_margin());
+    }
+
+    /// The icon of an admonition under `:icons: font` (`admonition_icon_data`): the theme's
+    /// `admonition_icon_<type>` (`name`, `stroke_color`, `size`, `scale`) over asciidoctor-pdf's
+    /// `AdmonitionIcons`. `None` without font icons, or with an `icon` of the block's own.
+    fn admonition_icon(&self, block: &Block, name: &str) -> Option<AdmonitionIcon> {
+        if self.doc_attr("icons") != Some("font") || block.metadata.attr("icon").is_some() {
+            return None;
+        }
+        let (default, color) = match name {
+            "caution" => ("fas-fire", [0xBF, 0x34, 0x00]),
+            "important" => ("fas-exclamation-circle", [0xBF, 0x00, 0x00]),
+            "tip" => ("far-lightbulb", [0x11, 0x11, 0x11]),
+            "warning" => ("fas-exclamation-triangle", [0xBF, 0x69, 0x00]),
+            _ => ("fas-info-circle", [0x19, 0x40, 0x7C]),
+        };
+        let theme = match self.theme.get(&format!("admonition_icon_{name}")) {
+            Some(Value::Map(map)) => Some(map),
+            _ => None,
+        };
+        let get = |key: &str| theme.and_then(|m| m.get(key));
+        let icon_name = get("name").and_then(Value::as_str).unwrap_or(default);
+        // a name without a set is one of Font Awesome 4 (`fa-`)
+        let (set, glyph) = crate::icons::prefixed(icon_name)
+            .or_else(|| {
+                let bare = icon_name.strip_prefix("fa-").unwrap_or(icon_name);
+                crate::icons::resolve(bare, None, None)
+            })
+            .or_else(|| crate::icons::prefixed("fas-info-circle"))?;
+        let color = match get("stroke_color") {
+            Some(Value::Color(c)) => to_rgb(c).unwrap_or(color),
+            _ => color,
+        };
+        let width = get("size").and_then(Value::as_f64).unwrap_or(36.0) as f32;
+        let scale = get("scale").and_then(Value::as_f64).unwrap_or(2.0 / 3.0) as f32;
+        Some(AdmonitionIcon {
+            set,
+            glyph,
+            color,
+            width,
+            size: width * scale,
+        })
     }
 
     fn thematic_break(&mut self) {
@@ -2859,6 +2959,51 @@ impl Layout<'_> {
             }
             // not drawn yet: its alt text, as asciidoctor-pdf shows an image it can't find
             // (`convert_inline_image`)
+            Inline::Image {
+                icon: true,
+                target,
+                attributes,
+                alt,
+                ..
+            } => {
+                // `convert_inline_icon`: under `:icons: font`, the icon's character in the font
+                // of its set; else (or when there's no such icon) its alt text, bracketed (an
+                // image icon: its name)
+                let icons = self.doc_attr("icons");
+                let found = (icons == Some("font"))
+                    .then(|| {
+                        crate::icons::resolve(
+                            target,
+                            attributes.get("set").map(String::as_str),
+                            self.doc_attr("icon-set"),
+                        )
+                    })
+                    .flatten();
+                match found {
+                    Some((set, glyph)) => {
+                        let mut s = style.clone();
+                        s.family = Some(set.to_owned());
+                        let size = s.size.unwrap_or(base.size);
+                        match attributes.get("size").map(String::as_str) {
+                            Some("lg") => s.size = Some(size * 1.333),
+                            Some("fw") | None => {}
+                            Some(n) => {
+                                let n: f32 = n.trim_end_matches('x').parse().unwrap_or(1.0);
+                                s.size = Some(size * n);
+                            }
+                        }
+                        rich.push(&glyph.to_string(), Some(s));
+                    }
+                    None if icons.is_some() && icons != Some("font") => {
+                        rich.push(&format!("[{target}]"), styled(style));
+                    }
+                    None => {
+                        rich.push("[", styled(style));
+                        self.inlines(rich, alt, style, base);
+                        rich.push("]", styled(style));
+                    }
+                }
+            }
             Inline::Image { alt: inlines, .. } => {
                 rich.push("[", styled(style));
                 self.inlines(rich, inlines, style, base);

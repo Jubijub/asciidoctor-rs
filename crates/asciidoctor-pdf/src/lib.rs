@@ -5,6 +5,7 @@
 
 pub mod convert;
 pub mod fonts;
+pub mod icons;
 pub mod page;
 pub mod text;
 pub mod theme;

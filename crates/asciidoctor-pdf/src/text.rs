@@ -340,8 +340,9 @@ pub fn lay_out(
         // typographic metrics, with their line gap), then the leading
         // `(line_height - 1) * size`; above the ascender, half the leading and the line gap
         // (`calc_line_metrics`'s `padding_top`, the first line's `initial_gap`)
-        let size = runs.iter().map(|r| r.size).fold(base.size, f32::max);
-        let leading = (base.line_height - 1.0) * size;
+        // the leading is the block's (`calc_line_metrics` at its font size), whatever the
+        // sizes of the text on the line
+        let leading = (base.line_height - 1.0) * base.size;
         let (mut ascent, mut height, mut gap) = normalized.unwrap_or_default();
         for run in &mut runs {
             let m = fonts.metrics(&run.font);

@@ -286,6 +286,10 @@ impl Fonts {
                 }
             }
         }
+        // the icon fonts, under the names of their sets (`fas`, `far`, `fab`)
+        for (set, bytes) in crate::icons::SETS {
+            fonts.register(set, "normal", bytes.to_vec());
+        }
         if let Some(Value::Array(fallbacks)) = theme.get("font_fallbacks") {
             fonts.fallbacks = fallbacks
                 .iter()
