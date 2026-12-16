@@ -33,8 +33,8 @@ require 'asciidoctor'
 require 'asciidoctor/pdf'
 Asciidoctor::LoggerManager.logger = Logger.new(nil)
 Dir.chdir File.dirname(ARGV[1])
-# loaded, then written: safe mode keeps converted files in the document's directory
-doc = Asciidoctor.load_file File.basename(ARGV[1]), safe: :safe, backend: 'pdf', standalone: true,
+# unsafe, as the CLIs are by default; loaded, then written (`doc.write`)
+doc = Asciidoctor.load_file File.basename(ARGV[1]), safe: :unsafe, backend: 'pdf', standalone: true,
   attributes: { 'reproducible' => '' }
 doc.write doc.convert, ARGV[2]
 """

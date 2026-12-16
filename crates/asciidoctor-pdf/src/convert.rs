@@ -97,6 +97,15 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         highlighter: None,
         next_block: false,
         item_next: None,
+        doc_blocks: &doc.blocks,
+        toc_start: None,
+        header_end: doc
+            .header
+            .as_ref()
+            .and_then(|h| h.location)
+            .map(|l| l.1)
+            .or_else(|| doc.blocks.first().and_then(|b| b.location).map(|l| l.0))
+            .unwrap_or(0),
     };
     layout.document(&doc);
     layout.footers();
@@ -150,6 +159,12 @@ struct Layout<'a> {
     next_block: bool,
     /// For the blocks of a list item: whether something follows the item.
     item_next: Option<bool>,
+    /// The blocks of the document, for the table of contents.
+    doc_blocks: &'a [Block],
+    /// Where the table of contents goes, once its room is reserved.
+    toc_start: Option<(usize, f32)>,
+    /// Where the header ends: the attributes there are those the conversion starts with.
+    header_end: usize,
 }
 
 /// A section, for the outline and the table of contents.
@@ -218,6 +233,12 @@ impl Layout<'_> {
 
     fn doc_attr(&self, name: &str) -> Option<&str> {
         self.parse.attributes.get(name, self.parse.source.len() + 1)
+    }
+
+    /// A document attribute as the header leaves it: what Ruby reads before the body's
+    /// attribute entries are played back (the table of contents, for one).
+    fn header_attr(&self, name: &str) -> Option<&str> {
+        self.parse.attributes.get(name, self.header_end)
     }
 
     /// The base style of a category of the theme (`heading_h2`, `code`...), falling back to
@@ -392,36 +413,98 @@ impl Layout<'_> {
             }
         }
         collect_titles(&doc.blocks, &mut self.titles);
-        let toc = self.doc_attr("toc").is_some()
-            && !matches!(self.doc_attr("toc-placement"), Some("macro" | "preamble"))
-            && doc.blocks.iter().any(|b| b.name == "section");
-        let toc_start = toc.then(|| self.allocate_toc(&doc.blocks, book));
+        let has_sections = doc.blocks.iter().any(|b| b.name == "section");
+        let placement = self.toc_placement();
+        if placement == Some("auto") && has_sections {
+            self.toc_start = Some(self.allocate_toc(&doc.blocks, book));
+        }
         if book {
             self.body_start = self.pages.cursor;
         }
         // the first paragraph of the preamble is a lead (`convert_preamble`)
         let first_section = doc.blocks.iter().position(|b| b.name == "section");
         let has_title = doc.header.as_ref().is_some_and(|h| !h.title.is_empty());
-        if has_title
-            && first_section.is_some_and(|n| n > 0)
-            && let Some(first) = doc.blocks.first()
-            && first.name == "paragraph"
-            && first.metadata.roles.is_empty()
-        {
-            let mut lead = first.clone();
-            lead.metadata.roles.push("lead".to_owned());
-            self.next_block = doc.blocks.len() > 1;
-            self.block(&lead);
-            self.blocks_in(&doc.blocks[1..], false, None);
-        } else {
-            self.blocks_in(&doc.blocks, false, None);
+        // a preamble: the blocks before the first section of a document with a title
+        let preamble = first_section.filter(|&n| n > 0 && has_title);
+        let lead = preamble.is_some()
+            && doc
+                .blocks
+                .first()
+                .is_some_and(|first| first.name == "paragraph" && first.metadata.roles.is_empty());
+        match preamble {
+            Some(end) if placement == Some("preamble") => {
+                // the table of contents after the preamble (`convert_preamble`)
+                self.body(&doc.blocks[..end], lead);
+                self.space(self.block_margin());
+                self.toc_start = Some(self.allocate_toc(&doc.blocks, book));
+                self.blocks_in(&doc.blocks[end..], false, None);
+            }
+            _ => self.body(&doc.blocks, lead),
         }
         self.footnotes_section();
-        if let Some(start) = toc_start {
+        if let Some(start) = self.toc_start {
             let end = (self.pages.cursor, self.y);
             self.ink_toc(start, &doc.blocks);
             self.pages.cursor = end.0;
             self.y = end.1;
+        }
+    }
+
+    /// The top blocks of the document, the first one made a lead paragraph.
+    fn body(&mut self, blocks: &[Block], lead: bool) {
+        match blocks.split_first() {
+            Some((first, rest)) if lead => {
+                let mut first = first.clone();
+                first.metadata.roles.push("lead".to_owned());
+                self.next_block = !rest.is_empty();
+                self.block(&first);
+                self.blocks_in(rest, false, None);
+            }
+            _ => self.blocks_in(blocks, false, None),
+        }
+    }
+
+    /// Where the table of contents goes (`auto`, `preamble`, `macro`), as Asciidoctor's
+    /// `save_attributes` works it out from `toc`, `toc-placement` and `toc-position`; `None`
+    /// without `toc`.
+    fn toc_placement(&self) -> Option<&'static str> {
+        let toc = match self.header_attr("toc2") {
+            Some(_) => "left",
+            None => self.header_attr("toc")?,
+        };
+        let placement = self.header_attr("toc-placement").unwrap_or("macro");
+        let position = if placement != "auto" {
+            Some(placement)
+        } else {
+            self.header_attr("toc-position")
+        };
+        let position = match position {
+            Some(p) if !p.is_empty() => p,
+            _ if toc.is_empty() => {
+                return Some(match placement {
+                    "preamble" => "preamble",
+                    "macro" => "macro",
+                    _ => "auto",
+                });
+            }
+            _ => toc,
+        };
+        Some(match position {
+            "preamble" => "preamble",
+            "macro" => "macro",
+            _ => "auto",
+        })
+    }
+
+    /// `toc::[]`: the table of contents here, under `toc-placement: macro`.
+    fn toc_macro(&mut self) {
+        if self.toc_start.is_none()
+            && self.toc_placement() == Some("macro")
+            && self.doc_blocks.iter().any(|b| b.name == "section")
+        {
+            let book = self.parse.doctype == "book";
+            let blocks = self.doc_blocks;
+            self.toc_start = Some(self.allocate_toc(blocks, book));
         }
     }
 
@@ -842,6 +925,7 @@ impl Layout<'_> {
                 }
             }
             "pass" | "stem" => self.listing(block),
+            "toc" => self.toc_macro(),
             "list" => self.list(block),
             "dlist" => self.dlist(block),
             "table" => self.table(block),

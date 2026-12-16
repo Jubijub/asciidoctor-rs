@@ -182,7 +182,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   end), the page number in the footer.
   All 902 `.adoc` of the clones convert (11 s for all of them, with highlighting).
 * Compared with Ruby's asciidoctor-pdf (run from the clone, its gems installed as user gems):
-  `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both,
+  `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both
+  (unsafe, as both CLIs are by default),
   extracts each page's text lines and their positions with pdf-reader, and compares the page
   count, the text of each page and the line positions (differences in `target/compare-pdf/`).
   Over the first 60 documents (2026-12-16): 57 with the same page count, 45 with the same text
@@ -219,7 +220,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    short of a placeholder for the page number (`toc-max-pagenum-digits`), and end with as
    many dot leaders as fit, a no-break space and the page number (`ink_toc_level`).
 ** The doctype is the header's (`Parse::doctype`), as Ruby fixes `doc.doctype` there: a
-   `:doctype: book` further down doesn't make a book.
+   `:doctype: book` further down doesn't make a book. Likewise the table of contents is
+   decided from the attributes as the header leaves them (`toc`, `toc-placement`,
+   `toc-position`, as `save_attributes` combines them): at the top (`auto`), after the
+   preamble (`preamble`), or where `toc::[]` is (`macro`).
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   inline images (shown as their alt text); admonition icons (`:icons: font` draws Font
   Awesome glyphs, which aren't embedded); footnote references as superscripts; the
