@@ -81,6 +81,12 @@ fn datetime_attributes(
 
 /// Converts an AsciiDoc document to HTML.
 pub fn convert(src: &str, options: &Options) -> String {
+    html5::convert(&parse(src, options), options.standalone)
+}
+
+/// Parses a document with the attributes the options give (the API's, the document's file,
+/// dates), its includes resolved: what a converter converts.
+pub fn parse(src: &str, options: &Options) -> asciidoc_parser::Parse {
     let mut attributes = Attributes::with_defaults();
     // what `Document#initialize` sets for the API's `standalone` option
     let mode: Vec<(&str, Option<&str>)> = if options.standalone {
@@ -164,6 +170,5 @@ pub fn convert(src: &str, options: &Options) -> String {
                 |n| n.to_string_lossy().into_owned(),
             ),
     };
-    let parse = parse_document_with_includes(src, attributes, &includes);
-    html5::convert(&parse, options.standalone)
+    parse_document_with_includes(src, attributes, &includes)
 }

@@ -7,6 +7,14 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "asciidoctor-pdf"
+path = "src/main.rs"
+
 [dependencies]
+asciidoc-parser.workspace = true
+asciidoctor = { path = "../asciidoctor" }
+krilla = "0.8"
+parley = { version = "0.14", default-features = false, features = ["std"] }
 saphyr = "0.0"
 serde_json.workspace = true

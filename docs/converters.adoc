@@ -172,8 +172,23 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `theme_loader.rb` does. `scripts/compare-pdf-themes-with-ruby.py` loads the bundled themes and
   those of asciidoctor-pdf's test fixtures with both: 28 of 28 identical. (Prawn isn't needed for
   that; the rest of asciidoctor-pdf needs it, which isn't installed.)
-* Next: fonts (the embedded subsets, the theme's font catalog), the layout engine on parley, PDF
-  output on krilla, then the converter, block by block, following `converter.rb`.
+* The converter (`asciidoctor-pdf` binary): `fonts.rs` registers the theme's font catalog with
+  parley under the theme's family names (the embedded subsets, or files; the PDF base fonts
+  `Helvetica`, `Times-Roman`, `Courier` stand for Noto Sans, Noto Serif and M+ 1mn); `text.rs`
+  lays out styled text with parley; `page.rs` keeps a display list per page and writes it with
+  krilla; `convert.rs` lays out the model block by block with the theme's keys: title (title page
+  for a book), sections (a chapter starts a page), paragraphs, admonitions, listings (with
+  callouts), examples, sidebars, quotes and verses, lists (ordered styles, checklists, callout
+  lists), description lists, tables (column widths, stripes, header), breaks, footnotes (at the
+  end), the page number in the footer.
+  All 902 `.adoc` of the clones convert (6 s for all of them). Prawn isn't installed, so the
+  output isn't compared with Ruby's yet: it was checked by eye, page by page.
+* Not yet: images, the table of contents, section numbers, PDF outline (bookmarks), internal
+  links (cross references), source highlighting (giallo, as in HTML), running content other than
+  the page number (headers, `{chapter-title}`...), icons, kbd/mark/button boxes, the table and
+  admonition details (cell valign, rowspan, frame and grid, icons), keeping blocks together,
+  orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A, AsciiDoc cells as
+  blocks.
 
 == Formatter and linter (later)
 

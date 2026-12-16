@@ -3,4 +3,8 @@
 //!
 //! See `docs/converters.adoc` for the architecture and the decisions behind it.
 
+pub mod convert;
+pub mod fonts;
+pub mod page;
+pub mod text;
 pub mod theme;

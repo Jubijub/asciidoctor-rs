@@ -1,0 +1,262 @@
+//! Pages: what to draw on each page, kept as a display list, then written with krilla once the
+//! document is laid out (so that running content can show the number of pages).
+//!
+//! Coordinates are in points, from the top left corner of the page, as krilla's.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use krilla::Document;
+use krilla::action::LinkAction;
+use krilla::annotation::{Annotation, LinkAnnotation, Target};
+use krilla::color::rgb;
+use krilla::geom::{PathBuilder, Point, Rect};
+use krilla::num::NormalizedF32;
+use krilla::page::PageSettings;
+use krilla::paint::{Fill, Stroke};
+use krilla::text::{Font, GlyphId, KrillaGlyph};
+
+use crate::text::{GlyphRun, Laid, Rgb};
+
+/// Something to draw.
+#[derive(Debug, Clone)]
+pub enum Op {
+    /// A run of glyphs, its baseline at `(x, y)`.
+    Glyphs {
+        x: f32,
+        y: f32,
+        run: GlyphRun,
+        text: Rc<str>,
+    },
+    Rect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        fill: Option<Rgb>,
+        stroke: Option<(Rgb, f32)>,
+    },
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        color: Rgb,
+        width: f32,
+    },
+    Link {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uri: Rc<str>,
+    },
+}
+
+/// A page and what is drawn on it.
+#[derive(Debug, Clone, Default)]
+pub struct Page {
+    pub ops: Vec<Op>,
+}
+
+/// The pages of a document.
+#[derive(Debug, Clone)]
+pub struct Pages {
+    pub width: f32,
+    pub height: f32,
+    pub pages: Vec<Page>,
+}
+
+impl Pages {
+    pub fn new(width: f32, height: f32) -> Pages {
+        Pages {
+            width,
+            height,
+            pages: vec![Page::default()],
+        }
+    }
+
+    pub fn current(&mut self) -> &mut Page {
+        if self.pages.is_empty() {
+            self.pages.push(Page::default());
+        }
+        let last = self.pages.len() - 1;
+        &mut self.pages[last]
+    }
+
+    pub fn push(&mut self, op: Op) {
+        self.current().ops.push(op);
+    }
+
+    /// Draws a line of laid out text, its top at `(x, top)`.
+    pub fn draw_line(&mut self, laid: &Laid, line: usize, x: f32, top: f32) {
+        let line = &laid.lines[line];
+        let baseline = top + line.baseline;
+        for run in &line.runs {
+            let rx = x + run.x;
+            if run.underline || run.strikethrough {
+                let thickness = (run.size / 18.0).max(0.5);
+                let y = if run.underline {
+                    baseline + run.size * 0.12
+                } else {
+                    baseline - run.size * 0.3
+                };
+                self.push(Op::Line {
+                    x1: rx,
+                    y1: y,
+                    x2: rx + run.width,
+                    y2: y,
+                    color: run.brush.color,
+                    width: thickness,
+                });
+            }
+            if let Some(uri) = &run.brush.link {
+                self.push(Op::Link {
+                    x: rx,
+                    y: top,
+                    w: run.width,
+                    h: line.height,
+                    uri: uri.clone(),
+                });
+            }
+            self.push(Op::Glyphs {
+                x: rx,
+                y: baseline,
+                run: run.clone(),
+                text: laid.text.clone(),
+            });
+        }
+    }
+
+    /// Writes the PDF.
+    pub fn render(&self, title: Option<&str>) -> Result<Vec<u8>, String> {
+        let mut document = Document::new();
+        if let Some(title) = title {
+            document.set_metadata(krilla::metadata::Metadata::new().title(title.to_owned()));
+        }
+        let mut fonts: HashMap<(u64, u32), Font> = HashMap::new();
+        for page in &self.pages {
+            let settings =
+                PageSettings::from_wh(self.width, self.height).ok_or("invalid page size")?;
+            let mut pdf_page = document.start_page_with(settings);
+            let mut annotations = Vec::new();
+            {
+                let mut surface = pdf_page.surface();
+                for op in &page.ops {
+                    match op {
+                        Op::Glyphs { x, y, run, text } => {
+                            let key = (run.font.data.id(), run.font.index);
+                            let font = match fonts.get(&key) {
+                                Some(f) => f.clone(),
+                                None => {
+                                    let data: Vec<u8> = run.font.data.data().to_vec();
+                                    let Some(font) = Font::new(data.into(), run.font.index) else {
+                                        continue;
+                                    };
+                                    fonts.insert(key, font.clone());
+                                    font
+                                }
+                            };
+                            let size = run.size;
+                            let glyphs: Vec<KrillaGlyph> = run
+                                .glyphs
+                                .iter()
+                                .enumerate()
+                                .map(|(k, g)| {
+                                    // the offsets are relative to where the glyph would be
+                                    // without them: the advances of those before it
+                                    let pen: f32 = run.glyphs[..k].iter().map(|p| p.advance).sum();
+                                    KrillaGlyph::new(
+                                        GlyphId::new(g.id),
+                                        g.advance / size,
+                                        (g.x - pen) / size,
+                                        g.y / size,
+                                        0.0,
+                                        g.range.clone(),
+                                        None,
+                                    )
+                                })
+                                .collect();
+                            surface.set_fill(Some(fill(run.brush.color)));
+                            surface.draw_glyphs(
+                                Point::from_xy(*x, *y),
+                                &glyphs,
+                                font,
+                                text,
+                                size,
+                                false,
+                            );
+                        }
+                        Op::Rect {
+                            x,
+                            y,
+                            w,
+                            h,
+                            fill: f,
+                            stroke,
+                        } => {
+                            let Some(rect) = Rect::from_xywh(*x, *y, w.max(0.01), h.max(0.01))
+                            else {
+                                continue;
+                            };
+                            let mut path = PathBuilder::new();
+                            path.push_rect(rect);
+                            let Some(path) = path.finish() else { continue };
+                            surface.set_fill(f.map(fill));
+                            surface.set_stroke(stroke.map(|(color, width)| Stroke {
+                                paint: rgb::Color::new(color[0], color[1], color[2]).into(),
+                                width,
+                                ..Default::default()
+                            }));
+                            surface.draw_path(&path);
+                            surface.set_stroke(None);
+                        }
+                        Op::Line {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            color,
+                            width,
+                        } => {
+                            let mut path = PathBuilder::new();
+                            path.move_to(*x1, *y1);
+                            path.line_to(*x2, *y2);
+                            let Some(path) = path.finish() else { continue };
+                            surface.set_fill(None);
+                            surface.set_stroke(Some(Stroke {
+                                paint: rgb::Color::new(color[0], color[1], color[2]).into(),
+                                width: *width,
+                                ..Default::default()
+                            }));
+                            surface.draw_path(&path);
+                            surface.set_stroke(None);
+                        }
+                        Op::Link { x, y, w, h, uri } => {
+                            if let Some(rect) = Rect::from_xywh(*x, *y, w.max(0.01), h.max(0.01)) {
+                                annotations.push((rect, uri.to_string()));
+                            }
+                        }
+                    }
+                }
+                surface.finish();
+            }
+            for (rect, uri) in annotations {
+                pdf_page.add_annotation(Annotation::new_link(
+                    LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into())),
+                    None,
+                ));
+            }
+            pdf_page.finish();
+        }
+        document.finish().map_err(|e| format!("{e:?}"))
+    }
+}
+
+fn fill(color: Rgb) -> Fill {
+    Fill {
+        paint: rgb::Color::new(color[0], color[1], color[2]).into(),
+        opacity: NormalizedF32::ONE,
+        rule: Default::default(),
+    }
+}

@@ -1,0 +1,1472 @@
+//! The converter: the semantic model laid out on pages, block by block, with the keys of the
+//! theme, following asciidoctor-pdf's `converter.rb`.
+//!
+//! The cursor moves down the page; a block that doesn't fit goes on to the next page (text by
+//! line, tables by row). Boxed blocks (listings, sidebars, examples, admonitions, quotes) draw
+//! their box once their content is laid out, on each page it spans.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use asciidoc_parser::ast::SpanVariant;
+use asciidoc_parser::model::{self, Block, CellContent, Content, Inline, ListItem, RefVariant};
+use parley::{Alignment, LayoutContext};
+
+use crate::fonts::Fonts;
+use crate::page::{Op, Pages};
+use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Style};
+use crate::theme::{Color, Theme, Value};
+
+/// How to convert a document to PDF.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// The options of the parse (attributes, base directory, path).
+    pub parse: asciidoctor::Options,
+    /// The theme (`pdf-theme`): a name, or a file ending in `.yml`.
+    pub theme: Option<String>,
+    /// Where themes are (`pdf-themesdir`).
+    pub themes_dir: Option<PathBuf>,
+    /// Where fonts are (`pdf-fontsdir`).
+    pub fonts_dir: Option<PathBuf>,
+}
+
+/// Converts a document to PDF.
+pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
+    let mut parse_options = options.parse.clone();
+    // the traits of asciidoctor-pdf's backend (`init_backend_traits`)
+    for (name, value) in [
+        ("backend", Some("pdf")),
+        ("backend-pdf", Some("")),
+        ("backend-html5", None),
+        ("basebackend", Some("html")),
+        ("filetype", Some("pdf")),
+        ("filetype-pdf", Some("")),
+        ("filetype-html", None),
+        ("outfilesuffix", Some(".pdf")),
+    ] {
+        parse_options
+            .attributes
+            .push((name.to_owned(), value.map(str::to_owned)));
+    }
+    parse_options.standalone = true;
+    let parse = asciidoctor::parse(src, &parse_options);
+    let end = parse.source.len() + 1;
+    let attr = |name: &str| parse.attributes.get(name, end).map(str::to_owned);
+    let theme_name = options.theme.clone().or_else(|| attr("pdf-theme"));
+    let themes_dir = options
+        .themes_dir
+        .clone()
+        .or_else(|| attr("pdf-themesdir").map(PathBuf::from));
+    let theme = match Theme::load(theme_name.as_deref(), themes_dir.as_deref()) {
+        Ok(theme) => theme,
+        Err(e) => {
+            // asciidoctor-pdf logs the error and reverts to the default theme
+            eprintln!(
+                "asciidoctor-pdf: ERROR: could not load PDF theme: {e}; reverting to default theme"
+            );
+            Theme::load(None, None)?
+        }
+    };
+    let fonts_dir = options
+        .fonts_dir
+        .clone()
+        .or_else(|| attr("pdf-fontsdir").map(PathBuf::from));
+    let fonts = Fonts::new(&theme, fonts_dir.as_deref());
+    let doc = model::document(&parse);
+    let (width, height) = page_size(&theme);
+    let margin = expand_box(theme.get("page_margin"), [36.0, 48.24, 48.24, 48.24]);
+    let mut layout = Layout {
+        theme: &theme,
+        parse: &parse,
+        fonts,
+        lcx: LayoutContext::new(),
+        pages: Pages::new(width, height),
+        margin,
+        y: margin[0],
+        x: margin[3],
+        width: width - margin[1] - margin[3],
+        footnotes: Vec::new(),
+        title_page: false,
+        list_depth: 0,
+        keep_newlines: false,
+    };
+    layout.document(&doc);
+    layout.footers();
+    let title = doc
+        .header
+        .as_ref()
+        .map(|h| model::plain_text(&h.title))
+        .filter(|t| !t.is_empty());
+    layout.pages.render(title.as_deref())
+}
+
+struct Layout<'a> {
+    theme: &'a Theme,
+    parse: &'a asciidoc_parser::Parse,
+    fonts: Fonts,
+    lcx: LayoutContext<Brush>,
+    pages: Pages,
+    /// The page margins: top, right, bottom, left.
+    margin: [f32; 4],
+    /// The cursor, from the top of the page.
+    y: f32,
+    /// The left edge and the width of the current column.
+    x: f32,
+    width: f32,
+    /// The footnotes, in order: their text.
+    footnotes: Vec<Rich>,
+    /// Whether the first page is a title page (no running content on it).
+    title_page: bool,
+    list_depth: usize,
+    /// Whether the newlines of the text are line breaks (verbatim text, verses, hard line
+    /// breaks); elsewhere a newline is a space.
+    keep_newlines: bool,
+}
+
+/// Where a box starts, to draw it once its content is laid out.
+struct BoxStart {
+    page: usize,
+    op: usize,
+    y: f32,
+}
+
+impl Layout<'_> {
+    // -------------------------------------------------------------------------------------
+    // The theme
+    // -------------------------------------------------------------------------------------
+
+    fn num(&self, key: &str) -> Option<f32> {
+        self.theme.f64(key).map(|v| v as f32)
+    }
+
+    fn color(&self, key: &str) -> Option<Rgb> {
+        self.theme.color(key).and_then(to_rgb)
+    }
+
+    fn str(&self, key: &str) -> Option<&str> {
+        self.theme.str(key)
+    }
+
+    fn doc_attr(&self, name: &str) -> Option<&str> {
+        self.parse.attributes.get(name, self.parse.source.len() + 1)
+    }
+
+    /// The base style of a category of the theme (`heading_h2`, `code`...), falling back to
+    /// `fallback` (a category) and then to `base`.
+    fn base(&self, category: &str, fallback: Option<&str>) -> Base {
+        let get_num = |k: &str| {
+            self.num(&format!("{category}_{k}"))
+                .or_else(|| fallback.and_then(|f| self.num(&format!("{f}_{k}"))))
+                .or_else(|| self.num(&format!("base_{k}")))
+        };
+        let get_str = |k: &str| {
+            self.str(&format!("{category}_{k}"))
+                .or_else(|| fallback.and_then(|f| self.str(&format!("{f}_{k}"))))
+                .or_else(|| self.str(&format!("base_{k}")))
+                .map(str::to_owned)
+        };
+        let color = self
+            .color(&format!("{category}_font_color"))
+            .or_else(|| fallback.and_then(|f| self.color(&format!("{f}_font_color"))))
+            .or_else(|| self.color("base_font_color"))
+            .unwrap_or([0, 0, 0]);
+        let style = get_str("font_style").unwrap_or_else(|| "normal".to_owned());
+        Base {
+            family: get_str("font_family").unwrap_or_else(|| "Helvetica".to_owned()),
+            size: get_num("font_size").unwrap_or(12.0),
+            color,
+            bold: style.contains("bold"),
+            italic: style.contains("italic"),
+            line_height: get_num("line_height").unwrap_or(1.15),
+            align: alignment(get_str("text_align").as_deref()),
+        }
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Pages and the cursor
+    // -------------------------------------------------------------------------------------
+
+    fn bottom(&self) -> f32 {
+        self.pages.height - self.margin[2]
+    }
+
+    fn at_page_top(&self) -> bool {
+        self.y <= self.margin[0] + 0.01
+    }
+
+    fn new_page(&mut self) {
+        self.pages.pages.push(Default::default());
+        self.y = self.margin[0];
+    }
+
+    /// Moves the cursor down (not at the top of a page, where a margin isn't kept).
+    fn space(&mut self, h: f32) {
+        if h > 0.0 && !self.at_page_top() {
+            self.y = (self.y + h).min(self.bottom());
+        }
+    }
+
+    /// Goes to the next page unless `h` fits on this one.
+    fn ensure(&mut self, h: f32) {
+        if self.y + h > self.bottom() && !self.at_page_top() {
+            self.new_page();
+        }
+    }
+
+    fn lay_out(&mut self, rich: &Rich, base: &Base, width: f32) -> Laid {
+        text::lay_out(&mut self.fonts, &mut self.lcx, rich, base, width.max(1.0))
+    }
+
+    /// Draws laid out text at the cursor, going to the next page between lines as needed.
+    fn draw_text(&mut self, laid: &Laid, x: f32) {
+        for k in 0..laid.lines.len() {
+            let h = laid.lines[k].height;
+            self.ensure(h);
+            self.pages.draw_line(laid, k, x, self.y);
+            self.y += h;
+        }
+    }
+
+    /// Lays out and draws text in the current column, with an indent on the left.
+    fn text(&mut self, rich: &Rich, base: &Base, indent: f32) {
+        let laid = self.lay_out(rich, base, self.width - indent);
+        let x = self.x + indent;
+        self.draw_text(&laid, x);
+    }
+
+    fn begin_box(&self) -> BoxStart {
+        let page = self.pages.pages.len() - 1;
+        BoxStart {
+            page,
+            op: self.pages.pages[page].ops.len(),
+            y: self.y,
+        }
+    }
+
+    /// Draws the box of content laid out since `start`, behind it, on each page it spans.
+    fn end_box(
+        &mut self,
+        start: BoxStart,
+        x: f32,
+        w: f32,
+        fill: Option<Rgb>,
+        stroke: Option<(Rgb, f32)>,
+        left_rule: Option<(Rgb, f32)>,
+    ) {
+        let last = self.pages.pages.len() - 1;
+        for page in start.page..=last {
+            let top = if page == start.page {
+                start.y
+            } else {
+                self.margin[0]
+            };
+            let bottom = if page == last { self.y } else { self.bottom() };
+            if bottom <= top {
+                continue;
+            }
+            let mut ops = Vec::new();
+            if fill.is_some() || stroke.is_some() {
+                ops.push(Op::Rect {
+                    x,
+                    y: top,
+                    w,
+                    h: bottom - top,
+                    fill,
+                    stroke,
+                });
+            }
+            if let Some((color, width)) = left_rule {
+                ops.push(Op::Rect {
+                    x,
+                    y: top,
+                    w: width,
+                    h: bottom - top,
+                    fill: Some(color),
+                    stroke: None,
+                });
+            }
+            let at = if page == start.page { start.op } else { 0 };
+            let page_ops = &mut self.pages.pages[page].ops;
+            for (k, op) in ops.into_iter().enumerate() {
+                page_ops.insert(at + k, op);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------------
+    // The document
+    // -------------------------------------------------------------------------------------
+
+    fn document(&mut self, doc: &model::Document) {
+        let book = self.doc_attr("doctype") == Some("book");
+        if let Some(header) = &doc.header
+            && !header.title.is_empty()
+            && self.doc_attr("notitle").is_none()
+        {
+            if book || self.doc_attr("title-page").is_some() {
+                self.title_page(header);
+            } else {
+                let base = self.base("heading_h1", Some("heading"));
+                let rich = self.rich(&header.title, &base);
+                self.text(
+                    &rich,
+                    &Base {
+                        align: alignment(
+                            self.str("heading_h1_text_align")
+                                .or(self.str("heading_text_align")),
+                        ),
+                        ..base
+                    },
+                    0.0,
+                );
+                self.space(self.num("heading_margin_bottom").unwrap_or(10.8));
+            }
+        }
+        self.blocks(&doc.blocks);
+        self.footnotes_section();
+    }
+
+    /// The title page of a book: the title, the authors and the revision.
+    fn title_page(&mut self, header: &model::Header) {
+        self.title_page = true;
+        let align = alignment(
+            self.str("title_page_text_align")
+                .or(self.str("base_text_align")),
+        );
+        let top = |key: &str, default: f32| -> f32 {
+            match self.theme.get(key) {
+                Some(Value::Str(s)) if s.ends_with('%') => {
+                    s.trim_end_matches('%').parse::<f32>().unwrap_or(default) / 100.0
+                        * (self.pages.height - self.margin[0] - self.margin[2])
+                }
+                Some(v) => v.as_f64().map_or(default, |v| v as f32),
+                None => default,
+            }
+        };
+        self.y = self.margin[0] + top("title_page_title_top", 0.55 * self.pages.height);
+        let mut base = self.base("title_page_title", Some("heading_h1"));
+        base.align = align;
+        let rich = self.rich(&header.title, &base);
+        self.text(&rich, &base, 0.0);
+        if !header.authors.is_empty() {
+            self.space(self.num("title_page_authors_margin_top").unwrap_or(13.0));
+            let mut base = self.base("title_page_authors", None);
+            base.align = align;
+            let names: Vec<String> = header
+                .authors
+                .iter()
+                .filter_map(|a| a.name.clone())
+                .collect();
+            self.text(&Rich::plain(&names.join(", ")), &base, 0.0);
+        }
+        let revision: Vec<String> = [
+            self.doc_attr("revnumber").map(|r| {
+                format!(
+                    "{} {r}",
+                    self.doc_attr("version-label").unwrap_or("Version")
+                )
+            }),
+            self.doc_attr("revdate").map(str::to_owned),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !revision.is_empty() {
+            self.space(self.num("title_page_revision_margin_top").unwrap_or(13.0));
+            let mut base = self.base("title_page_revision", None);
+            base.align = align;
+            self.text(&Rich::plain(&revision.join(", ")), &base, 0.0);
+        }
+        self.new_page();
+    }
+
+    /// The footnotes, at the end of the document.
+    fn footnotes_section(&mut self) {
+        if self.footnotes.is_empty() {
+            return;
+        }
+        let footnotes = std::mem::take(&mut self.footnotes);
+        self.space(self.num("block_margin_bottom").unwrap_or(12.0));
+        let base = self.base("footnotes", None);
+        let color = self
+            .color("footnotes_border_color")
+            .or(self.color("base_border_color"));
+        self.ensure(base.size * 2.0);
+        if let Some(color) = color {
+            self.pages.push(Op::Line {
+                x1: self.x,
+                y1: self.y,
+                x2: self.x + self.width * 0.4,
+                y2: self.y,
+                color,
+                width: 0.5,
+            });
+        }
+        self.y += base.size * 0.6;
+        for (k, note) in footnotes.iter().enumerate() {
+            let mut rich = Rich::plain(&format!("[{}] ", k + 1));
+            let shift = rich.text.len();
+            rich.text.push_str(&note.text);
+            rich.spans.extend(
+                note.spans
+                    .iter()
+                    .map(|(r, s)| (r.start + shift..r.end + shift, s.clone())),
+            );
+            self.text(&rich, &base, 0.0);
+            self.space(self.num("footnotes_item_spacing").unwrap_or(3.0));
+        }
+    }
+
+    /// The running content: the page number in the footer, on each page but the title page.
+    fn footers(&mut self) {
+        let base = self.base("footer", None);
+        let height = self.num("footer_height").unwrap_or(30.0);
+        let padding = expand_box(self.theme.get("footer_padding"), [6.0, 1.0, 0.0, 1.0]);
+        let border = self.color("footer_border_color");
+        let border_width = self.num("footer_border_width").unwrap_or(0.25);
+        let count = self.pages.pages.len();
+        let first = usize::from(self.title_page);
+        for index in first..count {
+            let number = index + 1 - first;
+            let top = self.pages.height - height;
+            let recto = number % 2 == 1;
+            let content = if recto {
+                self.str("footer_recto_right_content")
+                    .or(self.str("footer_recto_left_content"))
+            } else {
+                self.str("footer_verso_left_content")
+                    .or(self.str("footer_verso_right_content"))
+            };
+            let Some(content) = content else { continue };
+            let text = content
+                .replace("{page-number}", &number.to_string())
+                .replace("{page-count}", &(count - first).to_string());
+            let mut base = base.clone();
+            base.align = if recto {
+                Alignment::Right
+            } else {
+                Alignment::Left
+            };
+            let x = self.margin[3] + padding[3];
+            let width =
+                self.pages.width - self.margin[1] - self.margin[3] - padding[1] - padding[3];
+            let laid = self.lay_out(&Rich::plain(&text), &base, width);
+            // drawn on a page of its own, then moved to that page
+            let mut page = crate::page::Pages::new(self.pages.width, self.pages.height);
+            if let Some(color) = border {
+                page.push(Op::Line {
+                    x1: self.margin[3],
+                    y1: top,
+                    x2: self.pages.width - self.margin[1],
+                    y2: top,
+                    color,
+                    width: border_width,
+                });
+            }
+            let mut y = top + padding[0];
+            for k in 0..laid.lines.len() {
+                page.draw_line(&laid, k, x, y);
+                y += laid.lines[k].height;
+            }
+            let ops = std::mem::take(&mut page.pages[0].ops);
+            self.pages.pages[index].ops.extend(ops);
+        }
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Blocks
+    // -------------------------------------------------------------------------------------
+
+    fn blocks(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            self.block(block);
+        }
+    }
+
+    fn block_margin(&self) -> f32 {
+        self.num("block_margin_bottom").unwrap_or(12.0)
+    }
+
+    fn block(&mut self, block: &Block) {
+        match block.name.as_str() {
+            "section" => self.section(block),
+            "heading" => self.heading(block, block.level.unwrap_or(1)),
+            "paragraph" => self.paragraph(block),
+            "admonition" => self.admonition(block),
+            "listing" | "literal" => self.listing(block),
+            "example" => self.boxed(block, "example"),
+            "sidebar" => self.boxed(block, "sidebar"),
+            "quote" | "verse" => self.quote(block),
+            "open" => {
+                self.block_title(block);
+                self.content(block);
+            }
+            "pass" | "stem" => self.listing(block),
+            "list" => self.list(block),
+            "dlist" => self.dlist(block),
+            "table" => self.table(block),
+            "image" => self.image(block),
+            "break" if block.variant.as_deref() == Some("page") => {
+                if !self.at_page_top() {
+                    self.new_page();
+                }
+            }
+            "break" => self.thematic_break(),
+            _ => {}
+        }
+    }
+
+    /// The blocks of a block, or its text for simple content.
+    fn content(&mut self, block: &Block) {
+        match &block.content {
+            Content::Blocks(blocks) => self.blocks(blocks),
+            Content::Inlines(inlines) => {
+                let base = self.base("base", None);
+                let rich = self.rich(inlines, &base);
+                self.text(&rich, &base, 0.0);
+                self.space(self.num("prose_margin_bottom").unwrap_or(12.0));
+            }
+            _ => {}
+        }
+    }
+
+    /// The title of a block, as a caption above it.
+    fn block_title(&mut self, block: &Block) {
+        let Some(title) = &block.title else { return };
+        let base = self.base("caption", None);
+        let mut rich = Rich::default();
+        if let Some(caption) = &block.caption {
+            rich.push(caption, None);
+        }
+        let titled = self.rich(title, &base);
+        append(&mut rich, &titled);
+        self.ensure(base.size * 3.0);
+        self.text(&rich, &base, 0.0);
+        self.space(self.num("caption_margin_inside").unwrap_or(4.0));
+    }
+
+    fn section(&mut self, block: &Block) {
+        let level = block.level.unwrap_or(1);
+        let book = self.doc_attr("doctype") == Some("book");
+        if book && level <= 1 && !self.at_page_top() {
+            // a chapter or part starts a page
+            self.new_page();
+        }
+        self.heading(block, level);
+        self.content(block);
+    }
+
+    fn heading(&mut self, block: &Block, level: usize) {
+        let category = format!("heading_h{}", (level + 1).min(6));
+        let mut base = self.base(&category, Some("heading"));
+        base.align = alignment(
+            self.str(&format!("{category}_text_align"))
+                .or(self.str("heading_text_align")),
+        );
+        let title = block.title.as_deref().unwrap_or_default();
+        let rich = self.rich(title, &base);
+        let laid = self.lay_out(&rich, &base, self.width);
+        let after = self.num("heading_min_height_after").unwrap_or(18.0);
+        self.space(
+            self.num(&format!("{category}_margin_top"))
+                .or(self.num("heading_margin_top"))
+                .unwrap_or(4.8),
+        );
+        self.ensure(laid.height() + after);
+        let x = self.x;
+        self.draw_text(&laid, x);
+        self.space(
+            self.num(&format!("{category}_margin_bottom"))
+                .or(self.num("heading_margin_bottom"))
+                .unwrap_or(10.8),
+        );
+    }
+
+    fn paragraph(&mut self, block: &Block) {
+        self.block_title(block);
+        let lead = block.metadata.roles.iter().any(|r| r == "lead");
+        let base = if lead {
+            let mut base = self.base("base", None);
+            base.size = self.num("role_lead_font_size").unwrap_or(base.size * 1.25);
+            base
+        } else {
+            self.base("base", None)
+        };
+        let Content::Inlines(inlines) = &block.content else {
+            return;
+        };
+        let keep = self.hardbreaks(block);
+        let before = std::mem::replace(&mut self.keep_newlines, keep);
+        let rich = self.rich(inlines, &base);
+        self.keep_newlines = before;
+        self.text(&rich, &base, 0.0);
+        self.space(self.num("prose_margin_bottom").unwrap_or(12.0));
+    }
+
+    /// Whether the lines of a block's text end with hard line breaks (`%hardbreaks`,
+    /// `:hardbreaks-option:`).
+    fn hardbreaks(&self, block: &Block) -> bool {
+        block.metadata.has_option("hardbreaks")
+            || self.doc_attr("hardbreaks-option").is_some()
+            || self.doc_attr("hardbreaks").is_some()
+    }
+
+    fn listing(&mut self, block: &Block) {
+        self.block_title(block);
+        let base = self.base("code", Some("codespan"));
+        let Content::Inlines(inlines) = &block.content else {
+            return;
+        };
+        let before = std::mem::replace(&mut self.keep_newlines, true);
+        let rich = self.rich(inlines, &base);
+        self.keep_newlines = before;
+        let padding = expand_box(self.theme.get("code_padding"), [11.0; 4]);
+        let border_width = self.num("code_border_width").unwrap_or(0.75);
+        let start = {
+            self.ensure(base.size * base.line_height + padding[0] + padding[2]);
+            self.begin_box()
+        };
+        self.y += padding[0];
+        let laid = self.lay_out(
+            &rich,
+            &Base {
+                align: Alignment::Left,
+                ..base
+            },
+            self.width - padding[1] - padding[3],
+        );
+        let x = self.x + padding[3];
+        self.draw_text(&laid, x);
+        self.y += padding[2];
+        let fill = self.color("code_background_color");
+        let stroke = self
+            .color("code_border_color")
+            .filter(|_| border_width > 0.0)
+            .map(|c| (c, border_width));
+        let (x, w) = (self.x, self.width);
+        self.end_box(start, x, w, fill, stroke, None);
+        self.space(self.block_margin());
+    }
+
+    /// An example or sidebar: a box with padding around the content.
+    fn boxed(&mut self, block: &Block, category: &str) {
+        if category == "example" {
+            self.block_title(block);
+        }
+        let padding = expand_box(
+            self.theme.get(&format!("{category}_padding")),
+            [12.0, 12.0, 12.0, 12.0],
+        );
+        let border_width = self.num(&format!("{category}_border_width")).unwrap_or(0.5);
+        self.ensure(30.0);
+        let start = self.begin_box();
+        self.y += padding[0];
+        let (x, width) = (self.x, self.width);
+        self.x += padding[3];
+        self.width -= padding[1] + padding[3];
+        if category == "sidebar"
+            && let Some(title) = &block.title
+        {
+            let mut base = self.base("sidebar_title", Some("heading_h4"));
+            base.align = alignment(self.str("sidebar_title_text_align"));
+            let rich = self.rich(title, &base);
+            self.text(&rich, &base, 0.0);
+            self.space(self.num("heading_margin_bottom").unwrap_or(10.0));
+        }
+        self.content(block);
+        self.trim_trailing_margin(start.y);
+        self.y += padding[2];
+        self.x = x;
+        self.width = width;
+        let fill = self
+            .color(&format!("{category}_background_color"))
+            .filter(|c| *c != [255, 255, 255]);
+        let stroke = self
+            .color(&format!("{category}_border_color"))
+            .filter(|_| border_width > 0.0)
+            .map(|c| (c, border_width));
+        self.end_box(start, x, width, fill, stroke, None);
+        self.space(self.block_margin());
+    }
+
+    /// Takes back the margin after the last block of a box.
+    fn trim_trailing_margin(&mut self, floor: f32) {
+        let margin = self.block_margin();
+        if self.y - margin >= floor && !self.at_page_top() {
+            self.y -= margin;
+        }
+    }
+
+    fn quote(&mut self, block: &Block) {
+        self.block_title(block);
+        let padding = expand_box(self.theme.get("quote_padding"), [3.0, 12.0, 3.0, 14.0]);
+        let rule = self.num("quote_border_left_width").unwrap_or(4.0);
+        let rule_color = self
+            .color("quote_border_color")
+            .or(self.color("base_border_color"))
+            .unwrap_or([238, 238, 238]);
+        self.ensure(30.0);
+        let start = self.begin_box();
+        self.y += padding[0];
+        let (x, width) = (self.x, self.width);
+        self.x += padding[3];
+        self.width -= padding[1] + padding[3];
+        let base = self.base("quote", None);
+        let keep = block.name == "verse" || self.hardbreaks(block);
+        let before = std::mem::replace(&mut self.keep_newlines, keep);
+        match &block.content {
+            Content::Inlines(inlines) => {
+                let rich = self.rich(inlines, &base);
+                self.text(&rich, &base, 0.0);
+            }
+            Content::Blocks(blocks) => {
+                for child in blocks {
+                    if child.name == "paragraph"
+                        && let Content::Inlines(inlines) = &child.content
+                    {
+                        let rich = self.rich(inlines, &base);
+                        self.text(&rich, &base, 0.0);
+                        self.space(self.num("prose_margin_bottom").unwrap_or(12.0));
+                    } else {
+                        self.block(child);
+                    }
+                }
+                self.trim_trailing_margin(start.y);
+            }
+            _ => {}
+        }
+        self.keep_newlines = before;
+        let attribution = block.metadata.attr("attribution");
+        let citetitle = block.metadata.attr("citetitle");
+        if attribution.is_some() || citetitle.is_some() {
+            let cite = self.base("quote_cite", None);
+            let text = match (attribution, citetitle) {
+                (Some(a), Some(c)) => format!("\u{2014} {a}, {c}"),
+                (Some(a), None) => format!("\u{2014} {a}"),
+                (None, Some(c)) => format!("\u{2014} {c}"),
+                (None, None) => String::new(),
+            };
+            self.space(4.0);
+            self.text(&Rich::plain(&text), &cite, 0.0);
+        }
+        self.y += padding[2];
+        self.x = x;
+        self.width = width;
+        self.end_box(start, x, width, None, None, Some((rule_color, rule)));
+        self.space(self.block_margin());
+    }
+
+    fn admonition(&mut self, block: &Block) {
+        let name = block.variant.as_deref().unwrap_or("note");
+        let label = block
+            .caption
+            .clone()
+            .or_else(|| self.doc_attr(&format!("{name}-caption")).map(str::to_owned))
+            .unwrap_or_else(|| name.to_uppercase());
+        let label = match self.str("admonition_label_text_transform") {
+            Some("uppercase") => label.to_uppercase(),
+            Some("lowercase") => label.to_lowercase(),
+            _ => label,
+        };
+        let mut label_base = self.base("admonition_label", None);
+        label_base.align = Alignment::Left;
+        let padding = expand_box(self.theme.get("admonition_padding"), [4.0, 12.0, 4.0, 12.0]);
+        // the label's own width, then laid out again centred in its column
+        let natural = self
+            .lay_out(&Rich::plain(&label), &label_base, self.width)
+            .lines
+            .iter()
+            .flat_map(|l| l.runs.iter().map(|r| r.x + r.width))
+            .fold(0.0, f32::max);
+        let label_width = natural + padding[3];
+        label_base.align = Alignment::Center;
+        let label_laid = self.lay_out(&Rich::plain(&label), &label_base, label_width);
+        let rule_color = self
+            .color("admonition_column_rule_color")
+            .or(self.color("base_border_color"))
+            .unwrap_or([238, 238, 238]);
+        let rule_width = self.num("admonition_column_rule_width").unwrap_or(0.5);
+        self.ensure(label_laid.height() + padding[0] + padding[2]);
+        let top = self.y;
+        let page = self.pages.pages.len();
+        // the label, in its column
+        self.pages
+            .draw_line(&label_laid, 0, self.x, top + padding[0]);
+        let (x, width) = (self.x, self.width);
+        self.x += label_width + padding[1];
+        self.width -= label_width + padding[1];
+        self.y += padding[0];
+        if let Some(title) = &block.title {
+            let base = self.base("admonition_title", Some("base"));
+            let mut rich = self.rich(title, &base);
+            for (_, s) in &mut rich.spans {
+                s.bold = Some(true);
+            }
+            if rich.spans.is_empty() {
+                let len = rich.text.len();
+                rich.spans.push((
+                    0..len,
+                    Style {
+                        bold: Some(true),
+                        ..Default::default()
+                    },
+                ));
+            }
+            self.text(&rich, &base, 0.0);
+            self.space(4.0);
+        }
+        self.content(block);
+        self.trim_trailing_margin(top);
+        self.y += padding[2];
+        let rule_x = x + label_width + padding[1] / 2.0;
+        if self.pages.pages.len() == page {
+            self.pages.push(Op::Line {
+                x1: rule_x,
+                y1: top,
+                x2: rule_x,
+                y2: self.y,
+                color: rule_color,
+                width: rule_width,
+            });
+        }
+        self.x = x;
+        self.width = width;
+        self.space(self.block_margin());
+    }
+
+    fn thematic_break(&mut self) {
+        let padding = expand_box(
+            self.theme.get("thematic_break_padding"),
+            [6.0, 0.0, 6.0, 0.0],
+        );
+        let color = self
+            .color("thematic_break_border_color")
+            .unwrap_or([238, 238, 238]);
+        let width = self.num("thematic_break_border_width").unwrap_or(0.5);
+        self.ensure(padding[0] + padding[2] + width);
+        self.y += padding[0];
+        self.pages.push(Op::Line {
+            x1: self.x,
+            y1: self.y,
+            x2: self.x + self.width,
+            y2: self.y,
+            color,
+            width,
+        });
+        self.y += padding[2];
+        self.space(self.block_margin());
+    }
+
+    fn image(&mut self, block: &Block) {
+        // NOTE: images are not drawn yet: their alt text stands for them
+        let alt = block.metadata.attr("alt").unwrap_or_default();
+        let base = self.base("base", None);
+        let mut rich = Rich::default();
+        rich.push(
+            &format!("[{alt}]"),
+            Some(Style {
+                italic: Some(true),
+                ..Default::default()
+            }),
+        );
+        self.text(&rich, &base, 0.0);
+        if block.title.is_some() {
+            self.space(self.num("caption_margin_inside").unwrap_or(4.0));
+            self.block_title(block);
+        }
+        self.space(self.block_margin());
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Lists
+    // -------------------------------------------------------------------------------------
+
+    fn list(&mut self, block: &Block) {
+        self.block_title(block);
+        let Content::Items(items) = &block.content else {
+            return;
+        };
+        let indent = self.num("list_indent").unwrap_or(30.0);
+        let spacing = self.num("list_item_spacing").unwrap_or(6.0);
+        let base = self.base("base", None);
+        let ordered = block.variant.as_deref() == Some("ordered");
+        let callout = block.variant.as_deref() == Some("callout");
+        let start = block
+            .metadata
+            .attr("start")
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(1);
+        let style = block
+            .style
+            .clone()
+            .unwrap_or_else(|| marker_style(block.marker.as_deref().unwrap_or(".")));
+        self.list_depth += 1;
+        for (k, item) in items.iter().enumerate() {
+            let marker = if callout {
+                circled(k + 1)
+            } else if ordered {
+                format!("{}.", list_number(start + k as i64, &style))
+            } else if item.metadata.attr("checkbox").is_some() {
+                if item.metadata.attr("checked").is_some() {
+                    "\u{2611}".to_owned()
+                } else {
+                    "\u{2610}".to_owned()
+                }
+            } else {
+                ["\u{2022}", "\u{25e6}", "\u{25aa}"][(self.list_depth - 1) % 3].to_owned()
+            };
+            let mut marker_base = base.clone();
+            if callout {
+                marker_base.family = self
+                    .str("conum_font_family")
+                    .unwrap_or(&base.family)
+                    .to_owned();
+                marker_base.color = self.color("conum_font_color").unwrap_or(base.color);
+            }
+            self.item(item, &marker, indent, &base, &marker_base);
+            if k + 1 < items.len() {
+                self.space(spacing);
+            }
+        }
+        self.list_depth -= 1;
+        self.space(self.block_margin());
+    }
+
+    /// An item: its marker in the indent, its text and blocks beside it.
+    fn item(
+        &mut self,
+        item: &ListItem,
+        marker: &str,
+        indent: f32,
+        base: &Base,
+        marker_base: &Base,
+    ) {
+        let text = item
+            .principal
+            .as_deref()
+            .map(|p| self.rich(p, base))
+            .unwrap_or_default();
+        let laid = self.lay_out(&text, base, self.width - indent);
+        let mut marker_base = marker_base.clone();
+        marker_base.align = Alignment::Right;
+        let marker_laid =
+            self.lay_out(&Rich::plain(marker), &marker_base, indent - base.size * 0.4);
+        let first = laid.lines.first().map_or(base.size, |l| l.height);
+        self.ensure(first);
+        if !marker_laid.lines.is_empty() {
+            self.pages.draw_line(&marker_laid, 0, self.x, self.y);
+        }
+        let x = self.x + indent;
+        self.draw_text(&laid, x);
+        if !item.blocks.is_empty() {
+            self.space(self.num("list_item_spacing").unwrap_or(6.0));
+            let (x, width) = (self.x, self.width);
+            self.x += indent;
+            self.width -= indent;
+            self.blocks(&item.blocks);
+            self.trim_trailing_margin(0.0);
+            self.x = x;
+            self.width = width;
+        }
+    }
+
+    fn dlist(&mut self, block: &Block) {
+        self.block_title(block);
+        let Content::Items(items) = &block.content else {
+            return;
+        };
+        let base = self.base("base", None);
+        let indent = self
+            .num("description_list_description_indent")
+            .unwrap_or(15.0);
+        let term_spacing = self.num("description_list_term_spacing").unwrap_or(3.0);
+        for (k, item) in items.iter().enumerate() {
+            for term in &item.terms {
+                let mut rich = self.rich(term, &base);
+                let bold = self
+                    .str("description_list_term_font_style")
+                    .is_some_and(|s| s.contains("bold"));
+                if bold {
+                    let len = rich.text.len();
+                    rich.spans.insert(
+                        0,
+                        (
+                            0..len,
+                            Style {
+                                bold: Some(true),
+                                ..Default::default()
+                            },
+                        ),
+                    );
+                }
+                self.ensure(base.size * 3.0);
+                self.text(&rich, &base, 0.0);
+            }
+            self.space(term_spacing);
+            if let Some(principal) = &item.principal {
+                let rich = self.rich(principal, &base);
+                self.text(&rich, &base, indent);
+            }
+            if !item.blocks.is_empty() {
+                self.space(self.num("list_item_spacing").unwrap_or(6.0));
+                let (x, width) = (self.x, self.width);
+                self.x += indent;
+                self.width -= indent;
+                self.blocks(&item.blocks);
+                self.trim_trailing_margin(0.0);
+                self.x = x;
+                self.width = width;
+            }
+            if k + 1 < items.len() {
+                self.space(self.num("list_item_spacing").unwrap_or(6.0));
+            }
+        }
+        self.space(self.block_margin());
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Tables
+    // -------------------------------------------------------------------------------------
+
+    fn table(&mut self, block: &Block) {
+        self.block_title(block);
+        let Content::Table(table) = &block.content else {
+            return;
+        };
+        let padding = expand_box(self.theme.get("table_cell_padding"), [3.0; 4]);
+        let grid = self
+            .color("table_grid_color")
+            .or(self.color("table_border_color"))
+            .unwrap_or([221, 221, 221]);
+        let grid_width = self.num("table_grid_width").unwrap_or(0.5);
+        let pcwidth: f32 = block
+            .metadata
+            .attr("tablepcwidth")
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(100.0);
+        let total = self.width * pcwidth / 100.0;
+        let widths: Vec<f32> = table
+            .columns
+            .iter()
+            .map(|c| {
+                total
+                    * c.pcwidth
+                        .parse::<f32>()
+                        .unwrap_or(100.0 / table.columns.len() as f32)
+                    / 100.0
+            })
+            .collect();
+        let stripe = self.color("table_body_stripe_background_color");
+        let rows: Vec<(&[model::Cell], bool)> = table
+            .head
+            .iter()
+            .map(|r| (r.as_slice(), true))
+            .chain(table.body.iter().map(|r| (r.as_slice(), false)))
+            .chain(table.foot.iter().map(|r| (r.as_slice(), false)))
+            .collect();
+        for (r, (row, head)) in rows.iter().enumerate() {
+            // the cells, laid out in their columns
+            let mut col = 0;
+            let mut laid_cells = Vec::new();
+            for cell in row.iter() {
+                let span = cell.colspan.unwrap_or(1);
+                let width: f32 = widths[col.min(widths.len())..(col + span).min(widths.len())]
+                    .iter()
+                    .sum();
+                let x: f32 = widths[..col.min(widths.len())].iter().sum();
+                let mut base = self.base("base", None);
+                if *head || cell.style == Some('h') {
+                    base.bold = true;
+                }
+                base.align = match cell.halign {
+                    "center" => Alignment::Center,
+                    "right" => Alignment::Right,
+                    _ => Alignment::Left,
+                };
+                let rich = self.cell_rich(cell, &base);
+                let laid = self.lay_out(&rich, &base, width - padding[1] - padding[3]);
+                laid_cells.push((x, width, laid));
+                col += span;
+            }
+            let height = laid_cells
+                .iter()
+                .map(|(_, _, l)| l.height())
+                .fold(0.0, f32::max)
+                + padding[0]
+                + padding[2];
+            self.ensure(height);
+            let top = self.y;
+            let striped = !head && stripe.is_some() && r % 2 == usize::from(table.head.is_empty());
+            for (x, width, laid) in &laid_cells {
+                let x = self.x + x;
+                self.pages.push(Op::Rect {
+                    x,
+                    y: top,
+                    w: *width,
+                    h: height,
+                    fill: if striped { stripe } else { None },
+                    stroke: Some((grid, grid_width)),
+                });
+                let mut y = top + padding[0];
+                for k in 0..laid.lines.len() {
+                    self.pages.draw_line(laid, k, x + padding[3], y);
+                    y += laid.lines[k].height;
+                }
+            }
+            self.y = top + height;
+        }
+        self.space(self.block_margin());
+    }
+
+    /// The text of a cell (the paragraphs of an AsciiDoc cell, as text).
+    fn cell_rich(&mut self, cell: &model::Cell, base: &Base) -> Rich {
+        let mut rich = Rich::default();
+        match &cell.content {
+            CellContent::Text(inlines) => {
+                let r = self.rich(inlines, base);
+                append(&mut rich, &r);
+            }
+            CellContent::Literal(inlines) => {
+                let before = std::mem::replace(&mut self.keep_newlines, true);
+                let r = self.rich(inlines, base);
+                self.keep_newlines = before;
+                append(&mut rich, &r);
+            }
+            CellContent::Paragraphs(paragraphs) => {
+                for (k, p) in paragraphs.iter().enumerate() {
+                    if k > 0 {
+                        rich.push("\n\n", None);
+                    }
+                    let r = self.rich(p, base);
+                    append(&mut rich, &r);
+                }
+            }
+            CellContent::Document(doc) => {
+                for (k, b) in doc.blocks.iter().enumerate() {
+                    if k > 0 {
+                        rich.push("\n\n", None);
+                    }
+                    if let Content::Inlines(inlines) = &b.content {
+                        let r = self.rich(inlines, base);
+                        append(&mut rich, &r);
+                    }
+                }
+            }
+        }
+        rich
+    }
+
+    // -------------------------------------------------------------------------------------
+    // Inlines
+    // -------------------------------------------------------------------------------------
+
+    /// The text of inlines, with the styles of their spans.
+    fn rich(&mut self, inlines: &[Inline], base: &Base) -> Rich {
+        let mut rich = Rich::default();
+        self.inlines(&mut rich, inlines, &Style::default(), base);
+        rich
+    }
+
+    fn inlines(&mut self, rich: &mut Rich, inlines: &[Inline], style: &Style, base: &Base) {
+        for inline in inlines {
+            self.inline(rich, inline, style, base);
+        }
+    }
+
+    fn inline(&mut self, rich: &mut Rich, inline: &Inline, style: &Style, base: &Base) {
+        let styled = |s: &Style| (s != &Style::default()).then(|| s.clone());
+        match inline {
+            Inline::Text { value, raw, .. } => {
+                let value = asciidoc_parser::subs::unmark(value);
+                let mut value = if *raw {
+                    asciidoc_parser::subs::decode_references(&value)
+                } else {
+                    value
+                };
+                if !self.keep_newlines {
+                    // the line break after a hard line break is the break
+                    if rich.text.ends_with('\u{2028}') && value.starts_with('\n') {
+                        value.remove(0);
+                    }
+                    value = value.replace('\n', " ");
+                }
+                rich.push(&value, styled(style));
+            }
+            Inline::Span {
+                variant, inlines, ..
+            } => {
+                let mut s = style.clone();
+                match variant {
+                    SpanVariant::Strong => s.bold = Some(true),
+                    SpanVariant::Emphasis => s.italic = Some(true),
+                    SpanVariant::Code => {
+                        s.family = self
+                            .str("codespan_font_family")
+                            .map(str::to_owned)
+                            .or(s.family);
+                        s.color = self.color("codespan_font_color").or(s.color);
+                    }
+                    SpanVariant::Superscript | SpanVariant::Subscript => {
+                        s.size = Some(base.size * 0.75);
+                    }
+                    SpanVariant::DoubleQuoted => {
+                        rich.push("\u{201c}", styled(style));
+                        self.inlines(rich, inlines, &s, base);
+                        rich.push("\u{201d}", styled(style));
+                        return;
+                    }
+                    SpanVariant::SingleQuoted => {
+                        rich.push("\u{2018}", styled(style));
+                        self.inlines(rich, inlines, &s, base);
+                        rich.push("\u{2019}", styled(style));
+                        return;
+                    }
+                    SpanVariant::Mark => {}
+                }
+                self.inlines(rich, inlines, &s, base);
+            }
+            Inline::Ref {
+                variant,
+                target,
+                inlines,
+                ..
+            } => {
+                let mut s = style.clone();
+                s.color = self.color("link_font_color").or(s.color);
+                if *variant == RefVariant::Link {
+                    s.link = Some(Rc::from(target.as_str()));
+                }
+                if inlines.is_empty() {
+                    rich.push(&format!("[{target}]"), styled(&s));
+                } else {
+                    self.inlines(rich, inlines, &s, base);
+                }
+            }
+            Inline::Pass { inlines, .. }
+            | Inline::IndexTerm { inlines }
+            | Inline::Image { alt: inlines, .. } => self.inlines(rich, inlines, style, base),
+            Inline::Footnote {
+                inlines, reference, ..
+            } => {
+                let index = if *reference {
+                    self.footnotes.len()
+                } else {
+                    let note = self.rich(inlines, base);
+                    self.footnotes.push(note);
+                    self.footnotes.len()
+                };
+                let mut s = style.clone();
+                s.size = Some(base.size * 0.75);
+                s.color = self.color("link_font_color").or(s.color);
+                rich.push(&format!("[{index}]"), Some(s));
+            }
+            Inline::Kbd { keys, .. } => {
+                let mut s = style.clone();
+                s.family = self.str("kbd_font_family").map(str::to_owned).or(s.family);
+                rich.push(&keys.join("+"), styled(&s));
+            }
+            Inline::Button { inlines } => {
+                let mut s = style.clone();
+                s.bold = Some(true);
+                rich.push("[", styled(&s));
+                self.inlines(rich, inlines, &s, base);
+                rich.push("]", styled(&s));
+            }
+            Inline::Menu { path, .. } => {
+                let mut s = style.clone();
+                s.bold = Some(true);
+                rich.push(&path.join(" \u{203a} "), styled(&s));
+            }
+            Inline::Anchor {
+                id,
+                reftext,
+                bibliography: true,
+                ..
+            } => rich.push(
+                &format!("[{}]", reftext.as_ref().unwrap_or(id)),
+                styled(style),
+            ),
+            Inline::Anchor { .. } => {}
+            Inline::Break { .. } => rich.push("\u{2028}", None),
+            Inline::Callout { number, .. } => {
+                let mut s = style.clone();
+                s.family = self
+                    .str("conum_font_family")
+                    .map(str::to_owned)
+                    .or(s.family);
+                s.color = self.color("conum_font_color").or(s.color);
+                rich.push(&circled(number.parse().unwrap_or(0)), Some(s));
+            }
+        }
+    }
+}
+
+/// Appends rich text.
+fn append(rich: &mut Rich, other: &Rich) {
+    let shift = rich.text.len();
+    rich.text.push_str(&other.text);
+    rich.spans.extend(
+        other
+            .spans
+            .iter()
+            .map(|(r, s)| (r.start + shift..r.end + shift, s.clone())),
+    );
+}
+
+/// A circled number (`conum_glyphs: circled`): ① to ⑳.
+fn circled(n: usize) -> String {
+    match n {
+        1..=20 => char::from_u32(0x2460 + n as u32 - 1)
+            .map(String::from)
+            .unwrap_or_default(),
+        _ => format!("({n})"),
+    }
+}
+
+/// The style an ordered list's marker gives it: `.` (by the number of dots), `1.`, `a.`, `A.`,
+/// `i)`, `I)`.
+fn marker_style(marker: &str) -> String {
+    const DEPTH: [&str; 5] = [
+        "arabic",
+        "loweralpha",
+        "lowerroman",
+        "upperalpha",
+        "upperroman",
+    ];
+    if marker.chars().all(|c| c == '.') {
+        return DEPTH[(marker.len().max(1) - 1) % 5].to_owned();
+    }
+    let first = marker.chars().next().unwrap_or('1');
+    if marker.ends_with(')') {
+        if first.is_ascii_uppercase() {
+            "upperroman"
+        } else {
+            "lowerroman"
+        }
+    } else if first.is_ascii_digit() {
+        "arabic"
+    } else if first.is_ascii_uppercase() {
+        "upperalpha"
+    } else {
+        "loweralpha"
+    }
+    .to_owned()
+}
+
+/// The number of an ordered list item in a style.
+fn list_number(n: i64, style: &str) -> String {
+    let alpha = |n: i64, upper: bool| {
+        let mut n = n.max(1);
+        let mut s = Vec::new();
+        while n > 0 {
+            n -= 1;
+            s.push((b'a' + (n % 26) as u8) as char);
+            n /= 26;
+        }
+        let s: String = s.into_iter().rev().collect();
+        if upper { s.to_uppercase() } else { s }
+    };
+    let roman = |n: i64, upper: bool| {
+        const NUMERALS: [(i64, &str); 13] = [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ];
+        let mut n = n.max(1);
+        let mut s = String::new();
+        for (value, numeral) in NUMERALS {
+            while n >= value {
+                s.push_str(numeral);
+                n -= value;
+            }
+        }
+        if upper { s.to_uppercase() } else { s }
+    };
+    match style {
+        "loweralpha" => alpha(n, false),
+        "upperalpha" => alpha(n, true),
+        "lowerroman" => roman(n, false),
+        "upperroman" => roman(n, true),
+        _ => n.to_string(),
+    }
+}
+
+/// The alignment of a `text_align` value.
+fn alignment(value: Option<&str>) -> Alignment {
+    match value {
+        Some("center") => Alignment::Center,
+        Some("right") => Alignment::Right,
+        Some("justify") => Alignment::Justify,
+        _ => Alignment::Left,
+    }
+}
+
+/// A colour of the theme as RGB.
+fn to_rgb(color: &Color) -> Option<Rgb> {
+    match color {
+        Color::Hex(hex) => {
+            let v = u32::from_str_radix(hex, 16).ok()?;
+            Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+        }
+        Color::Cmyk([c, m, y, k]) => {
+            let f = |x: f64| (255.0 * (1.0 - x / 100.0) * (1.0 - k / 100.0)).round() as u8;
+            Some([f(*c), f(*m), f(*y)])
+        }
+        Color::Transparent => None,
+    }
+}
+
+/// A box value (`padding`, `margin`): one value for all sides, two (vertical, horizontal), three
+/// (top, horizontal, bottom) or four (top, right, bottom, left).
+fn expand_box(value: Option<&Value>, default: [f32; 4]) -> [f32; 4] {
+    let num = |v: &Value| v.as_f64().map(|f| f as f32);
+    match value {
+        Some(Value::Array(items)) => {
+            let n: Vec<f32> = items.iter().map(|v| num(v).unwrap_or(0.0)).collect();
+            match n.as_slice() {
+                [a] => [*a; 4],
+                [v, h] => [*v, *h, *v, *h],
+                [t, h, b] => [*t, *h, *b, *h],
+                [t, r, b, l, ..] => [*t, *r, *b, *l],
+                [] => default,
+            }
+        }
+        Some(v) => num(v).map_or(default, |a| [a; 4]),
+        None => default,
+    }
+}
+
+/// The page size of the theme (`page_size`, `page_layout`), in points.
+fn page_size(theme: &Theme) -> (f32, f32) {
+    let (w, h) = match theme.get("page_size") {
+        Some(Value::Array(items)) if items.len() == 2 => (
+            items[0].as_f64().unwrap_or(595.28) as f32,
+            items[1].as_f64().unwrap_or(841.89) as f32,
+        ),
+        Some(Value::Str(name)) => match name.to_uppercase().as_str() {
+            "LETTER" => (612.0, 792.0),
+            "LEGAL" => (612.0, 1008.0),
+            "A3" => (841.89, 1190.55),
+            "A5" => (419.53, 595.28),
+            "A6" => (297.64, 419.53),
+            "EXECUTIVE" => (521.86, 756.0),
+            _ => (595.28, 841.89),
+        },
+        _ => (595.28, 841.89),
+    };
+    if theme.str("page_layout") == Some("landscape") {
+        (h, w)
+    } else {
+        (w, h)
+    }
+}

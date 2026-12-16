@@ -1,0 +1,280 @@
+//! Text layout: styled text broken into lines with parley, as glyph runs ready to draw.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use parley::style::{FontFamily, FontFamilyName, FontStyle, FontWeight, LineHeight, StyleProperty};
+use parley::{Alignment, AlignmentOptions, LayoutContext};
+
+use crate::fonts::Fonts;
+
+/// An RGB colour.
+pub type Rgb = [u8; 3];
+
+/// What parley carries along a run: its colour, and the link it is part of.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Brush {
+    pub color: Rgb,
+    pub link: Option<Rc<str>>,
+}
+
+/// The style of a range of text.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Style {
+    pub family: Option<String>,
+    pub size: Option<f32>,
+    pub color: Option<Rgb>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: bool,
+    pub strikethrough: bool,
+    pub link: Option<Rc<str>>,
+}
+
+/// Text with styled ranges.
+#[derive(Debug, Clone, Default)]
+pub struct Rich {
+    pub text: String,
+    pub spans: Vec<(Range<usize>, Style)>,
+}
+
+impl Rich {
+    pub fn plain(text: &str) -> Rich {
+        Rich {
+            text: text.to_owned(),
+            spans: Vec::new(),
+        }
+    }
+
+    /// Appends text with a style.
+    pub fn push(&mut self, text: &str, style: Option<Style>) {
+        let start = self.text.len();
+        self.text.push_str(text);
+        if let Some(style) = style
+            && !text.is_empty()
+        {
+            self.spans.push((start..self.text.len(), style));
+        }
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
+/// The base style of a text block.
+#[derive(Debug, Clone)]
+pub struct Base {
+    pub family: String,
+    pub size: f32,
+    pub color: Rgb,
+    pub bold: bool,
+    pub italic: bool,
+    /// The line height, relative to the font size.
+    pub line_height: f32,
+    pub align: Alignment,
+}
+
+/// A glyph, positioned in its run.
+#[derive(Debug, Clone)]
+pub struct Glyph {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub advance: f32,
+    pub range: Range<usize>,
+}
+
+/// A run of glyphs of one font, size and brush.
+#[derive(Debug, Clone)]
+pub struct GlyphRun {
+    /// Where the run starts, from the start of the line.
+    pub x: f32,
+    pub font: parley::FontData,
+    pub size: f32,
+    pub brush: Brush,
+    pub glyphs: Vec<Glyph>,
+    pub width: f32,
+    pub underline: bool,
+    pub strikethrough: bool,
+}
+
+/// A line of text.
+#[derive(Debug, Clone)]
+pub struct Line {
+    pub height: f32,
+    /// The baseline, from the top of the line.
+    pub baseline: f32,
+    pub runs: Vec<GlyphRun>,
+}
+
+/// Laid out text: its lines, and the text its glyphs point into.
+#[derive(Debug, Clone)]
+pub struct Laid {
+    pub text: Rc<str>,
+    pub lines: Vec<Line>,
+}
+
+impl Laid {
+    pub fn height(&self) -> f32 {
+        self.lines.iter().map(|l| l.height).sum()
+    }
+}
+
+/// Lays out `rich` text in `width`.
+pub fn lay_out(
+    fonts: &mut Fonts,
+    lcx: &mut LayoutContext<Brush>,
+    rich: &Rich,
+    base: &Base,
+    width: f32,
+) -> Laid {
+    let family_stack = |family: &str, fonts: &Fonts| -> Vec<String> {
+        let mut stack = vec![fonts.family(family)];
+        stack.extend(fonts.fallbacks.iter().cloned());
+        stack
+    };
+    let stack = family_stack(&base.family, fonts);
+    let text = rich.text.as_str();
+    let mut builder = lcx.ranged_builder(&mut fonts.cx, text, 1.0, false);
+    let names: Vec<FontFamilyName> = stack
+        .iter()
+        .map(|f| FontFamilyName::Named(f.clone().into()))
+        .collect();
+    builder.push_default(StyleProperty::FontFamily(FontFamily::List(names.into())));
+    builder.push_default(StyleProperty::FontSize(base.size));
+    builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
+        base.line_height,
+    )));
+    builder.push_default(StyleProperty::Brush(Brush {
+        color: base.color,
+        link: None,
+    }));
+    builder.push_default(StyleProperty::FontWeight(FontWeight::new(if base.bold {
+        700.0
+    } else {
+        400.0
+    })));
+    builder.push_default(StyleProperty::FontStyle(if base.italic {
+        FontStyle::Italic
+    } else {
+        FontStyle::Normal
+    }));
+    for (range, style) in &rich.spans {
+        let range = range.clone();
+        if let Some(family) = &style.family {
+            let names: Vec<FontFamilyName> = std::iter::once(family.clone())
+                .chain(stack.iter().cloned())
+                .map(|f| FontFamilyName::Named(f.into()))
+                .collect();
+            builder.push(
+                StyleProperty::FontFamily(FontFamily::List(names.into())),
+                range.clone(),
+            );
+        }
+        if let Some(size) = style.size {
+            builder.push(StyleProperty::FontSize(size), range.clone());
+        }
+        if style.color.is_some() || style.link.is_some() {
+            builder.push(
+                StyleProperty::Brush(Brush {
+                    color: style.color.unwrap_or(base.color),
+                    link: style.link.clone(),
+                }),
+                range.clone(),
+            );
+        }
+        if let Some(bold) = style.bold {
+            builder.push(
+                StyleProperty::FontWeight(FontWeight::new(if bold { 700.0 } else { 400.0 })),
+                range.clone(),
+            );
+        }
+        if let Some(italic) = style.italic {
+            builder.push(
+                StyleProperty::FontStyle(if italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                }),
+                range.clone(),
+            );
+        }
+        if style.underline {
+            builder.push(StyleProperty::Underline(true), range.clone());
+        }
+        if style.strikethrough {
+            builder.push(StyleProperty::Strikethrough(true), range.clone());
+        }
+    }
+    let mut layout = builder.build(text);
+    layout.set_alignment(base.align, AlignmentOptions::default());
+    layout.break_all_lines(Some(width));
+    let mut lines = Vec::new();
+    let mut top = 0.0;
+    for line in layout.lines() {
+        let metrics = line.metrics();
+        let mut runs: Vec<GlyphRun> = Vec::new();
+        // the clusters of each parley run consumed by the glyph runs before, in visual order
+        let mut consumed: std::collections::HashMap<usize, usize> = Default::default();
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                continue;
+            };
+            let run = glyph_run.run();
+            let style = glyph_run.style();
+            let shaped: Vec<parley::Glyph> = glyph_run.glyphs().collect();
+            // the text range of each glyph, from the clusters that hold them
+            let cursor = consumed.entry(run.index()).or_insert(0);
+            let mut ranges: Vec<Range<usize>> = Vec::with_capacity(shaped.len());
+            for cluster in run.visual_clusters().skip(*cursor) {
+                if ranges.len() >= shaped.len() && !cluster.is_ligature_continuation() {
+                    break;
+                }
+                *cursor += 1;
+                if cluster.is_ligature_continuation() {
+                    if let Some(last) = ranges.last_mut() {
+                        let end = cluster.text_range().end.max(last.end);
+                        last.end = end;
+                    }
+                    continue;
+                }
+                for _ in cluster.glyphs() {
+                    ranges.push(cluster.text_range());
+                }
+            }
+            let mut x = 0.0;
+            let mut glyphs = Vec::with_capacity(shaped.len());
+            for (k, glyph) in shaped.iter().enumerate() {
+                glyphs.push(Glyph {
+                    id: glyph.id,
+                    x: x + glyph.x,
+                    y: glyph.y,
+                    advance: glyph.advance,
+                    range: ranges.get(k).cloned().unwrap_or(0..0),
+                });
+                x += glyph.advance;
+            }
+            runs.push(GlyphRun {
+                x: glyph_run.offset(),
+                font: run.font().clone(),
+                size: run.font_size(),
+                brush: style.brush.clone(),
+                glyphs,
+                width: glyph_run.advance(),
+                underline: style.underline.is_some(),
+                strikethrough: style.strikethrough.is_some(),
+            });
+        }
+        lines.push(Line {
+            height: metrics.line_height,
+            baseline: metrics.baseline - top,
+            runs,
+        });
+        top += metrics.line_height;
+    }
+    Laid {
+        text: Rc::from(text),
+        lines,
+    }
+}
