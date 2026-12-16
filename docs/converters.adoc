@@ -247,9 +247,13 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    its descender (the leading below it may fall off the page); the last line of a box keeps
    the box's bottom padding free (`pad_box`'s `bottom_gutter`); a listing starts on the next
    page unless its caption and first line fit (`arrange_block`: the caption and the box don't
-   count). Lines are at least as high as the base font's in list items, captions and the table
+   count), as do admonitions, examples, quotes and titled open blocks; a list's or a table's
+   caption may be left at the bottom of a page. Lines are at least as high as the base font's in list items, captions and the table
    of contents (`normalize_line_height`), and an empty line has the base font's height.
-** Lists: `%reversed` counts down; an explicit `decimal` style pads below 10 (`01.`);
+** Lists: `lowergreek` counts from α; `unstyled` lists have no marker nor indent,
+   `unnumbered` and `no-bullet` ones no marker and the indent less a marker's width; `none`
+   an empty marker. An item goes to the next page unless its first line fits down to its
+   descender. `%reversed` counts down; an explicit `decimal` style pads below 10 (`01.`);
    `disc`, `circle`, `square` choose the bullet; a checklist item without a checkbox has no
    marker. A `horizontal` description list puts its terms in a column (as wide as the widest,
    at most half the width) and each description beside them; a `qanda` list is numbered, its
@@ -276,7 +280,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   inline images (shown as their alt text); icons of the `fi` and `mdi` sets and image icons;
   the
   character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
-  draws a fallback).
+  draws a fallback, as here, but krilla maps the `.notdef` glyph to a single character, so the
+  others are lost to text extraction).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,
   `asciidoctor::html5::prepare`, gives the ids, numbers and captions). The table of contents is
   laid out once to measure it (`allocate_toc`), then inked once the pages of the sections are

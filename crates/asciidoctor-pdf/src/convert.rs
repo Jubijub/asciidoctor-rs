@@ -1079,6 +1079,10 @@ impl Layout<'_> {
             "sidebar" => self.boxed(block, "sidebar"),
             "quote" | "verse" => self.quote(block),
             "open" => {
+                if block.title.is_some() {
+                    let line = self.base_line();
+                    self.keep_caption(block, line);
+                }
                 self.block_title(block);
                 match &block.content {
                     Content::Blocks(blocks) if block.style.as_deref() != Some("abstract") => {
@@ -1129,6 +1133,22 @@ impl Layout<'_> {
         self.caption(block, true, true);
     }
 
+    /// `arrange_block`: a block starts on the next page unless its caption (the title above it)
+    /// and `first`, the beginning of its content, fit on this one.
+    fn keep_caption(&mut self, block: &Block, first: f32) {
+        let caption = self.caption_height(block);
+        self.ensure(caption + first);
+    }
+
+    /// The fit of a line of the base font: the least a block's content takes.
+    fn base_line(&mut self) -> f32 {
+        let base = self.base("base", None);
+        self.lay_out(&Rich::plain("A"), &base, f32::MAX)
+            .lines
+            .first()
+            .map_or(base.size, |l| l.fit)
+    }
+
     /// The height of the caption of a block above it, with its margins.
     fn caption_height(&mut self, block: &Block) -> f32 {
         let Some(title) = &block.title else {
@@ -1168,7 +1188,8 @@ impl Layout<'_> {
         }
         let titled = self.rich(title, &base);
         append(&mut rich, &titled);
-        self.ensure(base.size * 3.0);
+        // the blocks that keep their caption with their content do so before
+        // (`keep_caption`); a list's or a table's may be left at the bottom of a page
         self.text(&rich, &base, 0.0);
         self.space(if bottom { outside } else { inside });
     }
@@ -1186,7 +1207,6 @@ impl Layout<'_> {
             }
             None => rich.push("Details", None),
         }
-        self.ensure(base.size * 3.0);
         self.text(&rich, &base, 0.0);
         self.space(self.num("caption_margin_inside").unwrap_or(4.0));
         let indent = self.width_of(marker, &base);
@@ -1535,15 +1555,18 @@ impl Layout<'_> {
 
     /// An example or sidebar: a box with padding around the content.
     fn boxed(&mut self, block: &Block, category: &str) {
-        if category == "example" {
-            self.block_title(block);
-        }
         let padding = expand_box(
             self.theme.get(&format!("{category}_padding")),
             [12.0, 12.0, 12.0, 12.0],
         );
+        let line = self.base_line();
+        if category == "example" {
+            self.keep_caption(block, padding[0] + line);
+            self.block_title(block);
+        } else {
+            self.ensure(padding[0] + line);
+        }
         let border_width = self.num(&format!("{category}_border_width")).unwrap_or(0.5);
-        self.ensure(30.0);
         let start = self.begin_box();
         self.y += padding[0];
         let (x, width) = (self.x, self.width);
@@ -1592,14 +1615,15 @@ impl Layout<'_> {
     }
 
     fn quote(&mut self, block: &Block) {
-        self.block_title(block);
         let padding = expand_box(self.theme.get("quote_padding"), [3.0, 12.0, 3.0, 14.0]);
+        let line = self.base_line();
+        self.keep_caption(block, padding[0] + line);
+        self.block_title(block);
         let rule = self.num("quote_border_left_width").unwrap_or(4.0);
         let rule_color = self
             .color("quote_border_color")
             .or(self.color("base_border_color"))
             .unwrap_or([238, 238, 238]);
-        self.ensure(30.0);
         let start = self.begin_box();
         self.y += padding[0];
         let (x, width) = (self.x, self.width);
@@ -2066,7 +2090,7 @@ impl Layout<'_> {
         let Content::Items(items) = &block.content else {
             return;
         };
-        let indent = self.num("list_indent").unwrap_or(30.0);
+        let mut indent = self.num("list_indent").unwrap_or(30.0);
         let callout = block.variant.as_deref() == Some("callout");
         let spacing = callout
             .then(|| self.num("callout_list_item_spacing"))
@@ -2087,6 +2111,22 @@ impl Layout<'_> {
             .map(ruby_to_i)
             .unwrap_or(if reversed { items.len() as i64 } else { 1 });
         let checklist = block.metadata.has_option("checklist");
+        // a list without markers (`convert_list`): no indent when `unstyled`, else less the
+        // width of a marker and an `x`
+        let unmarked = !callout
+            && match block.style.as_deref() {
+                Some("unstyled" | "no-bullet") => true,
+                Some("unnumbered") => ordered,
+                _ => false,
+            };
+        if unmarked {
+            indent = if block.style.as_deref() == Some("unstyled") {
+                0.0
+            } else {
+                let marker = if ordered { "1.x" } else { "\u{2022}x" };
+                (indent - self.width_of(marker, &base)).max(0.0)
+            };
+        }
         let style = block
             .style
             .clone()
@@ -2101,7 +2141,9 @@ impl Layout<'_> {
             self.list_depth += 1;
         }
         for (k, item) in items.iter().enumerate() {
-            let marker = if callout {
+            let marker = if unmarked || (ordered && block.style.as_deref() == Some("none")) {
+                String::new()
+            } else if callout {
                 circled(k + 1)
             } else if ordered {
                 let n = if reversed {
@@ -2225,7 +2267,7 @@ impl Layout<'_> {
         let mut marker_base = marker_base.clone();
         marker_base.align = Alignment::Start;
         let marker_laid = self.lay_out(&Rich::plain(marker), &marker_base, f32::MAX);
-        let first = laid.lines.first().map_or(base.size, |l| l.height);
+        let first = laid.lines.first().map_or(base.size, |l| l.fit);
         self.ensure(first);
         if let Some(marker_line) = marker_laid.lines.first() {
             // in a box of its own at the top of the item
@@ -3600,6 +3642,9 @@ fn list_number(n: i64, style: &str) -> String {
         "upperalpha" => alpha(n, true),
         "lowerroman" => roman(n, false),
         "upperroman" => roman(n, true),
+        // from α, the next code point each time (Ruby's `String#next`)
+        "lowergreek" => char::from_u32(0x3b1 + (n.max(1) - 1) as u32)
+            .map_or_else(|| n.to_string(), String::from),
         _ => n.to_string(),
     }
 }
