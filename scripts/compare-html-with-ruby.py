@@ -55,7 +55,7 @@ def normalize(html):
         body = m.group(1)
         code = int(body[1:], 16) if body.startswith("x") else int(body)
         # keep the references that stand for markup characters
-        return m.group(0) if chr(code) in "<>&\"'" else chr(code)
+        return m.group(0) if chr(code) in "<>&\"" else chr(code)
     return CHAR_REF.sub(decode, html)
 
 

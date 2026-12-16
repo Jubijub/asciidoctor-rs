@@ -937,7 +937,8 @@ impl Lowering<'_> {
                     out.name = name.into();
                     out.form = Some("paragraph");
                     out.content = Content::Blocks(vec![paragraph_of(inlines)]);
-                    out.simple = true;
+                    // a partintro paragraph keeps its paragraph in Asciidoctor
+                    out.simple = style.as_deref() != Some("partintro");
                 } else {
                     let name = match style.as_deref() {
                         Some("source" | "listing") => "listing",
@@ -1756,7 +1757,7 @@ impl Lowering<'_> {
             .collect::<String>()
             .replace(DROP, "");
         // the replacements run before the macros, over the target too
-        subs::replacements(&raw, Edge::Tag, Edge::Tag)
+        subs::replacements(&raw, Edge::Tag, Edge::Tag).replace(subs::AMP, "&")
     }
 
     /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
@@ -2483,6 +2484,10 @@ fn push_text(out: &mut Vec<Inline>, value: Inline) {
 
 /// The text in `values`, markup left out (the text the ASG gives them).
 pub fn plain_text(values: &[Inline]) -> String {
+    plain_text_of(values).replace(subs::AMP, "&")
+}
+
+fn plain_text_of(values: &[Inline]) -> String {
     let mut out = String::new();
     for v in values {
         match v {
@@ -2493,7 +2498,7 @@ pub fn plain_text(values: &[Inline]) -> String {
             | Inline::Footnote { inlines, .. }
             | Inline::IndexTerm { inlines }
             | Inline::Button { inlines }
-            | Inline::Image { alt: inlines, .. } => out.push_str(&plain_text(inlines)),
+            | Inline::Image { alt: inlines, .. } => out.push_str(&plain_text_of(inlines)),
             Inline::Kbd { keys, .. } => out.push_str(&keys.join("+")),
             Inline::Menu { path, .. } => out.push_str(&path.join(" > ")),
             Inline::Anchor {

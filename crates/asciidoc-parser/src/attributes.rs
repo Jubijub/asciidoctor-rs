@@ -67,7 +67,8 @@ impl Attributes {
         let mut attrs = Self::default();
         for (name, value) in [
             ("asciidoctor", ""),
-            ("asciidoctor-version", "2.1.0"),
+            // `Asciidoctor::VERSION` of the clone it follows
+            ("asciidoctor-version", "2.1.0.alpha.0"),
             ("backend", "html5"),
             ("backend-html5", ""),
             ("basebackend", "html"),

@@ -280,7 +280,7 @@ impl Serializer<'_, '_> {
                 let value = if *raw {
                     subs::decode_references(value)
                 } else {
-                    value.clone()
+                    value.replace(subs::AMP, "&")
                 };
                 push_text(out, self.text(&value, *location));
             }

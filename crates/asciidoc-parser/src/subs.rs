@@ -19,6 +19,11 @@ pub enum Edge {
     Tag,
 }
 
+/// Stands in the text for an `&` that HTML must escape although a character reference
+/// follows it: that of `&amp;` (`&amp;sect;` shows `&sect;`) and of an escaped reference
+/// (`\&sect;`). A real reference (`&sect;`) keeps its `&`. The ASG has `&` for it.
+pub const AMP: char = '\u{E002}';
+
 /// Stands for the `<` or `>` of an HTML tag around a text node: no pattern matches it.
 const TAG: char = '\u{E000}';
 
@@ -266,7 +271,9 @@ fn entity(chars: &[char], i: usize) -> Option<(usize, String)> {
     let written: String = chars[amp..=amp + len].iter().collect();
     let total = len + 1 + usize::from(escaped);
     Some(match decoded {
+        Some('&') if !escaped => (total, AMP.to_string()),
         Some(c) if !escaped => (total, c.to_string()),
+        _ if escaped => (total, written.replacen('&', &AMP.to_string(), 1)),
         _ => (total, written),
     })
 }
@@ -539,8 +546,10 @@ mod tests {
     fn escaped_replacements() {
         assert_eq!(
             r("\\(C) a\\--b \\... it\\'s \\-> \\&#169;"),
-            "(C) a--b ... it's -> &#169;"
+            // the `&` of the escaped reference is one HTML escapes
+            "(C) a--b ... it's -> \u{e002}#169;"
         );
+        assert_eq!(r("&amp;sect; &sect;"), "\u{e002}sect; &sect;");
         assert_eq!(r("a \\-- b"), "a -- b");
     }
 

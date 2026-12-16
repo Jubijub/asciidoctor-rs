@@ -87,6 +87,10 @@ menus, anchors, hard line breaks and callouts.
 Anchors and hard line breaks stand in the text as a mark while the replacements run, so the
 replacements see the text around them as one, as before the model existed.
 Text that no `specialchars` substitution escaped is marked raw.
+The `&` of `&amp;` and of an escaped character reference (`\&sect;`) is `subs::AMP` (a private
+character) in the model, so that a converter can tell the text `&sect;` (from `&amp;sect;`), which
+HTML escapes, from the reference `&sect;` written in the source, which Asciidoctor passes through;
+the ASG has `&` for it.
 
 `asg.rs` serializes the model.
 For the nodes the ASG lacks it keeps the text HTML shows, joined to the text around it, as

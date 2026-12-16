@@ -30,6 +30,8 @@ pub fn convert(parse: &Parse, standalone: bool) -> String {
         title_ids: HashMap::new(),
         highlighter: RefCell::new(None),
         highlighted: Cell::new(false),
+        verbatim: Cell::new(false),
+        doc_blocks: Vec::new(),
     };
     html.prepare(&mut doc);
     if standalone {
@@ -72,13 +74,24 @@ struct Html5<'p> {
     highlighter: RefCell<Option<Option<(crate::highlight::Highlighter, crate::highlight::Themes)>>>,
     /// Whether a block was highlighted with giallo, which needs its stylesheet.
     highlighted: Cell<bool>,
+    /// Whether verbatim text is being converted (no `replacements`, so character references
+    /// written in it are escaped).
+    verbatim: Cell<bool>,
+    /// The blocks of the document, for `toc::[]`.
+    doc_blocks: Vec<Block>,
 }
 
 /// The state of the first pass.
 struct Prepare {
     ids: HashSet<String>,
-    /// The number of the last section of each level, by level, and of each part.
-    sectnums: Vec<usize>,
+    /// The next ordinal of a numbered section in each enclosing container
+    /// (`@next_section_ordinal`), innermost last.
+    ordinals: Vec<usize>,
+    /// The number of each enclosing section (`1.2.`, empty when it has none), innermost last.
+    parents: Vec<String>,
+    /// The last appendix letter and chapter number (`appendix-number`, `chapter-number`).
+    appendix: Option<char>,
+    chapter: usize,
     /// The counters of captions (`example-number`, ...).
     counters: HashMap<&'static str, usize>,
     title_ids: HashMap<String, String>,
@@ -112,7 +125,10 @@ impl Html5<'_> {
         );
         let mut state = Prepare {
             ids: HashSet::new(),
-            sectnums: Vec::new(),
+            ordinals: vec![1],
+            parents: Vec::new(),
+            appendix: None,
+            chapter: 0,
             counters: HashMap::new(),
             title_ids: HashMap::new(),
         };
@@ -122,6 +138,7 @@ impl Html5<'_> {
         }
         self.refs = refs;
         self.title_ids = state.title_ids;
+        self.doc_blocks = doc.blocks.clone();
     }
 
     fn prepare_blocks(
@@ -130,9 +147,11 @@ impl Html5<'_> {
         state: &mut Prepare,
         refs: &mut HashMap<String, Option<RefText>>,
     ) {
+        state.ordinals.push(1);
         for block in blocks {
             self.prepare_block(block, state, refs);
         }
+        state.ordinals.pop();
     }
 
     fn prepare_block(
@@ -157,18 +176,9 @@ impl Html5<'_> {
             let title = self.inlines(block.title.as_deref().unwrap_or_default());
             block.id = Some(self.generate_id(&title, offset, &state.ids));
         }
-        if block.name == "section" {
-            let level = block.level.unwrap_or(1);
-            if level >= 1 && self.attr_at("sectnums", offset).is_some() {
-                // the number of the section among the numbered sections of its parent
-                state.sectnums.truncate(level);
-                state.sectnums.resize(level, 0);
-                state.sectnums[level - 1] += 1;
-                let number: String = state.sectnums.iter().map(|n| format!("{n}.")).collect();
-                block.metadata.attributes.insert("sectnum".into(), number);
-            } else if level >= 1 {
-                state.sectnums.truncate(level);
-            }
+        let is_section = block.name == "section";
+        if is_section {
+            self.number_section(block, offset, state);
         }
         if let Some(id) = &block.id {
             if let Some(title) = &block.title {
@@ -217,6 +227,16 @@ impl Html5<'_> {
         }
         match &mut block.content {
             Content::Inlines(inlines) => collect_anchors(inlines, &mut anchors),
+            Content::Blocks(blocks) if is_section => {
+                let sectnum = block
+                    .metadata
+                    .attr("sectnum")
+                    .unwrap_or_default()
+                    .to_owned();
+                state.parents.push(sectnum);
+                self.prepare_blocks(blocks, state, refs);
+                state.parents.pop();
+            }
             Content::Blocks(blocks) => self.prepare_blocks(blocks, state, refs),
             Content::Items(items) => {
                 for item in items {
@@ -259,6 +279,97 @@ impl Html5<'_> {
             state.ids.insert(id.clone());
             refs.entry(id).or_insert(reftext.map(RefText::Written));
         }
+    }
+
+    /// The kind of a section and its number (`Parser.initialize_section`, `assign_numeral`,
+    /// `Section#sectnum`): `sectname` and, if numbered, `sectnum` (`1.2.`, `I.` for a part) in
+    /// its attributes; an appendix gets its caption (`Appendix A: `).
+    fn number_section(&self, block: &mut Block, offset: usize, state: &mut Prepare) {
+        let book = self.attr_at("doctype", offset) == Some("book");
+        let manpage = self.attr_at("doctype", offset) == Some("manpage");
+        let level = block.level.unwrap_or(1);
+        let title = block
+            .title
+            .as_deref()
+            .map(model::plain_text)
+            .unwrap_or_default();
+        let is_level_style =
+            |s: &str| s.len() == 5 && s.starts_with("sect") && s.as_bytes()[4].is_ascii_digit();
+        let (sectname, special) = match block.style.as_deref() {
+            Some("abstract") if book => ("chapter".to_owned(), false),
+            Some(s) if is_level_style(s) => ("section".to_owned(), false),
+            Some(s) => (s.to_owned(), true),
+            None if book => (
+                match level {
+                    0 => "part",
+                    1 => "chapter",
+                    _ => "section",
+                }
+                .to_owned(),
+                false,
+            ),
+            None if manpage && title.eq_ignore_ascii_case("synopsis") => {
+                ("synopsis".to_owned(), true)
+            }
+            None => ("section".to_owned(), false),
+        };
+        let sectnums = self.attr_at("sectnums", offset);
+        // `true`, or for a chapter of a book with `sectnums=all`, numbered as a chapter
+        let numbered: Option<bool> = if special {
+            if sectname == "appendix" {
+                Some(false)
+            } else if sectnums == Some("all") {
+                Some(book && level == 1)
+            } else {
+                None
+            }
+        } else if (sectnums.is_some() && level > 0)
+            || (book && level == 0 && self.attr_at("partnums", offset).is_some())
+        {
+            Some(false)
+        } else {
+            None
+        };
+        block
+            .metadata
+            .attributes
+            .insert("sectname".into(), sectname.clone());
+        let Some(as_chapter) = numbered else {
+            return;
+        };
+        let numeral = if sectname == "appendix" {
+            let letter = match state.appendix {
+                Some(c) => char::from_u32(c as u32 + 1).unwrap_or('A'),
+                None => 'A',
+            };
+            state.appendix = Some(letter);
+            block.caption = Some(match self.attr_at("appendix-caption", offset) {
+                Some(caption) => format!("{caption} {letter}: "),
+                None => format!("{letter}. "),
+            });
+            letter.to_string()
+        } else if sectname == "chapter" || as_chapter {
+            state.chapter += 1;
+            state.chapter.to_string()
+        } else {
+            let ordinal = state.ordinals.last().copied().unwrap_or(1);
+            if let Some(next) = state.ordinals.last_mut() {
+                *next += 1;
+            }
+            if sectname == "part" {
+                int_to_roman(ordinal)
+            } else {
+                ordinal.to_string()
+            }
+        };
+        let parent = match state.parents.last() {
+            Some(parent) if level > 1 => parent.as_str(),
+            _ => "",
+        };
+        block
+            .metadata
+            .attributes
+            .insert("sectnum".into(), format!("{parent}{numeral}."));
     }
 
     /// `Section.generate_id`: the id of a section from its title (as HTML).
@@ -449,7 +560,10 @@ impl Html5<'_> {
     fn outline(&self, blocks: &[Block], toclevels: Option<usize>) -> Option<String> {
         let sections: Vec<&Block> = blocks.iter().filter(|b| b.name == "section").collect();
         let first = sections.first()?;
-        let sectlevel = first.level.unwrap_or(1);
+        // a multipart book's outline starts at the parts
+        let parts =
+            sections.iter().any(|s| s.level == Some(0)) && self.doc_attr("doctype") == Some("book");
+        let sectlevel = if parts { 0 } else { first.level.unwrap_or(1) };
         let toclevels = toclevels.unwrap_or_else(|| {
             self.doc_attr("toclevels")
                 .map_or(2, |t| ruby_to_i(t).max(1) as usize)
@@ -496,9 +610,28 @@ impl Html5<'_> {
     /// The title of a section, with its number.
     fn section_title(&self, section: &Block, sectnumlevels: usize) -> String {
         let title = self.inlines(section.title.as_deref().unwrap_or_default());
+        if let Some(caption) = &section.caption {
+            return format!("{caption}{title}");
+        }
         let level = section.level.unwrap_or(1);
+        let offset = section.location.map_or(0, |l| l.0);
+        let book = self.attr_at("doctype", offset) == Some("book");
+        let signifier = |name: &str| {
+            self.attr_at(name, offset)
+                .map_or(String::new(), |s| format!("{s} "))
+        };
         match section.metadata.attr("sectnum") {
-            Some(number) if level <= sectnumlevels => format!("{number} {title}"),
+            Some(number) if level <= sectnumlevels => match section.metadata.attr("sectname") {
+                Some("chapter") if level < 2 && book => {
+                    format!("{}{number} {title}", signifier("chapter-signifier"))
+                }
+                Some("part") if level < 2 && book => format!(
+                    "{}{}: {title}",
+                    signifier("part-signifier"),
+                    number.trim_end_matches('.')
+                ),
+                _ => format!("{number} {title}"),
+            },
             _ => title,
         }
     }
@@ -529,7 +662,12 @@ impl Html5<'_> {
     /// The content of a block: its blocks, or for simple content its text.
     fn block_content(&self, block: &Block) -> String {
         if matches!(block.name.as_str(), "listing" | "literal" | "pass" | "stem") {
-            return self.block_content_of(block);
+            let before = self
+                .verbatim
+                .replace(matches!(block.name.as_str(), "listing" | "literal"));
+            let out = self.block_content_of(block);
+            self.verbatim.set(before);
+            return out;
         }
         self.with_hardbreaks(block, || self.block_content_of(block))
     }
@@ -632,7 +770,19 @@ impl Html5<'_> {
         let id_attr = Self::id_attr(block);
         if let Some(id) = &block.id {
             if self.attr_at("sectlinks", offset).is_some() {
-                title = format!("<a class=\"link\" href=\"#{id}\">{title}</a>");
+                // `LeadingAnchorsRx`: the anchors at the start of the title stay before the link
+                let mut lead = 0;
+                while let Some(rest) = title[lead..].strip_prefix("<a id=\"")
+                    && let Some(end) = rest.find("\"></a>")
+                    && !rest[..end].contains(['"', '<', '>'])
+                {
+                    lead += 7 + end + 6;
+                }
+                title = format!(
+                    "{}<a class=\"link\" href=\"#{id}\">{}</a>",
+                    &title[..lead],
+                    &title[lead..]
+                );
             }
             match self.attr_at("sectanchors", offset) {
                 Some("after") => title = format!("{title}<a class=\"anchor\" href=\"#{id}\"></a>"),
@@ -1083,6 +1233,9 @@ impl Html5<'_> {
             ("\\$", "\\$")
         };
         let mut equation = self.block_content(block);
+        if style == "asciimath" && equation.contains('\n') {
+            equation = asciimath_breaks(&equation, open, close);
+        }
         if !equation.is_empty() && !(equation.starts_with(open) && equation.ends_with(close)) {
             equation = format!("{open}{equation}{close}");
         }
@@ -1456,10 +1609,34 @@ impl Html5<'_> {
         format!("{head}\n{body}\n</div>\n</div>")
     }
 
-    fn toc_macro(&self, _block: &Block) -> String {
-        // NOTE: `toc::[]` is converted with the document's outline once that is reachable
-        // from here; Asciidoctor only honours it with `toc-placement` set to `macro`.
-        String::new()
+    /// `convert_toc`: the table of contents where `toc::[]` is, with `toc-placement`
+    /// (or `toc`) set to `macro`.
+    fn toc_macro(&self, block: &Block) -> String {
+        let placement = self.toc_settings().map(|(p, _, _)| p);
+        let sectioned = self.doc_blocks.iter().any(|b| b.name == "section");
+        if placement.as_deref() != Some("macro") || !sectioned {
+            return "<!-- toc disabled -->".to_owned();
+        }
+        let (id_attr, title_id_attr) = match &block.id {
+            Some(id) => (format!(" id=\"{id}\""), format!(" id=\"{id}title\"")),
+            None => (" id=\"toc\"".to_owned(), " id=\"toctitle\"".to_owned()),
+        };
+        let title = self
+            .title(block)
+            .unwrap_or_else(|| self.doc_attr("toc-title").unwrap_or_default().to_owned());
+        let levels = block
+            .metadata
+            .attr("levels")
+            .map(|l| ruby_to_i(l).max(0) as usize);
+        let role = self.role(block).unwrap_or_else(|| {
+            self.toc_settings()
+                .and_then(|(_, _, c)| c)
+                .unwrap_or_else(|| "toc".to_owned())
+        });
+        format!(
+            "<div{id_attr} class=\"{role}\">\n<div{title_id_attr} class=\"title\">{title}</div>\n{}\n</div>",
+            self.outline(&self.doc_blocks, levels).unwrap_or_default()
+        )
     }
 
     fn table(&self, block: &Block) -> String {
@@ -1984,10 +2161,12 @@ impl Html5<'_> {
                             }
                             out.push('\n');
                         }
-                        escape_into(out, line);
+                        escape_text_into(out, line);
                     }
-                } else {
+                } else if self.verbatim.get() {
                     escape_into(out, value);
+                } else {
+                    escape_text_into(out, value);
                 }
             }
             Inline::Span {
@@ -2070,13 +2249,14 @@ impl Html5<'_> {
                 name,
                 monospace,
                 inlines,
-                ..
+                location,
             } => {
                 let text = self.inlines(inlines);
+                let offset = location.map_or(0, |l| l.0);
                 let (open, close) = match name.as_deref() {
                     Some("latexmath:") => ("\\(", "\\)"),
                     Some("asciimath:") => ("\\$", "\\$"),
-                    Some("stem:") => match self.doc_attr("stem") {
+                    Some("stem:") => match self.attr_at("stem", offset) {
                         Some("latexmath" | "latex" | "tex") => ("\\(", "\\)"),
                         _ => ("\\$", "\\$"),
                     },
@@ -2377,6 +2557,16 @@ mod document;
 fn collect_anchors(inlines: &[Inline], out: &mut Vec<(String, Option<String>)>) {
     for inline in inlines {
         match inline {
+            // a bibliography entry is referred to as `[reftext]` or `[id]`
+            Inline::Anchor {
+                id,
+                reftext,
+                bibliography: true,
+                ..
+            } => out.push((
+                id.clone(),
+                Some(format!("[{}]", reftext.as_ref().unwrap_or(id))),
+            )),
             Inline::Anchor { id, reftext, .. } => out.push((id.clone(), reftext.clone())),
             Inline::Span { inlines, .. }
             | Inline::Ref { inlines, .. }
@@ -2530,9 +2720,88 @@ fn char_ref_len(chars: &[char]) -> Option<usize> {
         let letters = body.trim_end_matches(|c: char| c.is_ascii_digit());
         letters.len() >= 2
             && body.len() - letters.len() <= 2
-            && letters.chars().all(|c| c.is_ascii_lowercase())
+            && letters.chars().all(|c| c.is_ascii_alphabetic())
     };
     ok.then_some(end + 1)
+}
+
+/// The line breaks of an asciimath equation (`StemBreakRx`: a line ending in `\`, or blank
+/// lines) as separate equations, with a `<br>` for each blank line.
+fn asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
+    let chars: Vec<char> = equation.chars().collect();
+    let mut out = String::with_capacity(equation.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // ` *\\\n(?:\\?\n)*` or `\n\n+`
+        let mut j = i;
+        while chars.get(j) == Some(&' ') {
+            j += 1;
+        }
+        let mut end = None;
+        if chars.get(j) == Some(&'\\') && chars.get(j + 1) == Some(&'\n') {
+            let mut k = j + 2;
+            loop {
+                if chars.get(k) == Some(&'\n') {
+                    k += 1;
+                } else if chars.get(k) == Some(&'\\') && chars.get(k + 1) == Some(&'\n') {
+                    k += 2;
+                } else {
+                    break;
+                }
+            }
+            end = Some(k);
+        } else if chars[i] == '\n' && chars.get(i + 1) == Some(&'\n') {
+            let mut k = i + 2;
+            while chars.get(k) == Some(&'\n') {
+                k += 1;
+            }
+            end = Some(k);
+        }
+        match end {
+            Some(k) => {
+                let lfs = chars[i..k].iter().filter(|&&c| c == '\n').count();
+                out.push_str(close);
+                for _ in 1..lfs {
+                    out.push_str("\n<br>");
+                }
+                out.push('\n');
+                out.push_str(open);
+                i = k;
+            }
+            None => {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// `Helpers.int_to_roman`: `4` is `IV`.
+fn int_to_roman(mut n: usize) -> String {
+    const NUMERALS: [(usize, &str); 13] = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for (value, numeral) in NUMERALS {
+        while n >= value {
+            out.push_str(numeral);
+            n -= value;
+        }
+    }
+    out
 }
 
 /// `String#to_i`: the leading integer, 0 if none.
@@ -2549,11 +2818,33 @@ fn ruby_to_i(s: &str) -> i64 {
 fn escape_into(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
-            '&' => out.push_str("&amp;"),
+            '&' | asciidoc_parser::subs::AMP => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             c => out.push(c),
         }
+    }
+}
+
+/// [`escape_into`], but character references are kept (`&sect;`, `&#10004;`): the
+/// replacements restore those the special characters substitution escaped.
+fn escape_text_into(out: &mut String, text: &str) {
+    if !text.contains('&') {
+        return escape_into(out, text);
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '&'
+            && let Some(len) = char_ref_len(&chars[i..])
+        {
+            out.extend(&chars[i..i + len]);
+            i += len;
+            continue;
+        }
+        let mut buf = [0u8; 4];
+        escape_into(out, chars[i].encode_utf8(&mut buf));
+        i += 1;
     }
 }
 

@@ -98,13 +98,14 @@ stylesheet (giallo can) rather than inline styles?
 === Status (2026-12-16)
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
-`.adoc` of the sibling clones with both and compares the output: 855 of 905 identical embedded,
-809 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+`.adoc` of the sibling clones with both and compares the output: 866 of 905 identical embedded,
+816 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
-sections (generated ids, `sectnums`, `sectlinks`, `sectanchors`), table of contents (`toc`,
-`toc-placement`, `toc-position`), discrete headings, paragraphs (`hardbreaks`), admonitions
+sections (generated ids, numbers as `assign_numeral` gives them: appendices `Appendix A:`,
+chapters and parts of books, `sectnums=all`, `partnums`; `sectlinks`, `sectanchors`), table of
+contents (`toc`, `toc-placement`, `toc-position`, `toc::[]`), discrete headings, paragraphs (`hardbreaks`), admonitions
 (text labels and icons), listings and source blocks (highlighting above), literal, example
 (captions, collapsible), sidebar, open (abstract), quote, verse, pass, stem, lists (checklists,
 ordered list styles, callout lists, description lists: horizontal, qanda), tables (column
@@ -115,8 +116,8 @@ passthroughs.
 
 Not yet:
 
-* special sections (appendix, parts, preface, glossary, bibliography numbering), the man page
-  Name section, the document id and role, `toc::[]`;
+* the man page Name section, the document id and role;
+* attributes on cross references (`window`, `role`);
 * substitutions in single-quoted attribute values (an attribution with a link);
 * `docdate`, `doctime`, `docyear` and the other date attributes;
 * SVG images with `inline` or `interactive`; docinfo files; `linkcss` with a custom stylesheet;
