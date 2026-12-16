@@ -84,7 +84,7 @@ pub fn convert(src: &str, options: &Options) -> String {
     let mut attributes = Attributes::with_defaults();
     // what `Document#initialize` sets for the API's `standalone` option
     let mode: Vec<(&str, Option<&str>)> = if options.standalone {
-        vec![("embedded", None), ("notitle", None)]
+        vec![("embedded", None)]
     } else {
         vec![("embedded", Some(""))]
     };

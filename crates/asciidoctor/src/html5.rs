@@ -34,6 +34,7 @@ pub fn convert(parse: &Parse, standalone: bool) -> String {
         doc_blocks: Vec::new(),
         manname_id: None,
         in_part: Cell::new(false),
+        converted_footnotes: RefCell::new(HashMap::new()),
     };
     html.prepare(&mut doc);
     if standalone {
@@ -85,6 +86,8 @@ struct Html5<'p> {
     manname_id: Option<String>,
     /// Whether the blocks being converted are those of a part (a level-0 section of a book).
     in_part: Cell<bool>,
+    /// The HTML of each footnote converted, by its location.
+    converted_footnotes: RefCell<HashMap<model::Loc, String>>,
 }
 
 /// The state of the first pass.
@@ -2466,8 +2469,24 @@ impl Html5<'_> {
                 reference,
                 unresolved,
                 inlines,
-                ..
-            } => out.push_str(&self.footnote(id.as_deref(), *reference, *unresolved, inlines)),
+                location,
+            } => {
+                // a footnote converted again (a title in the outline and in its section)
+                // keeps its number, as Asciidoctor converts a title once
+                if let Some(loc) = location
+                    && let Some(html) = self.converted_footnotes.borrow().get(loc)
+                {
+                    out.push_str(html);
+                    return;
+                }
+                let html = self.footnote(id.as_deref(), *reference, *unresolved, inlines);
+                if let Some(loc) = location {
+                    self.converted_footnotes
+                        .borrow_mut()
+                        .insert(*loc, html.clone());
+                }
+                out.push_str(&html);
+            }
             Inline::Image {
                 icon,
                 target,

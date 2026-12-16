@@ -99,7 +99,7 @@ stylesheet (giallo can) rather than inline styles?
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
 `.adoc` of the sibling clones with both and compares the output: 890 of 905 identical embedded,
-883 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+889 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
@@ -129,8 +129,8 @@ Not yet:
    reference in an attribute value (`[&#10004;]`); a nested table in an AsciiDoc cell;
    an attribution paragraph with `--` in `data/reference/syntax.adoc`;
 ** `doctime-localtime.adoc` when the two conversions run in different seconds;
-* footnotes are numbered as they are converted, not as they are parsed; a footnote in a title
-  that is converted twice (outline and section) would be counted twice;
+* footnotes are numbered as they are converted, not as they are parsed (a footnote converted
+  twice, in the outline and in its section, keeps its number);
 * section ids, numbers and captions are worked out by a first pass of the converter; the
   linter will want them in the model, with Ruby's id registration order (explicit ids of later
   blocks don't make a generated id unique, as in Ruby);

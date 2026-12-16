@@ -118,9 +118,11 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
                     std::fs::read_to_string(std::path::Path::new(docdir).join(&path)).ok()
                 })
                 .flatten();
-            match read {
-                Some(css) => result.push(format!("<style>\n{css}\n</style>")),
-                None => result.push(format!("<link rel=\"stylesheet\" href=\"{path}\">")),
+            if linkcss {
+                result.push(format!("<link rel=\"stylesheet\" href=\"{path}\">"));
+            } else {
+                // empty when it can't be read, as Asciidoctor (which warns)
+                result.push(format!("<style>\n{}\n</style>", read.unwrap_or_default()));
             }
         }
     }
@@ -271,7 +273,8 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
             result.remove(highlighter_head_index);
         }
     }
-    if attr("stem").is_some() {
+    // read once the content is converted, with the attribute entries of the body
+    if html.parse.attributes.get("stem", usize::MAX).is_some() {
         let eqnums = match attr("eqnums").unwrap_or("none") {
             "" => "AMS",
             v => v,
