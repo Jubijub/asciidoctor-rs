@@ -5,7 +5,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-clones=(asciidoc-lang asciidoc-tck asciidoctor asciidoctor.js asciidoctor.org)
+clones=(asciidoc-lang asciidoc-tck asciidoctor asciidoctor-pdf asciidoctor.js asciidoctor.org)
 
 for name in "${clones[@]}"; do
   dir="$root/$name"

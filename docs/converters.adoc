@@ -156,6 +156,15 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   (text layout), with harfrust (shaping) and hypher (hyphenation).
 * Rejected: headless Chrome, XSL-FO/FOP (Java), Typst as an intermediate, and the HTML-to-PDF
   crates available today (too immature; fulgur to be revisited).
+* Decided 2026-12-16:
+** The reference is asciidoctor-pdf, cloned next to the other clones (`../asciidoctor-pdf`), as
+   Asciidoctor is for HTML.
+** Themes are asciidoctor-pdf's YAML theme files, read as `theme_loader.rb` reads them (`extends`,
+   variables, arithmetic, keys flattened to `heading_h2_font_size`), with its default theme, so
+   existing themes and the `pdf-theme` attributes keep working.
+** The default fonts are embedded in the binary (asciidoctor-pdf's subsets of Noto Serif, Noto
+   Sans, M+ 1mn, Noto Emoji: OFL), so it works with nothing installed; themes can name other font
+   files.
 
 == Formatter and linter (later)
 
