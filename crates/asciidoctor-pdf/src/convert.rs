@@ -16,6 +16,7 @@ use crate::fonts::Fonts;
 use crate::page::{Op, Pages};
 use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Script, Style};
 use crate::theme::{Color, Theme, Value};
+use asciidoctor::html5::ruby_to_i;
 
 /// How to convert a document to PDF.
 #[derive(Debug, Clone, Default)]
@@ -519,7 +520,7 @@ impl Layout<'_> {
     /// The levels of sections in the table of contents (`toclevels`, 2 by default).
     fn toc_levels(&self) -> usize {
         self.doc_attr("toclevels")
-            .and_then(|n| n.parse::<usize>().ok())
+            .map(|n| ruby_to_i(n).max(0) as usize)
             .unwrap_or(2)
             .max(1)
     }
@@ -614,7 +615,7 @@ impl Layout<'_> {
             let bounds = self.width - (x - self.x);
             let digits = self
                 .doc_attr("toc-max-pagenum-digits")
-                .and_then(|d| d.parse::<usize>().ok())
+                .map(|d| ruby_to_i(d).max(0) as usize)
                 .unwrap_or(3);
             let placeholder = self.width_of(&"0".repeat(digits), &base);
             let mut title = title;
@@ -683,7 +684,7 @@ impl Layout<'_> {
         }
         let levels = self
             .doc_attr("outlinelevels")
-            .and_then(|n| n.parse::<usize>().ok())
+            .map(|n| ruby_to_i(n).max(0) as usize)
             .unwrap_or_else(|| self.toc_levels());
         // nodes are built bottom up: a stack of (level, node)
         let mut stack: Vec<(usize, OutlineNode)> = Vec::new();
@@ -1121,7 +1122,7 @@ impl Layout<'_> {
         let level = block.level.unwrap_or(1);
         let sectnumlevels = self
             .doc_attr("sectnumlevels")
-            .and_then(|n| n.parse::<usize>().ok())
+            .map(|n| ruby_to_i(n).max(0) as usize)
             .unwrap_or(3);
         let book = self.parse.doctype == "book";
         let prefix = if let Some(caption) = &block.caption {
@@ -1844,7 +1845,7 @@ impl Layout<'_> {
         let start = block
             .metadata
             .attr("start")
-            .and_then(|s| s.parse::<i64>().ok())
+            .map(ruby_to_i)
             .unwrap_or(if reversed { items.len() as i64 } else { 1 });
         let checklist = block.metadata.has_option("checklist");
         let style = block
@@ -2003,6 +2004,46 @@ impl Layout<'_> {
         }
         if !item.blocks.is_empty() {
             self.item_blocks(&item.blocks, indent, item_next);
+        }
+    }
+
+    /// The style of an HTML element of a passthrough (`<strong>`, `<a href>`...), over `s`.
+    fn apply_tag(&self, s: &mut Style, (name, attributes): &(String, Vec<(String, String)>)) {
+        let attr = |n: &str| {
+            attributes
+                .iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.as_str())
+        };
+        match name.as_str() {
+            "strong" | "button" | "menu" => s.bold = Some(true),
+            "em" => s.italic = Some(true),
+            "code" | "kbd" => {
+                s.family = self
+                    .str("codespan_font_family")
+                    .map(str::to_owned)
+                    .or(s.family.take());
+                if name == "code" {
+                    s.color = self.color("codespan_font_color").or(s.color);
+                }
+            }
+            "del" => s.strikethrough = true,
+            "sup" => s.script = Some(Script::Super),
+            "sub" => s.script = Some(Script::Sub),
+            "a" => {
+                if let Some(href) = attr("href") {
+                    s.link = Some(Rc::from(href));
+                }
+                s.color = self.color("link_font_color").or(s.color);
+            }
+            "font" => {
+                if let Some(color) = attr("color")
+                    && let Some(rgb) = hex_color(color.trim_start_matches('#'))
+                {
+                    s.color = Some(rgb);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2477,6 +2518,24 @@ impl Layout<'_> {
     fn inline(&mut self, rich: &mut Rich, inline: &Inline, style: &Style, base: &Base) {
         let styled = |s: &Style| (s != &Style::default()).then(|| s.clone());
         match inline {
+            Inline::Text {
+                value, raw: true, ..
+            } if markup(&asciidoc_parser::subs::unmark(value)).is_some() => {
+                // HTML in a passthrough, which asciidoctor-pdf's text formatter reads
+                let value = asciidoc_parser::subs::unmark(value);
+                for (text, tags) in markup(&value).unwrap_or_default() {
+                    let mut s = style.clone();
+                    for tag in &tags {
+                        self.apply_tag(&mut s, tag);
+                    }
+                    let text = if text == "\n" {
+                        "\u{2028}".to_owned()
+                    } else {
+                        asciidoc_parser::subs::decode_references(&text)
+                    };
+                    rich.push(&text, styled(&s));
+                }
+            }
             Inline::Text { value, raw, .. } => {
                 let value = asciidoc_parser::subs::unmark(value);
                 let mut value = if *raw {
@@ -2761,6 +2820,70 @@ fn breakable_uri(uri: &str) -> String {
     out
 }
 
+/// The pieces of raw text that asciidoctor-pdf's text formatter (`parser.treetop`) reads as
+/// markup: its text and line breaks (`\n`), each with the elements it is in (their names
+/// and attributes). `None` when there is no element, or something it can't parse (another
+/// element, a lone `<`, an element left open), when the text is shown as it is.
+#[allow(clippy::type_complexity)]
+fn markup(value: &str) -> Option<Vec<(String, Vec<(String, Vec<(String, String)>)>)>> {
+    const ELEMENTS: [&str; 13] = [
+        "a", "strong", "em", "code", "font", "span", "button", "kbd", "sup", "sub", "mark", "menu",
+        "del",
+    ];
+    if !value.contains('<') {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut stack: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut rest = value;
+    while let Some(k) = rest.find('<') {
+        if k > 0 {
+            out.push((rest[..k].to_owned(), stack.clone()));
+        }
+        let end = rest[k..].find('>')? + k;
+        let tag = &rest[k + 1..end];
+        rest = &rest[end + 1..];
+        if let Some(name) = tag.strip_prefix('/') {
+            let (open, _) = stack.pop()?;
+            if open != name.trim() {
+                return None;
+            }
+            continue;
+        }
+        let tag = tag.trim_end_matches('/').trim_end();
+        let (name, attrs) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
+        let attributes = parse_tag_attributes(attrs)?;
+        match name {
+            "br" => out.push(("\n".to_owned(), stack.clone())),
+            "img" => {}
+            _ if ELEMENTS.contains(&name) => stack.push((name.to_owned(), attributes)),
+            _ => return None,
+        }
+    }
+    if !rest.is_empty() {
+        out.push((rest.to_owned(), stack.clone()));
+    }
+    stack.is_empty().then_some(out)
+}
+
+/// The attributes of an element: `name="value"` or `name='value'`, separated by blanks.
+fn parse_tag_attributes(mut s: &str) -> Option<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    loop {
+        s = s.trim_start();
+        if s.is_empty() {
+            return Some(out);
+        }
+        let eq = s.find('=')?;
+        let name = s[..eq].trim().to_owned();
+        let after = &s[eq + 1..];
+        let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let close = after[1..].find(quote)? + 1;
+        out.push((name, after[1..close].to_owned()));
+        s = &after[close + 1..];
+    }
+}
+
 /// A circled number (`conum_glyphs: circled`): ① to ⑳.
 fn circled(n: usize) -> String {
     match n {
@@ -2857,6 +2980,16 @@ fn alignment(value: Option<&str>) -> Alignment {
         Some("justify") => Alignment::Justify,
         _ => Alignment::Left,
     }
+}
+
+/// A hexadecimal colour (`RRGGBB` or `RGB`) as RGB.
+fn hex_color(hex: &str) -> Option<Rgb> {
+    let hex = match hex.len() {
+        3 => hex.chars().flat_map(|c| [c, c]).collect(),
+        6 => hex.to_owned(),
+        _ => return None,
+    };
+    to_rgb(&Color::Hex(hex))
 }
 
 /// A colour of the theme as RGB.

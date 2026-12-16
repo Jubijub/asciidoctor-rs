@@ -3239,8 +3239,8 @@ fn int_to_roman(mut n: usize) -> String {
     out
 }
 
-/// `String#to_i`: the leading integer, 0 if none.
-fn ruby_to_i(s: &str) -> i64 {
+/// Ruby's `String#to_i`: the leading integer of a string (after blanks and a sign), 0 if none.
+pub fn ruby_to_i(s: &str) -> i64 {
     let s = s.trim_start();
     let (sign, digits) = match s.strip_prefix('-') {
         Some(rest) => (-1, rest),

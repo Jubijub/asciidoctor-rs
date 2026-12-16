@@ -243,6 +243,12 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    marker. A `horizontal` description list puts its terms in a column (as wide as the widest,
    at most half the width) and each description beside them; a `qanda` list is numbered, its
    questions in italics.
+** The HTML of a passthrough is read as asciidoctor-pdf's text formatter reads it
+   (`parser.treetop`): `a`, `strong`, `em`, `code`, `font`, `span`, `button`, `kbd`, `sup`,
+   `sub`, `mark`, `menu`, `del`, `br`, `img`; a passthrough with any other element, a lone
+   `<` or an element left open is shown as it is. (Ruby then shows the whole paragraph as it
+   is, with the markup of its other text: not done.) Numeric attributes (`sectnumlevels`,
+   `toclevels`, `start`...) are read as Ruby's `to_i`.
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   inline images (shown as their alt text); admonition icons (`:icons: font` draws Font
   Awesome glyphs, which aren't embedded); the
