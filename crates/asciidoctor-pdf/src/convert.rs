@@ -106,7 +106,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
     let outline = layout.outline();
     layout
         .pages
-        .render(title.as_deref(), &layout.dests, outline)
+        .render(title.as_deref(), &layout.dests, outline, &layout.fonts.data)
 }
 
 struct Layout<'a> {
@@ -161,6 +161,15 @@ struct BoxPaint {
     /// A rule down the box's left side (a quote's), its colour and width.
     left_rule: Option<(Rgb, f32)>,
     radius: f32,
+}
+
+/// Where the marker of a list item goes.
+#[derive(Clone, Copy)]
+enum Marker {
+    /// Centred in the indent of the given width (a callout list).
+    Centered(f32),
+    /// An indent, and how far before its end the marker starts.
+    Before(f32, f32),
 }
 
 /// Where a box starts, to draw it once its content is laid out.
@@ -728,7 +737,23 @@ impl Layout<'_> {
     // -------------------------------------------------------------------------------------
 
     fn blocks(&mut self, blocks: &[Block]) {
-        for block in blocks {
+        for (k, block) in blocks.iter().enumerate() {
+            // a callout list pulls up under its code (`callout_list_margin_top_after_code`)
+            if block.variant.as_deref() == Some("callout")
+                && k > 0
+                && matches!(blocks[k - 1].name.as_str(), "listing" | "literal")
+                && !self.at_page_top()
+            {
+                let margin = self
+                    .num("callout_list_margin_top_after_code")
+                    .unwrap_or(0.0);
+                // negative by default: up
+                if margin < 0.0 {
+                    self.y += margin;
+                } else {
+                    self.space(margin);
+                }
+            }
             self.block(block);
         }
     }
@@ -946,9 +971,8 @@ impl Layout<'_> {
 
     fn listing(&mut self, block: &Block) {
         self.block_title(block);
-        let mut base = self.base("code", Some("codespan"));
-        // code is set with the base line height (`convert_code`)
-        base.line_height = self.num("base_line_height").unwrap_or(base.line_height);
+        // `theme_font :code` makes `code_line_height` the base line height
+        let base = self.base("code", Some("codespan"));
         let Content::Inlines(inlines) = &block.content else {
             return;
         };
@@ -1502,10 +1526,14 @@ impl Layout<'_> {
             return;
         };
         let indent = self.num("list_indent").unwrap_or(30.0);
-        let spacing = self.num("list_item_spacing").unwrap_or(6.0);
+        let callout = block.variant.as_deref() == Some("callout");
+        let spacing = callout
+            .then(|| self.num("callout_list_item_spacing"))
+            .flatten()
+            .or_else(|| self.num("list_item_spacing"))
+            .unwrap_or(6.0);
         let base = self.base("base", None);
         let ordered = block.variant.as_deref() == Some("ordered");
-        let callout = block.variant.as_deref() == Some("callout");
         let start = block
             .metadata
             .attr("start")
@@ -1537,14 +1565,29 @@ impl Layout<'_> {
                     .to_owned()
             };
             let mut marker_base = base.clone();
-            if callout {
+            marker_base.color = self.color("list_marker_font_color").unwrap_or(base.color);
+            let placement = if callout {
+                // `convert_colist_item`: the marker centred in the width of itself and an `x`,
+                // in the font of the callout numbers, the text after it
                 marker_base.family = self
                     .str("conum_font_family")
                     .unwrap_or(&base.family)
                     .to_owned();
-                marker_base.color = self.color("conum_font_color").unwrap_or(base.color);
-            }
-            self.item(item, &marker, indent, &base, &marker_base);
+                marker_base.size = self.num("conum_font_size").unwrap_or(base.size);
+                marker_base.line_height = self.num("conum_line_height").unwrap_or(base.line_height);
+                marker_base.color = self
+                    .color("callout_list_marker_font_color")
+                    .unwrap_or(base.color);
+                let width = self.width_of(&format!("{marker}x"), &marker_base);
+                Marker::Centered(width)
+            } else {
+                // `convert_list_item`: the marker ends the width of an `x` before the text
+                // (drawn with a character spacing of -0.5, which isn't applied here)
+                let gap = self.width_of("x", &base);
+                let width = self.width_of(&marker, &marker_base);
+                Marker::Before(indent, width + gap - 0.5 * marker.chars().count() as f32)
+            };
+            self.item(item, &marker, placement, &base, &marker_base);
             if k + 1 < items.len() {
                 self.space(spacing);
             }
@@ -1555,15 +1598,18 @@ impl Layout<'_> {
         self.space(self.block_margin());
     }
 
-    /// An item: its marker in the indent, its text and blocks beside it.
+    /// An item: its marker, its text and blocks beside it.
     fn item(
         &mut self,
         item: &ListItem,
         marker: &str,
-        indent: f32,
+        placement: Marker,
         base: &Base,
         marker_base: &Base,
     ) {
+        let indent = match placement {
+            Marker::Centered(width) | Marker::Before(width, _) => width,
+        };
         let text = item
             .principal
             .as_deref()
@@ -1571,19 +1617,18 @@ impl Layout<'_> {
             .unwrap_or_default();
         let laid = self.lay_out(&text, base, self.width - indent);
         let mut marker_base = marker_base.clone();
-        marker_base.align = Alignment::Right;
-        let marker_laid =
-            self.lay_out(&Rich::plain(marker), &marker_base, indent - base.size * 0.4);
+        marker_base.align = Alignment::Start;
+        let marker_laid = self.lay_out(&Rich::plain(marker), &marker_base, f32::MAX);
         let first = laid.lines.first().map_or(base.size, |l| l.height);
         self.ensure(first);
         if let Some(marker_line) = marker_laid.lines.first() {
-            // the marker on the baseline of the first line of the text
-            let baseline = laid
-                .lines
-                .first()
-                .map_or(marker_line.baseline, |l| l.baseline);
-            let y = self.y + baseline - marker_line.baseline;
-            self.pages.draw_line(&marker_laid, 0, self.x, y);
+            // in a box of its own at the top of the item
+            let width: f32 = marker_line.runs.iter().map(|r| r.width).sum();
+            let x = match placement {
+                Marker::Centered(box_width) => self.x + (box_width - width) / 2.0,
+                Marker::Before(indent, before) => self.x + indent - before,
+            };
+            self.pages.draw_line(&marker_laid, 0, x, self.y);
         }
         let x = self.x + indent;
         self.draw_text(&laid, x);
@@ -1597,6 +1642,16 @@ impl Layout<'_> {
             self.x = x;
             self.width = width;
         }
+    }
+
+    /// The width of a single line of text.
+    fn width_of(&mut self, text: &str, base: &Base) -> f32 {
+        let mut base = base.clone();
+        base.align = Alignment::Start;
+        let laid = self.lay_out(&Rich::plain(text), &base, f32::MAX);
+        laid.lines
+            .first()
+            .map_or(0.0, |l| l.runs.iter().map(|r| r.width).sum())
     }
 
     fn dlist(&mut self, block: &Block) {

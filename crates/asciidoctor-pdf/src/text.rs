@@ -281,15 +281,19 @@ pub fn lay_out(
             });
         }
         // Prawn's line: the height of its tallest font (`Font#height`, from the fonts'
-        // typographic metrics), then the leading `(line_height - 1) * size`, half of it above
-        // the ascender (`calc_line_metrics`)
+        // typographic metrics, with their line gap), then the leading
+        // `(line_height - 1) * size`; above the ascender, half the leading and the line gap
+        // (`calc_line_metrics`'s `padding_top`, the first line's `initial_gap`)
         let size = runs.iter().map(|r| r.size).fold(base.size, f32::max);
         let leading = (base.line_height - 1.0) * size;
-        let (mut ascent, mut height) = (0.0f32, 0.0f32);
+        let (mut ascent, mut height, mut gap) = (0.0f32, 0.0f32, 0.0f32);
         for run in &runs {
             let m = fonts.metrics(&run.font);
             ascent = ascent.max(m.ascender * run.size);
-            height = height.max(m.height() * run.size);
+            if m.height() * run.size > height {
+                height = m.height() * run.size;
+                gap = m.line_gap * run.size;
+            }
         }
         if runs.is_empty() {
             // an empty line: the base font's metrics, approximately
@@ -299,7 +303,7 @@ pub fn lay_out(
         let _ = top;
         lines.push(Line {
             height: height + leading,
-            baseline: ascent + leading / 2.0,
+            baseline: ascent + leading / 2.0 + gap,
             runs,
         });
         top += metrics.line_height;
@@ -307,5 +311,44 @@ pub fn lay_out(
     Laid {
         text: Rc::from(text),
         lines,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A line of asciidoctor-pdf's default theme that Prawn fills to 498.33 pt of its 498.8:
+    /// it fits only with Prawn's truncated advances and its kerning.
+    #[test]
+    fn lines_break_where_prawn_breaks_them() {
+        let theme = crate::theme::Theme::load(None, None).unwrap();
+        let mut fonts = Fonts::new(&theme, None);
+        let mut lcx = LayoutContext::new();
+        let rich = Rich {
+            text: "Line comments can be used strategically to separate blocks that otherwise \
+                   have affinity, such as two adjacent lists. It goes on at a/b/c/d/e."
+                .into(),
+            spans: vec![],
+        };
+        let base = Base {
+            family: "Noto Serif".into(),
+            size: 10.5,
+            color: Rgb::default(),
+            bold: false,
+            italic: false,
+            line_height: 1.15,
+            align: Alignment::Justify,
+        };
+        let laid = lay_out(&mut fonts, &mut lcx, &rich, &base, 498.8);
+        let line = |k: usize| {
+            let line: &Line = &laid.lines[k];
+            let start = line.runs[0].glyphs[0].range.start;
+            let last = line.runs.last().unwrap().glyphs.last().unwrap();
+            laid.text[start..last.range.end].trim_end().to_owned()
+        };
+        assert!(line(0).ends_with("such as two"), "{}", line(0));
+        // no break after a slash
+        assert!(line(1).ends_with("a/b/c/d/e."), "{}", line(1));
     }
 }

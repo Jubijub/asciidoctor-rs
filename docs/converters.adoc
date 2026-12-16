@@ -185,12 +185,28 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both,
   extracts each page's text lines and their positions with pdf-reader, and compares the page
   count, the text of each page and the line positions (differences in `target/compare-pdf/`).
-  Over the first 60 documents (2026-12-16): 55 with the same page count, 32 with the same text
-  on every page; lines off by 1 pt (median), 6 pt (90th percentile). What makes this agree:
-  Prawn's line metrics (the font's ascender and descender, plus `(line_height - 1) * size` of
-  leading), its line breaking (only after spaces and hyphens, never after `/` as Unicode would:
-  a parley line-break override), and the block layout of `converter.rb` (admonition, lead,
-  title of an article, table stripes and rules, rounded boxes).
+  Over the first 60 documents (2026-12-16): 56 with the same page count, 39 with the same text
+  on every page; lines off by 0 pt (median), 2 pt (90th percentile). What makes this agree:
+** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
+   and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
+   only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
+   parley a copy of each font made so (1000 units per em, `hmtx` truncated, `kern` scaled and
+   cut to its first subtable); the PDF still embeds and draws the original font.
+** Prawn's lines: the font's height (with its line gap) plus a leading of
+   `(line_height - 1) * size`; the first baseline under half the leading, the line gap and
+   the ascender (`calc_line_metrics`, `initial_gap`). Lines break only after spaces and hyphens
+   (Prawn's `word_division_scan_pattern`), never after `/` as Unicode would: a parley line-break
+   override.
+** The block layout of `converter.rb`: admonitions, lead, title of an article, table stripes
+   and rules, rounded boxes, code in `code_line_height` (`theme_font :code`), list markers (an
+   `x` wide before the text; a callout number centred in the width of itself and an `x`, in
+   `conum_line_height`), a callout list pulled up under its code
+   (`callout_list_margin_top_after_code`).
+* Known differences left: Prawn breaks inside a URL (after `/`, through asciidoctor-pdf's
+  zero-width spaces); keep-together and orphan rules of section titles and blocks; the
+  collapsible block's marker (`▼`); counters in table cells; the alt text of a missing image;
+  the character spacing of -0.5 of list markers; glyphs missing from every font
+  (asciidoctor-pdf draws a fallback).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,
   `asciidoctor::html5::prepare`, gives the ids, numbers and captions). The table of contents is
   laid out once to measure it (`allocate_toc`), then inked once the pages of the sections are

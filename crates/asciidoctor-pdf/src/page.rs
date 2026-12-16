@@ -171,12 +171,14 @@ impl Pages {
     }
 
     /// Writes the PDF. A link to `#id` goes to the destination of that id (a page index and
-    /// the position on it); `outline` gives the bookmarks.
+    /// the position on it); `outline` gives the bookmarks; `font_data` the file of each font
+    /// laid out with, by the id of its blob.
     pub fn render(
         &self,
         title: Option<&str>,
         dests: &HashMap<String, (usize, f32)>,
         outline: Option<krilla::outline::Outline>,
+        font_data: &HashMap<u64, std::sync::Arc<Vec<u8>>>,
     ) -> Result<Vec<u8>, String> {
         let mut document = Document::new();
         if let Some(title) = title {
@@ -200,7 +202,11 @@ impl Pages {
                             let font = match fonts.get(&key) {
                                 Some(f) => f.clone(),
                                 None => {
-                                    let data: Vec<u8> = run.font.data.data().to_vec();
+                                    // the font file itself, not the copy measured with
+                                    let data: Vec<u8> = match font_data.get(&key.0) {
+                                        Some(data) => data.to_vec(),
+                                        None => run.font.data.data().to_vec(),
+                                    };
                                     let Some(font) = Font::new(data.into(), run.font.index) else {
                                         continue;
                                     };

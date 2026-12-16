@@ -92,7 +92,8 @@ pub struct Fonts {
     families: Vec<String>,
     /// The fallback families, from the theme (`font_fallbacks`).
     pub fallbacks: Vec<String>,
-    /// The data of each font file, for the PDF, by the id of its blob.
+    /// The data of each font file, for the PDF, by the id of the blob parley lays out with
+    /// (which may be a copy with Prawn's metrics: see [`prawn_metrics`]).
     pub data: HashMap<u64, Arc<Vec<u8>>>,
     /// The metrics Prawn uses of each font, by the id of its blob.
     metrics: HashMap<u64, Metrics>,
@@ -112,6 +113,101 @@ impl Metrics {
     pub fn height(&self) -> f32 {
         self.ascender - self.descender + self.line_gap
     }
+}
+
+/// A copy of a TrueType font with the metrics Prawn lays out with, for parley to measure text
+/// as Prawn does: Prawn (`Prawn::Fonts::TTF`) works in thousandths of an em, the advance of a
+/// glyph and the ascender, descender and line gap truncated to whole thousandths
+/// (`Integer(width * 1000 / units_per_em)`), and kerns with the pairs of the `kern` table. The
+/// copy is a font of 1000 units per em with its `hmtx` advances so truncated and its other
+/// metrics and kerning pairs scaled; its outlines aren't scaled, so the PDF draws the original
+/// font. `None` when the font has nothing to change, or isn't one TrueType font.
+fn prawn_metrics(data: &[u8]) -> Option<Vec<u8>> {
+    let mut font = data.to_vec();
+    let u16_at = |d: &[u8], o: usize| -> Option<u16> {
+        Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
+    };
+    let u32_at = |o: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(data.get(o..o + 4)?.try_into().ok()?))
+    };
+    if !matches!(u32_at(0)?, 0x0001_0000 | 0x7472_7565) {
+        return None; // a collection, or CFF outlines
+    }
+    let tables = u16_at(data, 4)? as usize;
+    let table = |tag: &[u8; 4]| -> Option<usize> {
+        (0..tables).find_map(|k| {
+            let record = 12 + 16 * k;
+            (data.get(record..record + 4)? == tag)
+                .then(|| u32_at(record + 8).map(|o| o as usize))?
+        })
+    };
+    let head = table(b"head")?;
+    let units = u16_at(data, head + 18)?;
+    if units == 0 {
+        return None;
+    }
+    let scale = 1000.0 / f64::from(units);
+    let set = |font: &mut Vec<u8>, at: usize, value: i64| -> Option<()> {
+        let bytes = (value.clamp(i64::from(i16::MIN), i64::from(u16::MAX)) as u16).to_be_bytes();
+        font.get_mut(at..at + 2)?.copy_from_slice(&bytes);
+        Some(())
+    };
+    // `Integer()`: towards zero
+    let trunc = |v: i64| (v as f64 * scale).trunc() as i64;
+    let signed = |font: &[u8], at: usize| u16_at(font, at).map(|v| i64::from(v as i16));
+    let unsigned = |font: &[u8], at: usize| u16_at(font, at).map(i64::from);
+    set(&mut font, head + 18, 1000)?;
+    let hhea = table(b"hhea")?;
+    for at in [4, 6, 8] {
+        let v = signed(data, hhea + at)?;
+        set(&mut font, hhea + at, trunc(v))?;
+    }
+    let v = unsigned(data, hhea + 10)?;
+    set(&mut font, hhea + 10, trunc(v))?;
+    let metrics = u16_at(data, hhea + 34)? as usize;
+    let hmtx = table(b"hmtx")?;
+    for k in 0..metrics {
+        let at = hmtx + 4 * k;
+        let advance = unsigned(data, at)?;
+        set(&mut font, at, trunc(advance))?;
+        let bearing = signed(data, at + 2)?;
+        set(&mut font, at + 2, trunc(bearing))?;
+    }
+    if let Some(os2) = table(b"OS/2") {
+        // xAvgCharWidth, strikeout size and position, typographic and Windows metrics
+        for at in [2, 26, 28, 68, 70, 72, 74, 76] {
+            if let Some(v) = signed(data, os2 + at) {
+                let v = if at >= 74 { v as u16 as i64 } else { v };
+                set(&mut font, os2 + at, trunc(v))?;
+            }
+        }
+    }
+    if let Some(post) = table(b"post") {
+        // underline position and thickness
+        for at in [8, 10] {
+            if let Some(v) = signed(data, post + at) {
+                set(&mut font, post + at, trunc(v))?;
+            }
+        }
+    }
+    // the kerning pairs of a `kern` table (version 0), which Prawn scales without truncating
+    // them, and only those of its first subtable (ttfunk's `kerning.tables.first`)
+    if let Some(kern) = table(b"kern")
+        && u16_at(data, kern) == Some(0)
+        && u16_at(data, kern + 2)? > 0
+    {
+        set(&mut font, kern + 2, 1)?;
+        let at = kern + 4;
+        if u16_at(data, at + 4)? >> 8 == 0 {
+            let pairs = u16_at(data, at + 6)? as usize;
+            for k in 0..pairs {
+                let value = at + 14 + 6 * k + 4;
+                let v = signed(data, value)?;
+                set(&mut font, value, (v as f64 * scale).round() as i64)?;
+            }
+        }
+    }
+    (font != data).then_some(font)
 }
 
 /// The metrics of a TrueType or OpenType font from its tables.
@@ -201,7 +297,10 @@ impl Fonts {
 
     fn register(&mut self, family: &str, style: &str, bytes: Vec<u8>) {
         let bytes = Arc::new(bytes);
-        let blob = Blob::new(bytes.clone());
+        let blob = match prawn_metrics(&bytes) {
+            Some(metrics) => Blob::new(Arc::new(metrics)),
+            None => Blob::new(bytes.clone()),
+        };
         self.data.insert(blob.id(), bytes);
         let (weight, italic) = match style {
             "bold" => (700.0, false),
