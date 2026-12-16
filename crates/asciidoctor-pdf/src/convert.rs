@@ -1839,11 +1839,14 @@ impl Layout<'_> {
             ..self.base("base", None)
         };
         let ordered = block.variant.as_deref() == Some("ordered");
+        // `%reversed` counts down from the number of items (`convert_olist`)
+        let reversed = block.metadata.has_option("reversed");
         let start = block
             .metadata
             .attr("start")
             .and_then(|s| s.parse::<i64>().ok())
-            .unwrap_or(1);
+            .unwrap_or(if reversed { items.len() as i64 } else { 1 });
+        let checklist = block.metadata.has_option("checklist");
         let style = block
             .style
             .clone()
@@ -1861,17 +1864,37 @@ impl Layout<'_> {
             let marker = if callout {
                 circled(k + 1)
             } else if ordered {
-                format!("{}.", list_number(start + k as i64, &style))
+                let n = if reversed {
+                    start - k as i64
+                } else {
+                    start + k as i64
+                };
+                // an explicit `decimal` has a leading zero below 10 (`convert_list_item`)
+                if block.style.as_deref() == Some("decimal") && n.abs() < 10 {
+                    format!("{}0{}.", if n < 0 { "-" } else { "" }, n.abs())
+                } else {
+                    format!("{}.", list_number(n, &style))
+                }
             } else if item.metadata.attr("checkbox").is_some() {
                 if item.metadata.attr("checked").is_some() {
                     "\u{2611}".to_owned()
                 } else {
                     "\u{2610}".to_owned()
                 }
+            } else if checklist {
+                // an item of a checklist without a checkbox has no marker
+                String::new()
             } else {
-                // disc, circle, then square
-                ["\u{2022}", "\u{25e6}", "\u{25aa}"][self.list_depth.saturating_sub(1).min(2)]
-                    .to_owned()
+                match block.style.as_deref() {
+                    Some("disc") => "\u{2022}".to_owned(),
+                    Some("circle") => "\u{25e6}".to_owned(),
+                    Some("square") => "\u{25aa}".to_owned(),
+                    Some("unstyled" | "no-bullet") => String::new(),
+                    // disc, circle, then square
+                    _ => ["\u{2022}", "\u{25e6}", "\u{25aa}"]
+                        [self.list_depth.saturating_sub(1).min(2)]
+                    .to_owned(),
+                }
             };
             let mut marker_base = base.clone();
             marker_base.normalize = false;
@@ -1998,6 +2021,11 @@ impl Layout<'_> {
         let Content::Items(items) = &block.content else {
             return;
         };
+        match block.style.as_deref() {
+            Some("horizontal") => return self.horizontal_dlist(items),
+            Some("qanda") => return self.qanda(items),
+            _ => {}
+        }
         let base = Base {
             normalize: true,
             ..self.base("base", None)
@@ -2063,6 +2091,159 @@ impl Layout<'_> {
             if !item.blocks.is_empty() {
                 self.item_blocks(&item.blocks, indent, item_next);
             }
+        }
+        if nested.is_none() {
+            self.next_block = list_next;
+            self.margin_bottom(self.prose_margin());
+        }
+    }
+
+    /// A question and answer list (`qanda`): numbered as an ordered list, each item its
+    /// questions in italics, then its answer (`convert_list_item`, `traverse_list_item`).
+    fn qanda(&mut self, items: &[ListItem]) {
+        let indent = self.num("list_indent").unwrap_or(30.0);
+        let item_spacing = self.num("list_item_spacing").unwrap_or(6.0);
+        let term_spacing = self.num("description_list_term_spacing").unwrap_or(3.0);
+        let base = Base {
+            normalize: true,
+            ..self.base("base", None)
+        };
+        let question = Style {
+            italic: Some(true),
+            ..Default::default()
+        };
+        let nested = self.item_next;
+        let list_next = self.next_block;
+        let (x, width) = (self.x, self.width);
+        for (k, item) in items.iter().enumerate() {
+            let item_next = k + 1 < items.len() || nested == Some(true);
+            let marker = format!("{}.", k + 1);
+            let mut marker_base = base.clone();
+            marker_base.normalize = false;
+            marker_base.align = Alignment::Start;
+            marker_base.color = self.color("list_marker_font_color").unwrap_or(base.color);
+            let gap = self.width_of("x", &base);
+            let marker_width = self.width_of(&marker, &marker_base);
+            let line = self.lay_out(&Rich::plain("A"), &base, f32::MAX);
+            self.ensure(line.lines.first().map_or(base.size, |l| l.fit));
+            let marker_laid = self.lay_out(&Rich::plain(&marker), &marker_base, f32::MAX);
+            let marker_x = x + indent - (marker_width + gap - 0.5 * marker.chars().count() as f32);
+            if !marker_laid.lines.is_empty() {
+                self.pages.draw_line(&marker_laid, 0, marker_x, self.y);
+            }
+            (self.x, self.width) = (x + indent, width - indent);
+            for term in &item.terms {
+                let mut rich = Rich::default();
+                let text = self.rich(term, &base);
+                append(&mut rich, &text);
+                rich.spans.insert(0, (0..rich.text.len(), question.clone()));
+                self.text(&rich, &base, 0.0);
+                self.space(term_spacing);
+            }
+            if let Some(principal) = &item.principal {
+                let rich = self.rich(principal, &base);
+                self.text(&rich, &base, 0.0);
+                let after = if compound(item) {
+                    self.prose_margin()
+                } else if !item.blocks.is_empty() || item_next {
+                    item_spacing
+                } else {
+                    0.0
+                };
+                self.space(after);
+            }
+            if !item.blocks.is_empty() {
+                self.item_blocks(&item.blocks, 0.0, item_next);
+            }
+            (self.x, self.width) = (x, width);
+        }
+        if nested.is_none() {
+            self.next_block = list_next;
+            self.margin_bottom(self.prose_margin());
+        }
+    }
+
+    /// A horizontal description list (`convert_dlist`): the terms in a column as wide as the
+    /// widest of them (at most half the width), each description beside its terms.
+    fn horizontal_dlist(&mut self, items: &[ListItem]) {
+        let base = Base {
+            normalize: true,
+            ..self.base("base", None)
+        };
+        let mut term_base = base.clone();
+        term_base.bold = self
+            .str("description_list_term_font_style")
+            .is_none_or(|s| s.contains("bold"));
+        term_base.align = Alignment::Left;
+        let term_spacing = self.num("description_list_term_spacing").unwrap_or(3.0);
+        let (pad_left, pad_right) = (10.0, 10.0);
+        let mut widest: f32 = 0.0;
+        let terms: Vec<Vec<Rich>> = items
+            .iter()
+            .map(|item| {
+                item.terms
+                    .iter()
+                    .map(|term| {
+                        let rich = self.rich(term, &term_base);
+                        let laid = self.lay_out(&rich, &term_base, f32::MAX);
+                        let width = laid
+                            .lines
+                            .first()
+                            .map_or(0.0, |l| l.runs.iter().map(|r| r.width).sum::<f32>());
+                        widest = widest.max(width);
+                        rich
+                    })
+                    .collect()
+            })
+            .collect();
+        let column = (widest + pad_left + pad_right).min(self.width * 0.5 - pad_left - pad_right);
+        let term_line = self
+            .lay_out(&Rich::plain("A"), &term_base, f32::MAX)
+            .height();
+        let line = self.lay_out(&Rich::plain("A"), &base, f32::MAX).height();
+        let nested = self.item_next;
+        let list_next = self.next_block;
+        let (x, width) = (self.x, self.width);
+        for (k, (item, terms)) in items.iter().zip(&terms).enumerate() {
+            let item_next = k + 1 < items.len() || nested == Some(true);
+            let has_desc = item.principal.is_some() || !item.blocks.is_empty();
+            let n = terms.len() as f32;
+            self.ensure(
+                ((term_spacing + term_line) * n - term_spacing).max(if has_desc {
+                    line
+                } else {
+                    0.0
+                }),
+            );
+            let start = (self.pages.cursor, self.y);
+            (self.x, self.width) = (x + pad_left, column - pad_left);
+            for (t, term) in terms.iter().enumerate() {
+                if t > 0 {
+                    self.space(term_spacing);
+                }
+                self.text(term, &term_base, 0.0);
+            }
+            let after_terms = (self.pages.cursor, self.y);
+            if has_desc {
+                (self.pages.cursor, self.y) = start;
+                (self.x, self.width) =
+                    (x + column + pad_left, width - column - pad_left - pad_right);
+                if let Some(principal) = &item.principal {
+                    let rich = self.rich(principal, &base);
+                    self.text(&rich, &base, 0.0);
+                    if !item.blocks.is_empty() || item_next {
+                        self.space(self.prose_margin());
+                    }
+                }
+                if !item.blocks.is_empty() {
+                    self.item_blocks(&item.blocks, 0.0, item_next);
+                }
+                // below the last term, whichever ends lower
+                if (self.pages.cursor, self.y) < after_terms {
+                    (self.pages.cursor, self.y) = after_terms;
+                }
+            }
+            (self.x, self.width) = (x, width);
         }
         if nested.is_none() {
             self.next_block = list_next;
