@@ -1244,6 +1244,7 @@ impl Layout<'_> {
                 .or(self.str("heading_text_align")),
         );
         let rich = self.section_title(block, &base);
+        let rich = self.split_subtitle(block, rich, &base);
         let laid = self.lay_out(&rich, &base, self.width);
         let margin_bottom = self
             .num(&format!("{category}_margin_bottom"))
@@ -1281,6 +1282,49 @@ impl Layout<'_> {
         let x = self.x;
         self.draw_text(&laid, x);
         self.space(margin_bottom);
+    }
+
+    /// `convert_section`: a title with the section's `separator` (or the document's
+    /// `title-separator`) and a space in it is a title and, on a line of its own, a subtitle
+    /// (`role_subtitle_*`), split at the last of them.
+    fn split_subtitle(&self, block: &Block, rich: Rich, base: &Base) -> Rich {
+        let sep = block
+            .metadata
+            .attr("separator")
+            .or(self.doc_attr("title-separator"))
+            .unwrap_or_default();
+        if sep.is_empty() {
+            return rich;
+        }
+        let sep = format!("{sep} ");
+        let Some(k) = rich.text.rfind(&sep) else {
+            return rich;
+        };
+        let mut out = rich_slice(&rich, 0..k);
+        out.push("\u{2028}", None);
+        let mut subtitle = rich_slice(&rich, k + sep.len()..rich.text.len());
+        let size = match self.theme.get("role_subtitle_font_size") {
+            Some(Value::Str(v)) if v.ends_with("em") => v
+                .trim_end_matches("em")
+                .parse::<f32>()
+                .ok()
+                .map(|em| em * base.size),
+            Some(v) => v.as_f64().map(|v| v as f32),
+            None => None,
+        };
+        let font_style = self
+            .str("role_subtitle_font_style")
+            .unwrap_or("normal_italic");
+        let style = Style {
+            size,
+            color: self.color("role_subtitle_font_color"),
+            italic: Some(font_style.contains("italic")),
+            bold: Some(font_style.contains("bold")),
+            ..Default::default()
+        };
+        subtitle.spans.insert(0, (0..subtitle.text.len(), style));
+        append(&mut out, &subtitle);
+        out
     }
 
     /// The title of a section with its number (`numbered_title`): an appendix's caption, the
@@ -3500,6 +3544,24 @@ fn append(rich: &mut Rich, other: &Rich) {
             .iter()
             .map(|(r, s)| (r.start + shift..r.end + shift, s.clone())),
     );
+}
+
+/// The part of a rich text in `range` (on character boundaries), with its styles.
+fn rich_slice(rich: &Rich, range: std::ops::Range<usize>) -> Rich {
+    Rich {
+        text: rich.text[range.clone()].to_owned(),
+        spans: rich
+            .spans
+            .iter()
+            .filter(|(r, _)| r.start < range.end && r.end > range.start)
+            .map(|(r, s)| {
+                (
+                    r.start.max(range.start) - range.start..r.end.min(range.end) - range.start,
+                    s.clone(),
+                )
+            })
+            .collect(),
+    }
 }
 
 /// `breakable_uri`: a zero-width space after each `/`, `?`, `&` and `#` of the address of a

@@ -371,6 +371,14 @@ pub fn lay_out(
         });
         top += metrics.line_height;
     }
+    // Prawn puts each baseline below the one before by the height of its own line and the
+    // leading (`move_baseline_down`): a line is as high as that puts the next line's baseline
+    // (a line's `height` is its font's height and the leading, so the step to the next
+    // baseline is the next line's `height`)
+    for k in 1..lines.len() {
+        let (next, this) = (&lines[k], &lines[k - 1]);
+        lines[k - 1].height = next.height - next.baseline + this.baseline;
+    }
     Laid {
         text: Rc::from(text),
         lines,
