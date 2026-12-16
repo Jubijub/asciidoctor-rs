@@ -98,8 +98,8 @@ stylesheet (giallo can) rather than inline styles?
 === Status (2026-12-16)
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
-`.adoc` of the sibling clones with both and compares the output: 885 of 905 identical embedded,
-878 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+`.adoc` of the sibling clones with both and compares the output: 888 of 905 identical embedded,
+881 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
@@ -116,7 +116,7 @@ passthroughs.
 
 Not yet:
 
-* SVG images with `inline` or `interactive`; docinfo files; `linkcss` with a custom stylesheet;
+* docinfo files; `linkcss` with a custom stylesheet;
   `htmlsyntax=xml`;
 * the remaining differences in `target/compare-html/{embedded,standalone}.json` after a run
   (each a one-off: see the gaps listed in `docs/parser.adoc`, "Not implemented yet");

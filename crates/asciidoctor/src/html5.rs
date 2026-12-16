@@ -267,9 +267,11 @@ impl Html5<'_> {
             Content::Items(items) => {
                 for item in items {
                     for term in &item.terms {
+                        leading_anchor(term, &mut anchors);
                         collect_anchors(term, &mut anchors);
                     }
                     if let Some(principal) = &item.principal {
+                        leading_anchor(principal, &mut anchors);
                         collect_anchors(principal, &mut anchors);
                     }
                     self.prepare_blocks(&mut item.blocks, state, refs);
@@ -729,8 +731,10 @@ impl Html5<'_> {
 
     /// Converts normal text with hard line breaks if the block or the document asks for them.
     fn with_hardbreaks(&self, block: &Block, f: impl FnOnce() -> String) -> String {
+        // `:hardbreaks:` is `hardbreaks-option` (`Parser.store_attribute`)
         let on = block.metadata.has_option("hardbreaks")
-            || self.attr(block, "hardbreaks-option").is_some();
+            || self.attr(block, "hardbreaks-option").is_some()
+            || self.attr(block, "hardbreaks").is_some();
         let before = self.hardbreaks.replace(on);
         let out = f();
         self.hardbreaks.set(before);
@@ -1473,6 +1477,26 @@ impl Html5<'_> {
             "<img src=\"{src}\" alt=\"{}\"{attrs}>",
             encode_attribute_value(&alt)
         );
+        if image_format(block.metadata.attr("format"), &src).as_deref() == Some("svg") {
+            let (width, height) = (block.metadata.attr("width"), block.metadata.attr("height"));
+            if block.metadata.has_option("inline") {
+                img = self
+                    .read_svg(&src, width, height)
+                    .unwrap_or_else(|| format!("<span class=\"alt\">{alt}</span>"));
+            } else if block.metadata.has_option("interactive") {
+                let fallback = match block.metadata.attr("fallback") {
+                    Some(f) => format!(
+                        "<img src=\"{}\" alt=\"{}\"{attrs}>",
+                        self.image_uri(block, f),
+                        encode_attribute_value(&alt)
+                    ),
+                    None => format!("<span class=\"alt\">{alt}</span>"),
+                };
+                img = format!(
+                    "<object type=\"image/svg+xml\" data=\"{src}\"{attrs}>{fallback}</object>"
+                );
+            }
+        }
         if let Some(link) = block.metadata.attr("link") {
             let href = if link == "self" { src.as_str() } else { link };
             img = format!(
@@ -1498,6 +1522,61 @@ impl Html5<'_> {
             Self::id_attr(block),
             classes.join(" ")
         )
+    }
+
+    /// `read_svg_contents`: the SVG of an image to put in the HTML, from a data URI or from a
+    /// file under the document's directory (in the `safe` mode, no other), without what
+    /// comes before `<svg`, with `width` and `height` in place of the dimensions of its start
+    /// tag. `None` if it can't be read or is empty.
+    fn read_svg(&self, src: &str, width: Option<&str>, height: Option<&str>) -> Option<String> {
+        let svg = if let Some(data) = src.strip_prefix("data:") {
+            let (_, encoded) = data.split_once(";base64,")?;
+            String::from_utf8(base64_decode(encoded)?)
+                .ok()?
+                .trim_end()
+                .to_owned()
+        } else {
+            if src.contains("://") {
+                return None;
+            }
+            let docdir = std::path::Path::new(self.doc_attr("docdir").unwrap_or("."));
+            let path = docdir.join(src).canonicalize().ok()?;
+            if !path.starts_with(docdir.canonicalize().ok()?) {
+                return None;
+            }
+            // `normalize`: lines without their trailing blanks
+            let text = std::fs::read_to_string(path).ok()?;
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            text.lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim_end_matches('\n')
+                .to_owned()
+        };
+        if svg.is_empty() {
+            return None;
+        }
+        let mut svg = match svg.find("<svg") {
+            Some(i) if !svg.starts_with("<svg") => svg[i..].to_owned(),
+            _ => svg,
+        };
+        if width.is_some() || height.is_some() {
+            // `SvgStartTagRx`, without its `width`, `height` and `style` (`DimensionAttributeRx`)
+            if svg.starts_with("<svg")
+                && let Some(end) = svg.find('>')
+                && svg[4..end].chars().next().is_none_or(char::is_whitespace)
+            {
+                let mut tag = without_dimensions(&svg[..end]);
+                for (name, value) in [("width", width), ("height", height)] {
+                    if let Some(value) = value {
+                        tag.push_str(&format!(" {name}=\"{value}\""));
+                    }
+                }
+                svg = format!("{tag}>{}", &svg[end + 1..]);
+            }
+        }
+        Some(svg)
     }
 
     /// `image_uri`: the target, in `imagesdir` unless it is a URL or an absolute path.
@@ -1920,9 +1999,9 @@ impl Html5<'_> {
         let Some(principal) = &item.principal else {
             return String::new();
         };
-        let on = self
-            .attr_at("hardbreaks-option", item.location.map_or(0, |l| l.0))
-            .is_some();
+        let offset = item.location.map_or(0, |l| l.0);
+        let on = self.attr_at("hardbreaks-option", offset).is_some()
+            || self.attr_at("hardbreaks", offset).is_some();
         let before = self.hardbreaks.replace(on);
         let out = self.inlines(principal);
         self.hardbreaks.set(before);
@@ -2623,10 +2702,32 @@ impl Html5<'_> {
         } else {
             let dir = self.doc_attr("imagesdir").unwrap_or_default();
             src = web_path(target, dir);
-            format!(
+            let options: Vec<&str> = get("opts")
+                .or(get("options"))
+                .map(|o| o.split(',').map(str::trim).collect())
+                .unwrap_or_default();
+            let img = format!(
                 "<img src=\"{src}\" alt=\"{}\"{attrs}>",
                 encode_attribute_value(&alt)
-            )
+            );
+            if image_format(get("format"), &src).as_deref() != Some("svg") {
+                img
+            } else if options.contains(&"inline") {
+                self.read_svg(&src, get("width"), get("height"))
+                    .unwrap_or_else(|| format!("<span class=\"alt\">{alt}</span>"))
+            } else if options.contains(&"interactive") {
+                let fallback = match get("fallback") {
+                    Some(f) => format!(
+                        "<img src=\"{}\" alt=\"{}\"{attrs}>",
+                        web_path(f, dir),
+                        encode_attribute_value(&alt)
+                    ),
+                    None => format!("<span class=\"alt\">{alt}</span>"),
+                };
+                format!("<object type=\"image/svg+xml\" data=\"{src}\"{attrs}>{fallback}</object>")
+            } else {
+                img
+            }
         };
         if let Some(link) = get("link") {
             let href = if link == "self" { src.as_str() } else { link };
@@ -2672,6 +2773,25 @@ impl Html5<'_> {
 }
 
 mod document;
+
+/// An anchor that starts the text of a list item or a term without reference text of its own
+/// has the rest of the text as its reference text (`LeadingInlineAnchorRx`); it comes first, so
+/// that [`collect_anchors`] doesn't give it none.
+fn leading_anchor(inlines: &[Inline], out: &mut Vec<(String, Option<String>)>) {
+    if let Some((
+        Inline::Anchor {
+            id,
+            reftext: None,
+            bibliography: false,
+            ..
+        },
+        rest,
+    )) = inlines.split_first()
+    {
+        let text = model::plain_text(rest);
+        out.push((id.clone(), Some(text.trim_start().to_owned())));
+    }
+}
 
 /// Collects the inline anchors of a text, with their reference texts.
 fn collect_anchors(inlines: &[Inline], out: &mut Vec<(String, Option<String>)>) {
@@ -2895,6 +3015,82 @@ fn asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
         }
     }
     out
+}
+
+/// `image_format`: the `format` attribute, or what a data URI or the extension says.
+fn image_format(format: Option<&str>, uri: &str) -> Option<String> {
+    if let Some(format) = format.filter(|f| !f.is_empty()) {
+        return Some(if format == "jpg" { "jpeg" } else { format }.to_owned());
+    }
+    if let Some(data) = uri.strip_prefix("data:image/")
+        && let Some((format, _)) = data.split_once(';')
+    {
+        return Some(if format == "svg+xml" { "svg" } else { format }.to_owned());
+    }
+    let name = uri.rsplit('/').next().unwrap_or(uri);
+    let ext = &name[name.rfind('.')? + 1..];
+    if ext == "svg"
+        || (ext.starts_with("svg") && matches!(ext.as_bytes().get(3), Some(b'?' | b'#')))
+    {
+        Some("svg".to_owned())
+    } else {
+        Some(ext.to_owned())
+    }
+}
+
+/// An SVG start tag (without its `>`) without its `width`, `height` and `style` attributes.
+fn without_dimensions(tag: &str) -> String {
+    let mut out = String::with_capacity(tag.len());
+    let mut rest = tag;
+    while let Some(i) = rest.find(char::is_whitespace) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i..];
+        let name_start = after.len() - after.trim_start().len();
+        let attr = &after[name_start..];
+        let removed = ["width=", "height=", "style="].iter().find_map(|name| {
+            let value = attr.strip_prefix(name)?;
+            let quote = value.chars().next().filter(|&q| q == '"' || q == '\'')?;
+            let close = value[1..].find(quote)?;
+            Some(name_start + name.len() + close + 2)
+        });
+        match removed {
+            Some(len) => rest = &after[len..],
+            None => {
+                out.push_str(&after[..name_start.max(1)]);
+                rest = &after[name_start.max(1)..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Decodes base64 (the standard alphabet, padding optional); `None` if it isn't.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let bytes: Vec<u8> = text
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut n = 0u32;
+        for (k, &b) in chunk.iter().enumerate() {
+            n |= value(b)? << (18 - 6 * k);
+        }
+        let len = chunk.len() * 6 / 8;
+        out.extend_from_slice(&n.to_be_bytes()[1..1 + len]);
+    }
+    Some(out)
 }
 
 /// `Helpers.int_to_roman`: `4` is `IV`.
