@@ -93,6 +93,9 @@ pub struct Base {
     /// The line height, relative to the font size.
     pub line_height: f32,
     pub align: Alignment,
+    /// Lines at least as high as the base font's (`normalize_line_height`: a zero-width space
+    /// in the base font starts each line), whatever fonts they hold.
+    pub normalize: bool,
 }
 
 /// A glyph, positioned in its run.
@@ -125,6 +128,9 @@ pub struct GlyphRun {
 #[derive(Debug, Clone)]
 pub struct Line {
     pub height: f32,
+    /// How much of the line must fit on a page: down to its descender (Prawn's
+    /// `enough_height_for_this_line?`), without the leading below it.
+    pub fit: f32,
     /// The baseline, from the top of the line.
     pub baseline: f32,
     pub runs: Vec<GlyphRun>,
@@ -240,6 +246,28 @@ pub fn lay_out(
         }
     }
     let mut layout = builder.build(text);
+    // the base font's metrics (ascent, height, line gap), those of a line of it: for
+    // normalized lines and empty ones
+    let mut base_metrics = None;
+    let mut base_metrics = |fonts: &mut Fonts, lcx: &mut LayoutContext<Brush>| {
+        *base_metrics.get_or_insert_with(|| {
+            let mut plain = base.clone();
+            plain.normalize = false;
+            let line = lay_out(fonts, lcx, &Rich::plain("x"), &plain, f32::MAX);
+            line.lines.first().and_then(|l| l.runs.first()).map_or(
+                (0.9 * base.size, base.size * 1.2, 0.0),
+                |run| {
+                    let m = fonts.metrics(&run.font);
+                    (
+                        m.ascender * run.size,
+                        m.height() * run.size,
+                        m.line_gap * run.size,
+                    )
+                },
+            )
+        })
+    };
+    let normalized = (base.normalize && !text.is_empty()).then(|| base_metrics(fonts, lcx));
     layout.set_alignment(base.align, AlignmentOptions::default());
     layout.break_all_lines(Some(width));
     let mut lines = Vec::new();
@@ -305,7 +333,7 @@ pub fn lay_out(
         // (`calc_line_metrics`'s `padding_top`, the first line's `initial_gap`)
         let size = runs.iter().map(|r| r.size).fold(base.size, f32::max);
         let leading = (base.line_height - 1.0) * size;
-        let (mut ascent, mut height, mut gap) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut ascent, mut height, mut gap) = normalized.unwrap_or_default();
         for run in &mut runs {
             let m = fonts.metrics(&run.font);
             run.rise = match run.brush.script {
@@ -320,13 +348,13 @@ pub fn lay_out(
             }
         }
         if runs.is_empty() {
-            // an empty line: the base font's metrics, approximately
-            ascent = 0.9 * base.size;
-            height = metrics.line_height;
+            // an empty line: the base font's metrics
+            (ascent, height, gap) = base_metrics(fonts, lcx);
         }
         let _ = top;
         lines.push(Line {
             height: height + leading,
+            fit: ascent + leading / 2.0 + gap + (height - ascent - gap),
             baseline: ascent + leading / 2.0 + gap,
             runs,
         });
@@ -363,6 +391,7 @@ mod tests {
             italic: false,
             line_height: 1.15,
             align: Alignment::Justify,
+            normalize: false,
         };
         let laid = lay_out(&mut fonts, &mut lcx, &rich, &base, 498.8);
         let line = |k: usize| {

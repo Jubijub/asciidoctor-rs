@@ -269,6 +269,7 @@ impl Layout<'_> {
             italic: style.contains("italic"),
             line_height: get_num("line_height").unwrap_or(1.15),
             align: alignment(get_str("text_align").as_deref()),
+            normalize: false,
         }
     }
 
@@ -309,9 +310,16 @@ impl Layout<'_> {
 
     /// Draws laid out text at the cursor, going to the next page between lines as needed.
     fn draw_text(&mut self, laid: &Laid, x: f32) {
+        self.draw_text_above(laid, x, 0.0);
+    }
+
+    /// [`Self::draw_text`], keeping `gutter` free below the last line on its page (the bottom
+    /// padding of the box it ends: `pad_box`'s `bottom_gutter`).
+    fn draw_text_above(&mut self, laid: &Laid, x: f32, gutter: f32) {
+        let last = laid.lines.len().saturating_sub(1);
         for k in 0..laid.lines.len() {
-            let h = laid.lines[k].height;
-            self.ensure(h);
+            let (h, fit) = (laid.lines[k].height, laid.lines[k].fit);
+            self.ensure(if k == last { fit + gutter } else { fit });
             self.pages.draw_line(laid, k, x, self.y);
             self.y += h;
         }
@@ -576,6 +584,7 @@ impl Layout<'_> {
         }
         let levels = self.toc_levels();
         let mut base = self.base("toc", None);
+        base.normalize = true;
         base.align = Alignment::Left;
         let indent = self.num("toc_indent").unwrap_or(15.0);
         let dot_color = self
@@ -977,6 +986,26 @@ impl Layout<'_> {
         self.caption(block, true);
     }
 
+    /// The height of the caption of a block above it, with its margins.
+    fn caption_height(&mut self, block: &Block) -> f32 {
+        let Some(title) = &block.title else {
+            return 0.0;
+        };
+        let base = Base {
+            normalize: true,
+            ..self.base("caption", None)
+        };
+        let mut rich = Rich::default();
+        if let Some(caption) = &block.caption {
+            rich.push(caption, None);
+        }
+        let titled = self.rich(title, &base);
+        append(&mut rich, &titled);
+        self.lay_out(&rich, &base, self.width).height()
+            + self.num("caption_margin_inside").unwrap_or(4.0)
+            + self.num("caption_margin_outside").unwrap_or(0.0)
+    }
+
     fn caption(&mut self, block: &Block, bottom: bool) {
         let Some(title) = &block.title else { return };
         let (inside, outside) = (
@@ -984,7 +1013,10 @@ impl Layout<'_> {
             self.num("caption_margin_outside").unwrap_or(0.0),
         );
         self.space(if bottom { inside } else { outside });
-        let base = self.base("caption", None);
+        let base = Base {
+            normalize: true,
+            ..self.base("caption", None)
+        };
         let mut rich = Rich::default();
         if let Some(caption) = &block.caption {
             rich.push(caption, None);
@@ -1182,7 +1214,6 @@ impl Layout<'_> {
     }
 
     fn listing(&mut self, block: &Block) {
-        self.block_title(block);
         // `theme_font :code` makes `code_line_height` the base line height
         let base = self.base("code", Some("codespan"));
         let Content::Inlines(inlines) = &block.content else {
@@ -1200,11 +1231,6 @@ impl Layout<'_> {
         };
         let padding = expand_box(self.theme.get("code_padding"), [11.0; 4]);
         let border_width = self.num("code_border_width").unwrap_or(0.75);
-        let start = {
-            self.ensure(base.size * base.line_height + padding[0] + padding[2]);
-            self.begin_box()
-        };
-        self.y += padding[0];
         let laid = self.lay_out(
             &rich,
             &Base {
@@ -1213,8 +1239,21 @@ impl Layout<'_> {
             },
             self.width - padding[1] - padding[3],
         );
+        // `arrange_block`: the block starts on the next page unless its caption and its first
+        // line fit on this one (the caption and the box don't count as content)
+        let first = laid.lines.first().map_or(0.0, |l| l.fit);
+        let gutter = if laid.lines.len() <= 1 {
+            padding[2]
+        } else {
+            0.0
+        };
+        let caption = self.caption_height(block);
+        self.ensure(caption + padding[0] + first + gutter);
+        self.block_title(block);
+        let start = self.begin_box();
+        self.y += padding[0];
         let x = self.x + padding[3];
-        self.draw_text(&laid, x);
+        self.draw_text_above(&laid, x, padding[2]);
         self.y += padding[2];
         let fill = match &highlighted {
             Some((_, Some(background))) => Some(*background),
@@ -1369,7 +1408,12 @@ impl Layout<'_> {
             && let Some(title) = &block.title
         {
             let mut base = self.base("sidebar_title", Some("heading_h4"));
-            base.align = alignment(self.str("sidebar_title_text_align"));
+            base.align = alignment(
+                self.str("sidebar_title_text_align")
+                    .or(self.str("heading_text_align")),
+            );
+            // `convert_sidebar`: in the heading line height
+            base.line_height = self.num("heading_line_height").unwrap_or(base.line_height);
             let rich = self.rich(title, &base);
             self.text(&rich, &base, 0.0);
             self.space(self.num("heading_margin_bottom").unwrap_or(10.0));
@@ -1789,7 +1833,11 @@ impl Layout<'_> {
             .flatten()
             .or_else(|| self.num("list_item_spacing"))
             .unwrap_or(6.0);
-        let base = self.base("base", None);
+        // item text in lines normalized to the base font (`normalize_line_height`)
+        let base = Base {
+            normalize: true,
+            ..self.base("base", None)
+        };
         let ordered = block.variant.as_deref() == Some("ordered");
         let start = block
             .metadata
@@ -1826,6 +1874,7 @@ impl Layout<'_> {
                     .to_owned()
             };
             let mut marker_base = base.clone();
+            marker_base.normalize = false;
             marker_base.color = self.color("list_marker_font_color").unwrap_or(base.color);
             let placement = if callout {
                 // `convert_colist_item`: the marker centred in the width of itself and an `x`,
@@ -1949,7 +1998,10 @@ impl Layout<'_> {
         let Content::Items(items) = &block.content else {
             return;
         };
-        let base = self.base("base", None);
+        let base = Base {
+            normalize: true,
+            ..self.base("base", None)
+        };
         let indent = self
             .num("description_list_description_indent")
             .unwrap_or(15.0);

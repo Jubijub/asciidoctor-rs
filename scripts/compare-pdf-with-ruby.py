@@ -122,6 +122,7 @@ def main():
         compared += 1
         same_pages += len(a) == len(b)
         page_diffs = []
+        max_delta = 0.0
         for k, (pa, pb) in enumerate(zip(a, b)):
             total_pages += 1
             la = [norm(t) for _, t in pa if norm(t)]
@@ -130,15 +131,19 @@ def main():
                 same_page_text += 1
                 ya = [y for y, t in pa if norm(t)]
                 yb = [y for y, t in pb if norm(t)]
-                deltas.extend(abs(x - y) for x, y in zip(ya, yb))
+                page_deltas = [abs(x - y) for x, y in zip(ya, yb)]
+                deltas.extend(page_deltas)
+                max_delta = max([max_delta, *page_deltas])
             else:
                 first = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), min(len(la), len(lb)))
                 page_diffs.append({"page": k + 1, "ruby": la[first:first + 2], "rs": lb[first:first + 2]})
         doc_same = len(a) == len(b) and not page_diffs
         same_text += doc_same
-        if not doc_same:
-            report.append({"path": str(path.relative_to(WORKSPACE)), "pages": [len(a), len(b)],
-                           "differences": page_diffs[:3]})
+        # every document, to compare two runs: its pages that differ, and how far apart the
+        # lines of the others are at most
+        report.append({"path": str(path.relative_to(WORKSPACE)), "pages": [len(a), len(b)],
+                       "differing_pages": len(page_diffs), "max_line_delta": max_delta,
+                       "differences": page_diffs[:3]})
     out_dir = REPO / "target/compare-pdf"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
