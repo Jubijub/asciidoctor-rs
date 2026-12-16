@@ -2413,7 +2413,8 @@ impl Layout<'_> {
                     _ => Alignment::Left,
                 };
                 let rich = self.cell_rich(cell, &base);
-                let laid = self.lay_out(&rich, &base, width - padding[1] - padding[3]);
+                // a point wider than the cell's content (prawn-table's `FPTolerance`)
+                let laid = self.lay_out(&rich, &base, width - padding[1] - padding[3] + 1.0);
                 let rowspan = cell.rowspan.unwrap_or(1).max(1).min(rows.len() - r);
                 cells.push((r, x, width, rowspan, laid, cell.valign));
             }
