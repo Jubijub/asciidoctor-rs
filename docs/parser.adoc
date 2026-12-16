@@ -547,8 +547,9 @@ footnote with that id, or the id).
   lines before the substitutions, not after. `[%reversed]` on ordered lists.
 * The `%hardbreaks` option and `hardbreaks-option` give no `Break` nodes in the tree; the
   HTML converter adds the line breaks itself (`post_replacements`).
-* Substitutions in single-quoted attribute values (`[quote, 'who https://x.org[y]']`):
-  Asciidoctor applies the normal substitutions to them.
+* Single-quoted attribute values (`[quote, 'who https://x.org[y]']`) get the normal
+  substitutions in the model (`Metadata::substituted`), as Asciidoctor gives them; the ASG keeps
+  them as written (the Ruby adapter shows the placeholders of its own inline converter there).
 * `docdate`, `doctime`, `docyear`, `docdatetime`, `localdate`... are not set.
 * A link whose target holds brackets (`link:https://example.org/?q=[a b][text]`) isn't found.
 * A character reference in brackets at the start of a list item (`[&#10004;] done`) is left

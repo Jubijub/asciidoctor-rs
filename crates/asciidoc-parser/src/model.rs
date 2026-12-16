@@ -31,12 +31,27 @@ pub struct Document {
     pub header: Option<Header>,
     pub blocks: Vec<Block>,
     pub location: Option<Loc>,
+    /// For a man page, its Name section (`Parser.parse_manpage_header`).
+    pub manpage_name: Option<ManpageName>,
+}
+
+/// The Name section of a man page, which Asciidoctor takes out of the body: `name, name2 -
+/// purpose` (`mannames`, `manpurpose`), with the title and id of the section.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManpageName {
+    pub names: Vec<String>,
+    pub purpose: String,
+    pub title: Vec<Inline>,
+    pub id: Option<String>,
 }
 
 /// The header of a document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Header {
     pub title: Vec<Inline>,
+    /// The id and roles the attribute lines and anchor above the title give.
+    pub id: Option<String>,
+    pub roles: Vec<String>,
     pub authors: Vec<crate::Author>,
     /// `None` for a header that is only the title the `doctitle` attribute gives.
     pub location: Option<Loc>,
@@ -146,11 +161,19 @@ pub struct Metadata {
     pub attributes: BTreeMap<String, String>,
     pub options: Vec<String>,
     pub roles: Vec<String>,
+    /// The attributes written in single quotes, with the normal substitutions applied
+    /// (`AttributeList#parse_attribute`): an attribution with a link. Not in the ASG.
+    pub substituted: BTreeMap<String, Vec<Inline>>,
 }
 
 impl Metadata {
     pub fn is_empty(&self) -> bool {
         self.attributes.is_empty() && self.options.is_empty() && self.roles.is_empty()
+    }
+
+    /// An attribute, with the normal substitutions if it was single-quoted.
+    pub fn inline(&self, name: &str) -> Option<&[Inline]> {
+        self.substituted.get(name).map(Vec::as_slice)
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {
@@ -424,6 +447,33 @@ fn is_header_derived(name: &str) -> bool {
         base,
         "author" | "authorinitials" | "firstname" | "middlename" | "lastname" | "email"
     )
+}
+
+/// The names and purpose of a man page's Name section (`ManpageNamePurposeRx`, names split
+/// at commas), if its text reads `name - purpose` (see [`is_name_purpose`]).
+fn name_purpose(text: &str) -> Option<(Vec<String>, String)> {
+    if !is_name_purpose(text) {
+        return None;
+    }
+    let joined = text
+        .lines()
+        .filter(|l| !crate::lines::is_comment_line(l))
+        .map(|l| l.trim_start())
+        .collect::<Vec<_>>()
+        .join(" ");
+    // the first ` - `, the blanks around it being any number of spaces or tabs
+    let bytes = joined.as_bytes();
+    let blank = |b: u8| b == b' ' || b == b'\t';
+    let dash = (1..bytes.len()).find(|&i| {
+        bytes[i] == b'-' && blank(bytes[i - 1]) && bytes.get(i + 1).is_some_and(|&b| blank(b))
+    })?;
+    let names = joined[..dash].trim_end_matches([' ', '\t']);
+    let purpose = joined[dash + 1..].trim_start_matches([' ', '\t']);
+    let names = names
+        .split(',')
+        .map(|n| n.trim_start().to_owned())
+        .collect();
+    Some((names, purpose.to_owned()))
 }
 
 /// Whether the text of a man page's Name section reads `name - purpose`:
@@ -707,6 +757,8 @@ impl Lowering<'_> {
             // the header is only the title the `doctitle` attribute gives
             out_header = Some(Header {
                 title: title.clone(),
+                id: None,
+                roles: Vec::new(),
                 authors: Vec::new(),
                 location: None,
             });
@@ -725,8 +777,32 @@ impl Lowering<'_> {
                     start = Some(s);
                     end = Some(e);
                 }
+                // the attribute lines and anchors above the title
+                let (mut id, mut roles) = (None, Vec::new());
+                for child in header.syntax().children() {
+                    match child.kind() {
+                        BLOCK_ATTRIBUTE_LINE => {
+                            if let Some(list) = token_of(&child, ATTRLIST) {
+                                let sh = crate::attrlist::AttrList::parse(&self.token_text(&list))
+                                    .shorthand();
+                                id = sh.id.or(id);
+                                roles.extend(sh.roles);
+                            }
+                        }
+                        BLOCK_ANCHOR => {
+                            if let Some(list) = token_of(&child, ATTRLIST) {
+                                let text = list.text();
+                                id = Some(text.split(',').next().unwrap_or(text).to_owned());
+                            }
+                        }
+                        DOCUMENT_TITLE => break,
+                        _ => {}
+                    }
+                }
                 out_header = Some(Header {
                     title,
+                    id: id.filter(|i| !i.is_empty()),
+                    roles,
                     authors: self.authors.clone(),
                     location,
                 });
@@ -742,8 +818,11 @@ impl Lowering<'_> {
                 .find(|e| e.name() == name)
                 .is_some_and(|e| !e.is_unset())
         };
+        let mut manpage_name = None;
         let (lowered, range) = if self.manpage && !(set("manname") && set("manpurpose")) {
-            self.manpage_blocks(&blocks)
+            let (blocks, range, name) = self.manpage_blocks(&blocks);
+            manpage_name = name;
+            (blocks, range)
         } else {
             self.blocks(&blocks)
         };
@@ -756,6 +835,7 @@ impl Lowering<'_> {
             header: out_header,
             blocks: lowered,
             location: start.zip(end),
+            manpage_name,
         }
     }
 
@@ -778,24 +858,45 @@ impl Lowering<'_> {
     /// The blocks of a man page (`Parser.parse_manpage_header`): a first section at level 1
     /// whose first paragraph reads `name - purpose` is the Name section, which goes to the
     /// header (`manname`, `manpurpose`); the blocks after that paragraph stay in the body.
-    fn manpage_blocks(&self, blocks: &[AstBlock]) -> (Vec<Block>, Option<Loc>) {
+    fn manpage_blocks(
+        &self,
+        blocks: &[AstBlock],
+    ) -> (Vec<Block>, Option<Loc>, Option<ManpageName>) {
         if let Some(AstBlock::Section(name)) = blocks.first()
             && name.level() == 1
         {
             let children: Vec<AstBlock> = name.blocks().collect();
-            if let Some(AstBlock::Paragraph(p)) = children.first()
-                && p.metadata_is_empty()
-                && is_name_purpose(&p.syntax().text().to_string())
+            let text = match children.first() {
+                Some(AstBlock::Paragraph(p)) if p.metadata_is_empty() => {
+                    Some(p.syntax().text().to_string())
+                }
+                _ => None,
+            };
+            if let Some(text) = text
+                && let Some((names, purpose)) = name_purpose(&text)
             {
+                let meta = blocks[0].metadata();
+                let manpage_name = ManpageName {
+                    names,
+                    purpose,
+                    title: name
+                        .title()
+                        .and_then(|t| t.inlines())
+                        .map(|i| self.title_inlines(&i, meta.shorthand.id.is_none()))
+                        .unwrap_or_default(),
+                    id: meta.shorthand.id.filter(|id| !id.is_empty()),
+                };
                 let rest: Vec<AstBlock> = children[1..]
                     .iter()
                     .cloned()
                     .chain(blocks[1..].iter().cloned())
                     .collect();
-                return self.blocks(&rest);
+                let (blocks, range) = self.blocks(&rest);
+                return (blocks, range, Some(manpage_name));
             }
         }
-        self.blocks(blocks)
+        let (blocks, range) = self.blocks(blocks);
+        (blocks, range, None)
     }
 
     /// The blocks of a part (a level-0 section of a book), as `Parser.next_section` arranges
@@ -1438,11 +1539,72 @@ impl Lowering<'_> {
                 }
             }
         }
+        // the single-quoted values, substituted, under each name they have
+        let mut substituted = BTreeMap::new();
+        let mut quoted = |list: &crate::attrlist::AttrList, first: usize, names: &[&str]| {
+            for key in &list.single_quoted {
+                let Some(value) = attributes.get(key) else {
+                    continue;
+                };
+                let text = self.text_inlines(value);
+                if let Some(n) = key.strip_prefix('$').and_then(|n| n.parse::<usize>().ok())
+                    && let Some(name) = (n - 1).checked_sub(first).and_then(|i| names.get(i))
+                {
+                    substituted.insert((*name).to_owned(), text.clone());
+                }
+                substituted.insert(key.clone(), text);
+            }
+        };
+        match &macro_attrs {
+            Some((list, _)) => {
+                quoted(&meta.attributes, 1, &[]);
+                quoted(list, 0, positional_names);
+            }
+            None => quoted(&meta.attributes, 1, positional_names),
+        }
         Metadata {
             attributes,
             options,
             roles,
+            substituted,
         }
+    }
+
+    /// A value parsed as inline markup with the normal substitutions, with the attributes of
+    /// the document (at its end: the values are short and rarely refer to attributes).
+    fn text_inlines(&self, value: &str) -> Vec<Inline> {
+        let attributes = self
+            .attributes
+            .map_or_else(crate::Attributes::with_defaults, |a| a.at(usize::MAX));
+        let context = crate::inline::Context {
+            experimental: attributes.get("experimental").is_some(),
+            compat: attributes.get("compat-mode").is_some(),
+            ..Default::default()
+        };
+        let parse = crate::parser::parse_inline_with(value, context, attributes);
+        let Some(root) = ast::InlineRoot::cast(parse.syntax()) else {
+            return Vec::new();
+        };
+        let lx = Lowering {
+            book: self.book,
+            manpage: self.manpage,
+            section_levels: Default::default(),
+            reference_values: parse.reference_values.clone(),
+            entry_values: Default::default(),
+            footnotes: Default::default(),
+            callouts: Default::default(),
+            authors: Vec::new(),
+            tables: None,
+            verbatim_layouts: None,
+            source_attributes: None,
+            attributes: None,
+            imagesdir: None,
+            refs: self.refs.clone(),
+        };
+        let mut values = lx.inlines(&root.inlines());
+        relocate(&mut values, (0, 0));
+        strip_locations(&mut values);
+        values
     }
 
     /// Lowers the `ordinal`-th item of a list.
@@ -1817,6 +1979,21 @@ impl Lowering<'_> {
         let mut xref = None;
         let (variant, target, inlines) = if m.is_xref() {
             xref = Some(xref_target(&raw, name.is_some()));
+            // `xref:` takes attributes from its text when it has an `=`
+            // (`extract_attributes_from_text`)
+            let compat = self.attributes.is_some_and(|a| {
+                a.get("compat-mode", usize::from(m.syntax().text_range().start()))
+                    .is_some()
+            });
+            if name.is_some()
+                && !compat
+                && let Some(content) = m.bracket_content().filter(|c| c.contains('='))
+            {
+                let list = crate::attrlist::AttrList::parse(&content);
+                for (k, v) in &list.named {
+                    attributes.insert(k.clone(), v.clone());
+                }
+            }
             let mut target = xref_refid(&raw, name.is_some());
             // a fragment that isn't an id but looks like reference text (a space or an
             // uppercase letter) is resolved to the id that has it (`Document#resolve_id`),
@@ -2423,6 +2600,48 @@ fn for_each_text(values: &mut [Inline], f: &mut dyn FnMut(&mut String, &mut bool
             | Inline::Anchor { .. }
             | Inline::Break { .. }
             | Inline::Callout { .. } => {}
+        }
+    }
+}
+
+/// Takes the locations out of `values` (text that isn't in the source).
+fn strip_locations(values: &mut [Inline]) {
+    for v in values {
+        match v {
+            Inline::Text { location, .. }
+            | Inline::Kbd { location, .. }
+            | Inline::Menu { location, .. }
+            | Inline::Anchor { location, .. }
+            | Inline::Break { location }
+            | Inline::Callout { location, .. } => *location = None,
+            Inline::Span {
+                inlines,
+                location,
+                marks,
+                ..
+            } => {
+                *location = None;
+                *marks = None;
+                strip_locations(inlines);
+            }
+            Inline::Ref {
+                inlines, location, ..
+            }
+            | Inline::Pass {
+                inlines, location, ..
+            }
+            | Inline::Footnote {
+                inlines, location, ..
+            }
+            | Inline::Image {
+                alt: inlines,
+                location,
+                ..
+            } => {
+                *location = None;
+                strip_locations(inlines);
+            }
+            Inline::IndexTerm { inlines } | Inline::Button { inlines } => strip_locations(inlines),
         }
     }
 }

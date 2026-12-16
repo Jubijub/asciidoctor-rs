@@ -32,6 +32,7 @@ pub fn convert(parse: &Parse, standalone: bool) -> String {
         highlighted: Cell::new(false),
         verbatim: Cell::new(false),
         doc_blocks: Vec::new(),
+        manname_id: None,
     };
     html.prepare(&mut doc);
     if standalone {
@@ -79,6 +80,8 @@ struct Html5<'p> {
     verbatim: Cell<bool>,
     /// The blocks of the document, for `toc::[]`.
     doc_blocks: Vec<Block>,
+    /// The id generated for the Name section of a man page.
+    manname_id: Option<String>,
 }
 
 /// The state of the first pass.
@@ -133,6 +136,26 @@ impl Html5<'_> {
             title_ids: HashMap::new(),
         };
         let mut refs = HashMap::new();
+        // the Name section of a man page was parsed first, and has its id
+        if let Some(name) = &doc.manpage_name {
+            let id = match &name.id {
+                Some(id) => Some(id.clone()),
+                None => self
+                    .attr_at("sectids", self.body_start.get())
+                    .is_some()
+                    .then(|| {
+                        self.generate_id(
+                            &self.inlines(&name.title),
+                            self.body_start.get(),
+                            &state.ids,
+                        )
+                    }),
+            };
+            if let Some(id) = id {
+                state.ids.insert(id.clone());
+                self.manname_id = Some(id);
+            }
+        }
         for block in &mut doc.blocks {
             self.prepare_block(block, &mut state, &mut refs);
         }
@@ -435,11 +458,24 @@ impl Html5<'_> {
     fn embedded(&self, doc: &model::Document) -> String {
         let mut result: Vec<String> = Vec::new();
         let notitle = self.doc_attr("notitle").is_some() && self.doc_attr("showtitle").is_none();
+        let manpage = self.doc_attr("doctype") == Some("manpage");
         if let Some(header) = &doc.header
             && !header.title.is_empty()
             && !notitle
         {
-            result.push(format!("<h1>{}</h1>", self.inlines(&header.title)));
+            let id = header
+                .id
+                .as_ref()
+                .map_or(String::new(), |id| format!(" id=\"{id}\""));
+            let class = class_attr(&(!header.roles.is_empty()).then(|| header.roles.join(" ")));
+            let suffix = if manpage { " Manual Page" } else { "" };
+            result.push(format!(
+                "<h1{id}{class}>{}{suffix}</h1>",
+                self.inlines(&header.title)
+            ));
+        }
+        if manpage && let Some(name) = self.manname_section(doc) {
+            result.push(name);
         }
         let has_sections = doc.blocks.iter().any(|b| b.name == "section");
         if has_sections
@@ -537,6 +573,35 @@ impl Html5<'_> {
             placement.to_owned(),
             position.map(str::to_owned),
             class.or(default_class.map(str::to_owned)),
+        ))
+    }
+
+    /// `generate_manname_section`: the Name section of a man page, from its names and purpose.
+    fn manname_section(&self, doc: &model::Document) -> Option<String> {
+        let name = doc.manpage_name.as_ref()?;
+        let mut title = match self.doc_attr("manname-title") {
+            Some(title) => title.to_owned(),
+            None if name.title.is_empty() => "Name".to_owned(),
+            None => self.inlines(&name.title),
+        };
+        // upper case when the next section's title is
+        if let Some(next) = doc.blocks.iter().find(|b| b.name == "section")
+            && let Some(next_title) = &next.title
+        {
+            let next_title = self.inlines(next_title);
+            if next_title == next_title.to_uppercase() {
+                title = title.to_uppercase();
+            }
+        }
+        let id = name
+            .id
+            .clone()
+            .or_else(|| self.manname_id.clone())
+            .map_or(String::new(), |id| format!(" id=\"{id}\""));
+        Some(format!(
+            "<h2{id}>{title}</h2>\n<div class=\"sectionbody\">\n<p>{} - {}</p>\n</div>",
+            name.names.join(", "),
+            name.purpose
         ))
     }
 
@@ -1305,8 +1370,16 @@ impl Html5<'_> {
 
     /// The attribution of a quote or verse (`&#8212; who<br>\n<cite>title</cite>`).
     fn attribution(&self, block: &Block) -> String {
-        let attribution = block.metadata.attr("attribution");
-        let citetitle = block.metadata.attr("citetitle");
+        // as stored: substituted if single-quoted, else as written
+        let value = |name: &str| -> Option<String> {
+            match block.metadata.inline(name) {
+                Some(inlines) => Some(self.inlines(inlines)),
+                None => block.metadata.attr(name).map(str::to_owned),
+            }
+        };
+        let attribution = value("attribution");
+        let citetitle = value("citetitle");
+        let (attribution, citetitle) = (attribution.as_deref(), citetitle.as_deref());
         if attribution.is_none() && citetitle.is_none() {
             return String::new();
         }
@@ -2253,8 +2326,9 @@ impl Html5<'_> {
                 target,
                 inlines,
                 xref,
+                attributes,
                 ..
-            } => out.push_str(&self.xref(target, xref.as_ref(), inlines)),
+            } => out.push_str(&self.xref(target, xref.as_ref(), inlines, attributes)),
             Inline::Pass {
                 name,
                 monospace,
@@ -2346,7 +2420,16 @@ impl Html5<'_> {
     }
 
     /// A cross reference: its text, or that of its target (`xreftext`), or `[id]`.
-    fn xref(&self, target: &str, xref: Option<&model::XrefTarget>, inlines: &[Inline]) -> String {
+    fn xref(
+        &self,
+        target: &str,
+        xref: Option<&model::XrefTarget>,
+        inlines: &[Inline],
+        attributes: &std::collections::BTreeMap<String, String>,
+    ) -> String {
+        let class = attributes
+            .get("role")
+            .map_or(String::new(), |r| format!(" class=\"{r}\""));
         let mut fragment = target.to_owned();
         if let Some(x) = xref
             && let Some(path) = &x.path
@@ -2360,7 +2443,7 @@ impl Html5<'_> {
                     } else {
                         self.inlines(inlines)
                     };
-                    return format!("<a href=\"#\">{text}</a>");
+                    return format!("<a href=\"#\"{class}>{text}</a>");
                 }
             } else {
                 let suffix = if x.src2src {
@@ -2383,7 +2466,13 @@ impl Html5<'_> {
                 } else {
                     self.inlines(inlines)
                 };
-                return format!("<a href=\"{href}\">{text}</a>");
+                let options: Vec<String> = attributes
+                    .get("opts")
+                    .or(attributes.get("options"))
+                    .map(|o| o.split(',').map(|s| s.trim().to_owned()).collect())
+                    .unwrap_or_default();
+                let constraints = link_constraint_attrs(attributes, &options);
+                return format!("<a href=\"{href}\"{class}{constraints}>{text}</a>");
             }
         }
         let fragment = if !self.refs.contains_key(&fragment)
@@ -2425,7 +2514,7 @@ impl Html5<'_> {
                 _ => format!("[{fragment}]"),
             }
         };
-        format!("<a href=\"#{fragment}\">{text}</a>")
+        format!("<a href=\"#{fragment}\"{class}>{text}</a>")
     }
 
     fn footnote(

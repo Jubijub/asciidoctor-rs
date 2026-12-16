@@ -11,6 +11,9 @@ pub struct AttrList {
     pub positional: Vec<Option<String>>,
     /// Named values in order.
     pub named: Vec<(String, String)>,
+    /// The values written in single quotes, which Asciidoctor gives the normal substitutions
+    /// (`single_quoted`): `$n` for a positional one, the name for a named one.
+    pub single_quoted: Vec<String>,
 }
 
 /// The block style, id, roles and options an attribute list sets.
@@ -38,10 +41,21 @@ impl AttrList {
                 // A trailing comma leaves no empty value, a lone empty list has none.
                 break;
             }
-            let (name, value, next) = read_entry(&chars, i);
+            let (name, value, next, single_quoted) = read_entry(&chars, i);
             match name {
-                Some(name) => list.named.push((name, value.unwrap_or_default())),
-                None => list.positional.push(value),
+                Some(name) => {
+                    if single_quoted && name != "title" && name != "reftext" {
+                        list.single_quoted.push(name.clone());
+                    }
+                    list.named.push((name, value.unwrap_or_default()))
+                }
+                None => {
+                    if single_quoted {
+                        list.single_quoted
+                            .push(format!("${}", list.positional.len() + 1));
+                    }
+                    list.positional.push(value)
+                }
             }
             i = next;
             skip_blanks(&mut i);
@@ -148,8 +162,12 @@ fn parse_shorthand(value: &str, sh: &mut Shorthand) {
     flush(kind, &mut current, sh);
 }
 
-/// Reads one entry at `i`; returns its name (if named), its value, and where it ends.
-fn read_entry(chars: &[char], i: usize) -> (Option<String>, Option<String>, usize) {
+/// Reads one entry at `i`; returns its name (if named), its value, where it ends, and whether
+/// the value is single-quoted (closed, and not starting with a quote itself).
+fn read_entry(chars: &[char], i: usize) -> (Option<String>, Option<String>, usize, bool) {
+    let single = |at: usize, value: &Option<String>| {
+        chars.get(at) == Some(&'\'') && value.as_ref().is_some_and(|v| !v.starts_with('\''))
+    };
     let (value, mut next) = read_value(chars, i);
     // name=value: the name is the unquoted value up to `=`
     let quoted = matches!(chars.get(i), Some('"' | '\''));
@@ -170,10 +188,12 @@ fn read_entry(chars: &[char], i: usize) -> (Option<String>, Option<String>, usiz
             }
             let (v, n) = read_value(chars, j);
             next = n;
-            return (Some(name.to_owned()), v, next);
+            let quoted = single(j, &v);
+            return (Some(name.to_owned()), v, next, quoted);
         }
     }
-    (None, value, next)
+    let quoted = single(i, &value);
+    (None, value, next, quoted)
 }
 
 /// Reads a value at `i`: quoted (up to the unescaped closing quote) or up to the next comma.
@@ -230,6 +250,12 @@ mod tests {
             l.named,
             [("title".into(), "A, B".into()), ("x".into(), "y".into())]
         );
+    }
+
+    #[test]
+    fn single_quoted_values() {
+        let list = AttrList::parse("quote,'a *b*',\"c\",x='y',title='t','u");
+        assert_eq!(list.single_quoted, ["$2", "x"]);
     }
 
     #[test]

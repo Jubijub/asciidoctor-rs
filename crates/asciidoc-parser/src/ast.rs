@@ -193,6 +193,16 @@ impl Block {
                     }
                     meta.shorthand.roles.extend(sh.roles);
                     meta.shorthand.options.extend(sh.options);
+                    // the positional values follow those of the lists before
+                    let shift = meta.attributes.positional.len();
+                    meta.attributes
+                        .single_quoted
+                        .extend(list.single_quoted.iter().map(|key| {
+                            match key.strip_prefix('$').and_then(|n| n.parse::<usize>().ok()) {
+                                Some(n) => format!("${}", n + shift),
+                                None => key.clone(),
+                            }
+                        }));
                     meta.attributes.positional.extend(list.positional);
                     meta.attributes.named.extend(list.named);
                 }

@@ -153,7 +153,15 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         let position = toc_settings.as_ref().and_then(|(_, p, _)| p.clone());
         classes.push(format!("toc-{}", position.as_deref().unwrap_or("header")));
     }
-    result.push(format!("<body class=\"{}\">", classes.join(" ")));
+    if let Some(header) = &doc.header {
+        classes.extend(header.roles.iter().cloned());
+    }
+    let body_id = doc
+        .header
+        .as_ref()
+        .and_then(|h| h.id.as_ref())
+        .map_or(String::new(), |id| format!(" id=\"{id}\""));
+    result.push(format!("<body{body_id} class=\"{}\">", classes.join(" ")));
     let toc = || {
         format!(
             "<div id=\"toc\" class=\"{}\">\n<div id=\"toctitle\">{}</div>\n{}\n</div>",
@@ -164,7 +172,20 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
     };
     if attr("noheader").is_none() {
         result.push(format!("<div id=\"header\"{max_width}>"));
-        if let Some(header) = &doc.header {
+        if doctype == "manpage" {
+            if let Some(header) = &doc.header {
+                result.push(format!(
+                    "<h1>{} Manual Page</h1>",
+                    html.inlines(&header.title)
+                ));
+            }
+            if toc_auto {
+                result.push(toc());
+            }
+            if let Some(name) = html.manname_section(doc) {
+                result.push(name);
+            }
+        } else if let Some(header) = &doc.header {
             if attr("notitle").is_none() && !header.title.is_empty() {
                 result.push(format!("<h1>{}</h1>", html.inlines(&header.title)));
             }
@@ -207,7 +228,7 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
                 result.push("</div>".to_owned());
             }
         }
-        if toc_auto {
+        if toc_auto && doctype != "manpage" {
             result.push(toc());
         }
         result.push("</div>".to_owned());
