@@ -2500,10 +2500,7 @@ impl Layout<'_> {
                     .iter()
                     .sum();
                 let x: f32 = widths[..col.min(widths.len())].iter().sum();
-                let mut base = self.base("base", None);
-                if *head || cell.style == Some('h') {
-                    base.bold = true;
-                }
+                let mut base = self.cell_base(cell, *head);
                 base.align = match cell.halign {
                     "center" => Alignment::Center,
                     "right" => Alignment::Right,
@@ -2513,13 +2510,20 @@ impl Layout<'_> {
                 // a point wider than the cell's content (prawn-table's `FPTolerance`)
                 let laid = self.lay_out(&rich, &base, width - padding[1] - padding[3] + 1.0);
                 let rowspan = cell.rowspan.unwrap_or(1).max(1).min(rows.len() - r);
-                cells.push((r, x, width, rowspan, laid, cell.valign));
+                // the line gap of the cell's font, which asciidoctor-pdf puts above its text
+                // (`padding_top`), where the first line's own (a code span's) isn't
+                let base_gap = self
+                    .lay_out(&Rich::plain("x"), &base, f32::MAX)
+                    .lines
+                    .first()
+                    .map_or(0.0, |l| l.gap);
+                cells.push((r, x, width, rowspan, laid, cell.valign, base_gap));
             }
         }
         // the height of each row: that of its highest cell, a cell over several rows counting
         // for an even share in each (`Table#row_heights`)
         let mut heights = vec![0.0f32; rows.len()];
-        for (r, _, _, rowspan, laid, _) in &cells {
+        for (r, _, _, rowspan, laid, _, _) in &cells {
             let share = (laid.height() + padding[0] + padding[2]) / *rowspan as f32;
             for height in &mut heights[*r..*r + rowspan] {
                 *height = height.max(share);
@@ -2572,7 +2576,7 @@ impl Layout<'_> {
                 next += 1;
             }
             while next < cells.len() && cells[next].0 == r {
-                let (_, x, width, rowspan, laid, valign) = &cells[next];
+                let (_, x, width, rowspan, laid, valign, base_gap) = &cells[next];
                 next += 1;
                 let x = self.x + x;
                 let h: f32 = heights[r..r + rowspan].iter().sum();
@@ -2599,7 +2603,7 @@ impl Layout<'_> {
                 .max(0.0);
                 // a cell's text is a Prawn text box (`Cell::Text#draw_content`), without the
                 // line gap above its first line
-                let mut y = top + padding[0] + shift - laid.box_offset();
+                let mut y = top + padding[0] + shift - (laid.box_offset() - base_gap);
                 for k in 0..laid.lines.len() {
                     self.pages.draw_line(laid, k, x + padding[3], y);
                     y += laid.lines[k].height;
@@ -2652,8 +2656,7 @@ impl Layout<'_> {
                 if col >= columns {
                     continue;
                 }
-                let mut base = self.base("base", None);
-                base.bold = *head || cell.style == Some('h');
+                let mut base = self.cell_base(cell, *head);
                 base.align = Alignment::Left;
                 let rich = self.cell_rich(cell, &base);
                 let laid = self.lay_out(&rich, &base, f32::MAX);
@@ -2746,8 +2749,7 @@ impl Layout<'_> {
                 if width >= 40.0 {
                     continue;
                 }
-                let mut base = self.base("base", None);
-                base.bold = *head || cell.style == Some('h');
+                let mut base = self.cell_base(cell, *head);
                 base.align = Alignment::Left;
                 let rich = self.cell_rich(cell, &base);
                 if rich.text.trim().is_empty() {
@@ -2766,6 +2768,37 @@ impl Layout<'_> {
             }
         }
         false
+    }
+
+    /// The font of a cell (`convert_table`): the header's in the header and for `h`, italic for
+    /// `e`, bold for `s`, the codespan font for `m`, the code font for `l`.
+    fn cell_base(&self, cell: &model::Cell, head: bool) -> Base {
+        let mut base = self.base("base", None);
+        if head || cell.style == Some('h') {
+            base.bold = true;
+            return base;
+        }
+        match cell.style {
+            Some('e') => base.italic = true,
+            Some('s') => base.bold = true,
+            Some('m') => {
+                if let Some(family) = self.str("codespan_font_family") {
+                    base.family = family.to_owned();
+                }
+                base.size = self.num("codespan_font_size").unwrap_or(base.size);
+            }
+            Some('l') => {
+                if let Some(family) = self
+                    .str("code_font_family")
+                    .or(self.str("codespan_font_family"))
+                {
+                    base.family = family.to_owned();
+                }
+                base.size = self.num("code_font_size").unwrap_or(base.size);
+            }
+            _ => {}
+        }
+        base
     }
 
     fn cell_rich(&mut self, cell: &model::Cell, base: &Base) -> Rich {
