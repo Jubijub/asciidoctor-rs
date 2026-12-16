@@ -101,6 +101,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         item_next: None,
         doc_blocks: &doc.blocks,
         toc_start: None,
+        open_tags: Vec::new(),
         header_end: doc
             .header
             .as_ref()
@@ -169,6 +170,9 @@ struct Layout<'a> {
     toc_start: Option<(usize, f32)>,
     /// Where the header ends: the attributes there are those the conversion starts with.
     header_end: usize,
+    /// The HTML elements of passthroughs open where the text is (`<del>` in one passthrough,
+    /// `</del>` in a later one), which style the text in between.
+    open_tags: Vec<Tag>,
 }
 
 /// A section, for the outline and the table of contents.
@@ -1091,7 +1095,8 @@ impl Layout<'_> {
                     _ => self.content(block),
                 }
             }
-            "pass" | "stem" => self.listing(block),
+            "pass" => self.pass_block(block),
+            "stem" => self.listing(block),
             "toc" => self.toc_macro(),
             "list" => self.list(block),
             "dlist" => self.dlist(block),
@@ -1890,6 +1895,21 @@ impl Layout<'_> {
         })
     }
 
+    /// `convert_pass`: the content as it is, in the code font and the base font's colour,
+    /// without a box.
+    fn pass_block(&mut self, block: &Block) {
+        let Content::Inlines(inlines) = &block.content else {
+            return;
+        };
+        let mut base = self.base("code", Some("codespan"));
+        base.color = self.color("base_font_color").unwrap_or(base.color);
+        base.align = Alignment::Left;
+        // as it is: the formatter doesn't read its markup
+        let text = asciidoc_parser::subs::unmark(&model::plain_text(inlines));
+        self.text(&Rich::plain(&text), &base, 0.0);
+        self.margin_bottom(self.block_margin());
+    }
+
     fn thematic_break(&mut self) {
         let padding = expand_box(
             self.theme.get("thematic_break_padding"),
@@ -2289,7 +2309,7 @@ impl Layout<'_> {
     }
 
     /// The style of an HTML element of a passthrough (`<strong>`, `<a href>`...), over `s`.
-    fn apply_tag(&self, s: &mut Style, (name, attributes): &(String, Vec<(String, String)>)) {
+    fn apply_tag(&self, s: &mut Style, (name, attributes): &Tag) {
         let attr = |n: &str| {
             attributes
                 .iter()
@@ -3074,13 +3094,26 @@ impl Layout<'_> {
     /// The text of inlines, with the styles of their spans.
     fn rich(&mut self, inlines: &[Inline], base: &Base) -> Rich {
         let mut rich = Rich::default();
+        let outer = std::mem::take(&mut self.open_tags);
         self.inlines(&mut rich, inlines, &Style::default(), base);
+        self.open_tags = outer;
         rich
     }
 
     fn inlines(&mut self, rich: &mut Rich, inlines: &[Inline], style: &Style, base: &Base) {
         for inline in inlines {
-            self.inline(rich, inline, style, base);
+            let markup = matches!(inline, Inline::Text { value, raw: true, .. }
+                if markup(&asciidoc_parser::subs::unmark(value)).is_some());
+            if markup || self.open_tags.is_empty() {
+                self.inline(rich, inline, style, base);
+            } else {
+                // in the elements a passthrough opened
+                let mut s = style.clone();
+                for tag in self.open_tags.clone() {
+                    self.apply_tag(&mut s, &tag);
+                }
+                self.inline(rich, inline, &s, base);
+            }
         }
     }
 
@@ -3090,19 +3123,27 @@ impl Layout<'_> {
             Inline::Text {
                 value, raw: true, ..
             } if markup(&asciidoc_parser::subs::unmark(value)).is_some() => {
-                // HTML in a passthrough, which asciidoctor-pdf's text formatter reads
+                // HTML in a passthrough, which asciidoctor-pdf's text formatter reads; its
+                // elements may close in a later passthrough
                 let value = asciidoc_parser::subs::unmark(value);
-                for (text, tags) in markup(&value).unwrap_or_default() {
-                    let mut s = style.clone();
-                    for tag in &tags {
-                        self.apply_tag(&mut s, tag);
+                for token in markup(&value).unwrap_or_default() {
+                    match token {
+                        Markup::Open(tag) => self.open_tags.push(tag),
+                        Markup::Close(name) => {
+                            if let Some(k) = self.open_tags.iter().rposition(|(n, _)| *n == name) {
+                                self.open_tags.remove(k);
+                            }
+                        }
+                        Markup::Break => rich.push("\u{2028}", styled(style)),
+                        Markup::Text(text) => {
+                            let mut s = style.clone();
+                            for tag in self.open_tags.clone() {
+                                self.apply_tag(&mut s, &tag);
+                            }
+                            let text = asciidoc_parser::subs::decode_references(&text);
+                            rich.push(&text, styled(&s));
+                        }
                     }
-                    let text = if text == "\n" {
-                        "\u{2028}".to_owned()
-                    } else {
-                        asciidoc_parser::subs::decode_references(&text)
-                    };
-                    rich.push(&text, styled(&s));
                 }
             }
             Inline::Text { value, raw, .. } => {
@@ -3229,6 +3270,23 @@ impl Layout<'_> {
                 } else {
                     rich.push(&format!("[{target}]"), styled(&s));
                 }
+            }
+            // inline stem, and `[x-]+text+`, as code (`convert_inline_quoted`)
+            Inline::Pass {
+                name,
+                monospace,
+                inlines,
+                ..
+            } if *monospace
+                || matches!(name.as_deref(), Some("stem:" | "latexmath:" | "asciimath:")) =>
+            {
+                let mut s = style.clone();
+                s.family = self
+                    .str("codespan_font_family")
+                    .map(str::to_owned)
+                    .or(s.family);
+                s.color = self.color("codespan_font_color").or(s.color);
+                self.inlines(rich, inlines, &s, base);
             }
             Inline::Pass { inlines, .. } | Inline::IndexTerm { inlines } => {
                 self.inlines(rich, inlines, style, base)
@@ -3463,12 +3521,22 @@ fn breakable_uri(uri: &str) -> String {
     out
 }
 
-/// The pieces of raw text that asciidoctor-pdf's text formatter (`parser.treetop`) reads as
-/// markup: its text and line breaks (`\n`), each with the elements it is in (their names
-/// and attributes). `None` when there is no element, or something it can't parse (another
-/// element, a lone `<`, an element left open), when the text is shown as it is.
-#[allow(clippy::type_complexity)]
-fn markup(value: &str) -> Option<Vec<(String, Vec<(String, Vec<(String, String)>)>)>> {
+/// An HTML element of a passthrough: its name and attributes.
+type Tag = (String, Vec<(String, String)>);
+
+/// A piece of the HTML of a passthrough.
+enum Markup {
+    Text(String),
+    Open(Tag),
+    Close(String),
+    Break,
+}
+
+/// The raw text of a passthrough as asciidoctor-pdf's text formatter (`parser.treetop`) reads
+/// it: text, line breaks, and the elements it knows opening and closing (they may close in
+/// another passthrough). `None` when there is no element, or something it can't parse
+/// (another element, a lone `<`), when the text is shown as it is.
+fn markup(value: &str) -> Option<Vec<Markup>> {
     const ELEMENTS: [&str; 13] = [
         "a", "strong", "em", "code", "font", "span", "button", "kbd", "sup", "sub", "mark", "menu",
         "del",
@@ -3477,36 +3545,36 @@ fn markup(value: &str) -> Option<Vec<(String, Vec<(String, Vec<(String, String)>
         return None;
     }
     let mut out = Vec::new();
-    let mut stack: Vec<(String, Vec<(String, String)>)> = Vec::new();
     let mut rest = value;
     while let Some(k) = rest.find('<') {
         if k > 0 {
-            out.push((rest[..k].to_owned(), stack.clone()));
+            out.push(Markup::Text(rest[..k].to_owned()));
         }
         let end = rest[k..].find('>')? + k;
         let tag = &rest[k + 1..end];
         rest = &rest[end + 1..];
         if let Some(name) = tag.strip_prefix('/') {
-            let (open, _) = stack.pop()?;
-            if open != name.trim() {
+            let name = name.trim();
+            if !ELEMENTS.contains(&name) {
                 return None;
             }
+            out.push(Markup::Close(name.to_owned()));
             continue;
         }
         let tag = tag.trim_end_matches('/').trim_end();
         let (name, attrs) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
         let attributes = parse_tag_attributes(attrs)?;
         match name {
-            "br" => out.push(("\n".to_owned(), stack.clone())),
+            "br" => out.push(Markup::Break),
             "img" => {}
-            _ if ELEMENTS.contains(&name) => stack.push((name.to_owned(), attributes)),
+            _ if ELEMENTS.contains(&name) => out.push(Markup::Open((name.to_owned(), attributes))),
             _ => return None,
         }
     }
     if !rest.is_empty() {
-        out.push((rest.to_owned(), stack.clone()));
+        out.push(Markup::Text(rest.to_owned()));
     }
-    stack.is_empty().then_some(out)
+    Some(out)
 }
 
 /// The attributes of an element: `name="value"` or `name='value'`, separated by blanks.

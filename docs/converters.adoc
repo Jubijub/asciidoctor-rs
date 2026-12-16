@@ -260,8 +260,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    questions in italics.
 ** The HTML of a passthrough is read as asciidoctor-pdf's text formatter reads it
    (`parser.treetop`): `a`, `strong`, `em`, `code`, `font`, `span`, `button`, `kbd`, `sup`,
-   `sub`, `mark`, `menu`, `del`, `br`, `img`; a passthrough with any other element, a lone
-   `<` or an element left open is shown as it is. (Ruby then shows the whole paragraph as it
+   `sub`, `mark`, `menu`, `del`, `br`, `img`, an element opened in one passthrough styling the
+   text up to the one that closes it (`pass:q[<del>strike *this*</del>]`); a passthrough with
+   any other element or a lone `<` is shown as it is. A passthrough block is shown as it is,
+   in the code font without a box (`convert_pass`); inline stem is set as code. (Ruby then shows the whole paragraph as it
    is, with the markup of its other text: not done.) Numeric attributes (`sectnumlevels`,
    `toclevels`, `start`...) are read as Ruby's `to_i`.
 ** Tables: the columns of an `autowidth` table are as Prawn's `ColumnWidthCalculator` makes
