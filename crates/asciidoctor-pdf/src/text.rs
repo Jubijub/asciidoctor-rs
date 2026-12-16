@@ -131,6 +131,9 @@ pub struct Line {
     /// How much of the line must fit on a page: down to its descender (Prawn's
     /// `enough_height_for_this_line?`), without the leading below it.
     pub fit: f32,
+    /// The line gap of its highest font, which a Prawn text box doesn't put above its first
+    /// line.
+    pub gap: f32,
     /// The baseline, from the top of the line.
     pub baseline: f32,
     pub runs: Vec<GlyphRun>,
@@ -144,6 +147,12 @@ pub struct Laid {
 }
 
 impl Laid {
+    /// How much lower the first line is than in a Prawn text box (a table cell's): its line
+    /// gap.
+    pub fn box_offset(&self) -> f32 {
+        self.lines.first().map_or(0.0, |l| l.gap)
+    }
+
     pub fn height(&self) -> f32 {
         self.lines.iter().map(|l| l.height).sum()
     }
@@ -355,6 +364,7 @@ pub fn lay_out(
         lines.push(Line {
             height: height + leading,
             fit: ascent + leading / 2.0 + gap + (height - ascent - gap),
+            gap,
             baseline: ascent + leading / 2.0 + gap,
             runs,
         });

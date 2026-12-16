@@ -978,13 +978,13 @@ impl Layout<'_> {
 
     /// The title of a block, as a caption above it.
     fn block_title(&mut self, block: &Block) {
-        self.caption(block, false);
+        self.caption(block, false, true);
     }
 
     /// The title of a block as a caption below it (`ink_caption ... end: :bottom`): the inside
     /// margin above it, the outside one below.
     fn bottom_caption(&mut self, block: &Block) {
-        self.caption(block, true);
+        self.caption(block, true, true);
     }
 
     /// The height of the caption of a block above it, with its margins.
@@ -1007,7 +1007,9 @@ impl Layout<'_> {
             + self.num("caption_margin_outside").unwrap_or(0.0)
     }
 
-    fn caption(&mut self, block: &Block, bottom: bool) {
+    /// The title of a block as a caption, above or below it, after its label (`Figure 1.`,
+    /// `Example 1.`) when `labeled`.
+    fn caption(&mut self, block: &Block, bottom: bool, labeled: bool) {
         let Some(title) = &block.title else { return };
         let (inside, outside) = (
             self.num("caption_margin_inside").unwrap_or(4.0),
@@ -1019,7 +1021,7 @@ impl Layout<'_> {
             ..self.base("caption", None)
         };
         let mut rich = Rich::default();
-        if let Some(caption) = &block.caption {
+        if labeled && let Some(caption) = &block.caption {
             rich.push(caption, None);
         }
         let titled = self.rich(title, &base);
@@ -1461,7 +1463,16 @@ impl Layout<'_> {
         let (x, width) = (self.x, self.width);
         self.x += padding[3];
         self.width -= padding[1] + padding[3];
-        let base = self.base("quote", None);
+        // `verse_*` for a verse (left aligned), `quote_*` for a quote
+        let category = if block.name == "verse" {
+            "verse"
+        } else {
+            "quote"
+        };
+        let mut base = self.base(category, Some("quote"));
+        if block.name == "verse" {
+            base.align = Alignment::Left;
+        }
         let keep = block.name == "verse" || self.hardbreaks(block);
         let before = std::mem::replace(&mut self.keep_newlines, keep);
         match &block.content {
@@ -1492,14 +1503,15 @@ impl Layout<'_> {
         let attribution = block.metadata.attr("attribution");
         let citetitle = block.metadata.attr("citetitle");
         if attribution.is_some() || citetitle.is_some() {
-            let cite = self.base("quote_cite", None);
+            let cite = self.base(&format!("{category}_cite"), Some("quote_cite"));
             let text = match (attribution, citetitle) {
                 (Some(a), Some(c)) => format!("\u{2014} {a}, {c}"),
                 (Some(a), None) => format!("\u{2014} {a}"),
                 (None, Some(c)) => format!("\u{2014} {c}"),
                 (None, None) => String::new(),
             };
-            self.space(4.0);
+            // a block margin above it (`convert_quote_or_verse`)
+            self.space(self.block_margin());
             self.text(&Rich::plain(&text), &cite, 0.0);
         }
         self.y += padding[2];
@@ -1566,23 +1578,8 @@ impl Layout<'_> {
         self.x = rule_x + cpad[3];
         self.width = x + width - cpad[1] - self.x;
         self.y += cpad[0];
-        if let Some(title) = &block.title {
-            let base = self.base("admonition_title", Some("base"));
-            let mut rich = self.rich(title, &base);
-            let len = rich.text.len();
-            rich.spans.insert(
-                0,
-                (
-                    0..len,
-                    Style {
-                        bold: Some(true),
-                        ..Default::default()
-                    },
-                ),
-            );
-            self.text(&rich, &base, 0.0);
-            self.space(4.0);
-        }
+        // the title as a caption, without the label (`ink_caption ... labeled: false`)
+        self.caption(block, false, false);
         self.content(block);
         self.y += cpad[2];
         self.x = x;
@@ -2500,7 +2497,9 @@ impl Layout<'_> {
                     _ => 0.0,
                 }
                 .max(0.0);
-                let mut y = top + padding[0] + shift;
+                // a cell's text is a Prawn text box (`Cell::Text#draw_content`), without the
+                // line gap above its first line
+                let mut y = top + padding[0] + shift - laid.box_offset();
                 for k in 0..laid.lines.len() {
                     self.pages.draw_line(laid, k, x + padding[3], y);
                     y += laid.lines[k].height;
