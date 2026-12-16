@@ -215,11 +215,16 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `[alt] | target` (`image_alt_content`), aligned as the image would be; an inline image
    shows `[alt]`; a caption below a block has the inside margin above it. A collapsible
    example is its caption (`▼ ` and the title) over its content, indented. The title of the
-   table of contents is a level-2 heading.
+   table of contents is a level-2 heading; its entries are indented by their depth, wrap
+   short of a placeholder for the page number (`toc-max-pagenum-digits`), and end with as
+   many dot leaders as fit, a no-break space and the page number (`ink_toc_level`).
+** The doctype is the header's (`Parse::doctype`), as Ruby fixes `doc.doctype` there: a
+   `:doctype: book` further down doesn't make a book.
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   inline images (shown as their alt text); admonition icons (`:icons: font` draws Font
-  Awesome glyphs, which aren't embedded); footnote references as superscripts; the character spacing of -0.5 of list markers; glyphs missing from every font
-  (asciidoctor-pdf draws a fallback).
+  Awesome glyphs, which aren't embedded); footnote references as superscripts; the
+  character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
+  draws a fallback).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,
   `asciidoctor::html5::prepare`, gives the ids, numbers and captions). The table of contents is
   laid out once to measure it (`allocate_toc`), then inked once the pages of the sections are

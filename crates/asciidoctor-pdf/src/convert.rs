@@ -367,7 +367,7 @@ impl Layout<'_> {
     // -------------------------------------------------------------------------------------
 
     fn document(&mut self, doc: &model::Document) {
-        let book = self.doc_attr("doctype") == Some("book");
+        let book = self.parse.doctype == "book";
         if let Some(header) = &doc.header
             && !header.title.is_empty()
             && self.doc_attr("notitle").is_none()
@@ -514,12 +514,17 @@ impl Layout<'_> {
                     to_roman(p + 1)
                 }
             });
+            // `ink_toc_level`: the title within the width less a placeholder for the page
+            // number (`toc-max-pagenum-digits` zeros), then on its last line, right aligned,
+            // as many `dot_leader` contents as fit, a no-break space a quarter of the font
+            // size wide, and the page number
             let x = self.x + indent * (level.saturating_sub(1)) as f32;
-            let number = self.lay_out(&Rich::plain(&label), &base, self.width);
-            let number_width = number.lines.first().map_or(0.0, |l| {
-                l.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max)
-            });
-            let width = self.width - (x - self.x) - number_width * 2.0 - 8.0;
+            let bounds = self.width - (x - self.x);
+            let digits = self
+                .doc_attr("toc-max-pagenum-digits")
+                .and_then(|d| d.parse::<usize>().ok())
+                .unwrap_or(3);
+            let placeholder = self.width_of(&"0".repeat(digits), &base);
             let mut title = title;
             if let Some(id) = &section.id {
                 let link: Rc<str> = Rc::from(format!("#{id}").as_str());
@@ -532,48 +537,41 @@ impl Layout<'_> {
                     },
                 ));
             }
-            let laid = self.lay_out(&title, &base, width);
+            let laid = self.lay_out(&title, &base, bounds - placeholder);
             let last_end = laid.lines.last().map_or(0.0, |l| {
                 l.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max)
             });
             self.draw_text(&laid, x);
-            // the dot leader and the page number, on the last line of the title
             let line_height = laid.lines.last().map_or(base.size, |l| l.height);
             let top = self.y - line_height;
             let right = self.x + self.width;
-            let dots_from = x + last_end + 4.0;
-            let dots_to = right - number_width - 4.0;
-            if dots_to > dots_from {
-                let dot = self.lay_out(
-                    &Rich::plain(". "),
-                    &Base {
-                        color: dot_color,
-                        ..base.clone()
-                    },
-                    self.width,
-                );
-                let dot_width = dot
-                    .lines
-                    .first()
-                    .map_or(0.0, |l| l.runs.iter().map(|r| r.width).sum::<f32>());
-                if dot_width > 0.0 {
-                    let count = ((dots_to - dots_from) / dot_width).floor() as usize;
-                    let dots = ". ".repeat(count);
-                    let laid_dots = self.lay_out(
-                        &Rich::plain(dots.trim_end()),
-                        &Base {
-                            color: dot_color,
-                            ..base.clone()
-                        },
-                        self.width,
-                    );
+            let number = self.lay_out(&Rich::plain(&label), &base, f32::MAX);
+            let number_width = self.width_of(&label, &base);
+            let leader = self
+                .str("toc_dot_leader_content")
+                .unwrap_or(". ")
+                .to_owned();
+            let mut dot_base = base.clone();
+            dot_base.color = dot_color;
+            dot_base.size = self.num("toc_dot_leader_font_size").unwrap_or(base.size);
+            let leader_width = if leader.is_empty() {
+                0.0
+            } else {
+                self.width_of(&leader, &dot_base)
+            };
+            if leader_width > 0.0 {
+                let mut spacer_base = base.clone();
+                spacer_base.size = base.size * 0.25;
+                let spacer = self.width_of("\u{a0}", &spacer_base);
+                let count = ((bounds - last_end - spacer - number_width) / leader_width)
+                    .floor()
+                    .max(0.0) as usize;
+                if count > 0 {
+                    let dots = leader.repeat(count);
+                    let laid_dots = self.lay_out(&Rich::plain(&dots), &dot_base, f32::MAX);
                     if !laid_dots.lines.is_empty() {
-                        self.pages.draw_line(
-                            &laid_dots,
-                            0,
-                            dots_to - count as f32 * dot_width,
-                            top,
-                        );
+                        let from = right - number_width - spacer - count as f32 * leader_width;
+                        self.pages.draw_line(&laid_dots, 0, from, top);
                     }
                 }
             }
@@ -929,7 +927,7 @@ impl Layout<'_> {
 
     fn section(&mut self, block: &Block) {
         let level = block.level.unwrap_or(1);
-        let book = self.doc_attr("doctype") == Some("book");
+        let book = self.parse.doctype == "book";
         if book && level <= 1 && !self.at_page_top() {
             // a chapter or part starts a page
             self.new_page();
@@ -987,7 +985,7 @@ impl Layout<'_> {
             .doc_attr("sectnumlevels")
             .and_then(|n| n.parse::<usize>().ok())
             .unwrap_or(3);
-        let book = self.doc_attr("doctype") == Some("book");
+        let book = self.parse.doctype == "book";
         let prefix = if let Some(caption) = &block.caption {
             Some(caption.clone())
         } else {
@@ -2319,18 +2317,28 @@ impl Layout<'_> {
 }
 
 /// The sections of the table of contents, with their level, to `levels`.
+/// The sections of the table of contents, to `levels`, each with its depth in the tree (1 for
+/// the top ones): an entry is indented by its depth, as `ink_toc_level` nests them.
 fn toc_entries<'b>(blocks: &'b [Block], levels: usize, out: &mut Vec<(&'b Block, usize)>) {
+    toc_entries_at(blocks, levels, 1, out);
+}
+
+fn toc_entries_at<'b>(
+    blocks: &'b [Block],
+    levels: usize,
+    depth: usize,
+    out: &mut Vec<(&'b Block, usize)>,
+) {
     for block in blocks {
         if block.name != "section" {
             continue;
         }
-        let level = block.level.unwrap_or(1);
-        if level > levels {
+        if block.level.unwrap_or(1) > levels {
             continue;
         }
-        out.push((block, level.max(1)));
+        out.push((block, depth));
         if let Content::Blocks(children) = &block.content {
-            toc_entries(children, levels, out);
+            toc_entries_at(children, levels, depth + 1, out);
         }
     }
 }
