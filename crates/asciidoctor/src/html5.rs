@@ -51,7 +51,7 @@ enum RefText {
 }
 
 struct Html5<'p> {
-    parse: &'p Parse,
+    pub(crate) parse: &'p Parse,
     /// The reference text of each id (`Document#catalog[:refs]`), when it has one.
     refs: HashMap<String, Option<RefText>>,
     /// The footnotes, in order: their index, id and text (HTML).
@@ -1364,10 +1364,20 @@ impl Html5<'_> {
         if let Some(h) = block.metadata.attr("height") {
             attrs.push_str(&format!(" height=\"{h}\""));
         }
+        // `AbstractBlock#alt`: an alt text of its own gets the replacements
         let alt = block.metadata.attr("alt").unwrap_or_default();
+        let alt = if Some(alt) == block.metadata.attr("default-alt") {
+            escape(alt)
+        } else {
+            escape(&asciidoc_parser::subs::replacements(
+                alt,
+                asciidoc_parser::subs::Edge::Text,
+                asciidoc_parser::subs::Edge::Text,
+            ))
+        };
         let mut img = format!(
             "<img src=\"{src}\" alt=\"{}\"{attrs}>",
-            encode_attribute_value(alt)
+            encode_attribute_value(&alt)
         );
         if let Some(link) = block.metadata.attr("link") {
             let href = if link == "self" { src.as_str() } else { link };

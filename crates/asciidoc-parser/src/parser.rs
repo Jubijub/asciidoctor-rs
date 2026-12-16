@@ -483,7 +483,7 @@ impl<'s> Parser<'s> {
                 self.sink.eol();
                 self.i += 1;
                 implicit = header::process_authors(l.text, false, true);
-                self.set_header_attributes(&implicit);
+                self.set_header_attributes(&implicit, l.offset);
                 self.header_entries();
                 if self.peek().is_some_and(|l| !l.text.is_empty()) {
                     let l = self.peek().unwrap();
@@ -492,7 +492,7 @@ impl<'s> Parser<'s> {
                     self.sink.finish();
                     self.sink.eol();
                     self.i += 1;
-                    self.set_header_attributes(&header::revision(l.text));
+                    self.set_header_attributes(&header::revision(l.text), l.offset);
                     self.header_entries();
                 }
             }
@@ -525,17 +525,20 @@ impl<'s> Parser<'s> {
 
     /// Sets the attributes derived from a header line, those not set already, with their
     /// attribute references substituted (`apply_header_subs`).
-    fn set_header_attributes(&mut self, derived: &[(String, String)]) {
+    /// They are recorded in the timeline at `offset`, the line they come from.
+    fn set_header_attributes(&mut self, derived: &[(String, String)], offset: usize) {
         for (name, value) in derived {
             if name == "authorcount" {
-                if value != "0" {
-                    self.attributes.set_from_document(name, Some(value));
+                if value != "0" && self.attributes.set_from_document(name, Some(value)) {
+                    self.timeline.record(offset, name, Some(value));
                 }
                 continue;
             }
             if self.attributes.get(name).is_none() {
                 let value = self.attributes.substitute(value);
-                self.attributes.set_from_document(name, Some(&value));
+                if self.attributes.set_from_document(name, Some(&value)) {
+                    self.timeline.record(offset, name, Some(&value));
+                }
             }
         }
     }
@@ -575,8 +578,14 @@ impl<'s> Parser<'s> {
         {
             derived.push(("email".to_owned(), email));
         }
+        // recorded where the header ends, after its lines and entries
+        let offset = self
+            .line_at(self.i.saturating_sub(1))
+            .map_or(0, |l| l.offset);
         for (name, value) in derived {
-            self.attributes.set_from_document(&name, Some(&value));
+            if self.attributes.set_from_document(&name, Some(&value)) {
+                self.timeline.record(offset, &name, Some(&value));
+            }
         }
     }
 

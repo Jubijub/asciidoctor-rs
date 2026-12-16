@@ -550,8 +550,6 @@ footnote with that id, or the id).
 * Substitutions in single-quoted attribute values (`[quote, 'who https://x.org[y]']`):
   Asciidoctor applies the normal substitutions to them.
 * `docdate`, `doctime`, `docyear`, `docdatetime`, `localdate`... are not set.
-* The attributes the revision line gives (`revnumber`, `revdate`, `revremark`) are not in
-  `Parse::attributes`, so the HTML header and footer lack them.
 * A link whose target holds brackets (`link:https://example.org/?q=[a b][text]`) isn't found.
 * A character reference in brackets at the start of a list item (`[&#10004;] done`) is left
   escaped.

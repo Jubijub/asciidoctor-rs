@@ -44,7 +44,10 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
             } else {
                 name
             };
-            result.push(format!("<meta name=\"{meta}\" content=\"{value}\">"));
+            result.push(format!(
+                "<meta name=\"{meta}\" content=\"{}\">",
+                escape(value)
+            ));
         }
     }
     let authors: Vec<String> = doc
@@ -60,7 +63,10 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         ));
     }
     if let Some(copyright) = attr("copyright") {
-        result.push(format!("<meta name=\"copyright\" content=\"{copyright}\">"));
+        result.push(format!(
+            "<meta name=\"copyright\" content=\"{}\">",
+            escape(copyright)
+        ));
     }
     if let Some(favicon) = attr("favicon") {
         let (href, kind) = if favicon.is_empty() {
@@ -104,11 +110,18 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         }
         Some(stylesheet) => {
             let dir = attr("stylesdir").unwrap_or_default();
-            // NOTE: a custom stylesheet is linked, even without `linkcss`
-            result.push(format!(
-                "<link rel=\"stylesheet\" href=\"{}\">",
-                super::web_path(stylesheet, dir)
-            ));
+            let path = super::web_path(stylesheet, dir);
+            // embedded unless `linkcss`, read from the document's directory
+            let read = (!linkcss)
+                .then(|| {
+                    let docdir = attr("docdir").unwrap_or(".");
+                    std::fs::read_to_string(std::path::Path::new(docdir).join(&path)).ok()
+                })
+                .flatten();
+            match read {
+                Some(css) => result.push(format!("<style>\n{css}\n</style>")),
+                None => result.push(format!("<link rel=\"stylesheet\" href=\"{path}\">")),
+            }
         }
     }
     if attr("icons") == Some("font") {
@@ -167,12 +180,9 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
                     escape(author.name.as_deref().unwrap_or_default())
                 ));
                 if let Some(email) = &author.email {
-                    let email = escape(email);
-                    let link = if email.contains('@') && !email.contains(['<', ' ']) {
-                        format!("<a href=\"mailto:{email}\">{email}</a>")
-                    } else {
-                        email
-                    };
+                    // `sub_macros author.email`: an address or a URL becomes a link
+                    let attributes = html.parse.attributes.at(html.body_start.get());
+                    let link = html.inlines(&model::text(email, attributes));
                     details.push(format!(
                         "<span id=\"email{n}\" class=\"email\">{link}</span>{br}"
                     ));
@@ -287,8 +297,8 @@ fn doctitle(html: &Html5, doc: &model::Document) -> String {
         .filter(|t| !t.is_empty())
         .or_else(|| {
             doc.blocks
-                .first()
-                .filter(|b| b.name == "section")
+                .iter()
+                .find(|b| b.name == "section")
                 .and_then(|b| b.title.as_ref())
         });
     match title {

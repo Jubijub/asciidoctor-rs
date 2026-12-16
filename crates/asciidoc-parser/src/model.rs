@@ -336,6 +336,18 @@ pub fn inlines(parse: &crate::Parse) -> Vec<Inline> {
     lx.inlines(&root.inlines())
 }
 
+/// Text parsed as inline markup with the normal substitutions and these document attributes:
+/// for the converters, which substitute some attribute values (an author's email).
+pub fn text(src: &str, attributes: crate::Attributes) -> Vec<Inline> {
+    let context = crate::inline::Context {
+        experimental: attributes.get("experimental").is_some(),
+        compat: attributes.get("compat-mode").is_some(),
+        ..Default::default()
+    };
+    let parse = crate::parser::parse_inline_with(src, context, attributes);
+    inlines(&parse)
+}
+
 /// The document attributes header attribute entries set, as `Parser.store_attribute` records
 /// them: names sanitized, `numbered` and `hardbreaks` under their current names, `showtitle`
 /// also (un)setting `notitle`, a relative `leveloffset` resolved. Attributes derived from the
@@ -2167,6 +2179,14 @@ impl Lowering<'_> {
         if !subs.specialchars {
             // the text is as written, character references included
             mark_raw(&mut values);
+        } else if !subs.replacements {
+            // no replacement restores the character references the special characters
+            // substitution escaped: they show as written
+            for_each_text(&mut values, &mut |value, raw| {
+                if !*raw && value.contains('&') {
+                    *value = value.replace('&', &subs::AMP.to_string());
+                }
+            });
         }
         let name = m.name().map(|n| n.text().to_owned());
         if name.as_deref() == Some("latexmath:") {

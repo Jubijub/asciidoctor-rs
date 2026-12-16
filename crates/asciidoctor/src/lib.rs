@@ -44,6 +44,8 @@ pub fn convert(src: &str, options: &Options) -> String {
     if options.standalone {
         // defaults the document can change (`Document#initialize`)
         attributes.apply_api([
+            // the document may set it
+            ("notitle@", None),
             ("iconfont-remote@", Some("")),
             ("stylesheet@", Some("")),
             ("webfonts@", Some("")),
