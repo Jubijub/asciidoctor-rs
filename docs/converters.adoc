@@ -62,16 +62,50 @@ is kept apart as raw text, which HTML outputs as is.
   (e.g. `:shiki-theme: github-dark`), including a path to a VS Code theme JSON file.
   Rejected: Shiki in an embedded JS engine (QuickJS has no WASM, its regex engine differs: 97.5–98.9%).
 
-=== Status (2026-12-14)
+=== Syntax highlighting
+
+`:source-highlighter:` picks the highlighter, as in Asciidoctor (`crates/asciidoctor/src/highlight.rs`
+wraps giallo; `syntax_highlighted` in `html5.rs` is `SyntaxHighlighter#format`):
+
+* `shiki` (or `giallo`): highlighted while converting, with giallo. Its options are document
+  attributes:
+** `shiki-theme`: the theme (default `github-light`), a name of Shiki's themes or the path of a
+   VS Code theme file (`.json`, from the document's directory); an unknown theme gives the
+   default;
+** `shiki-theme-dark`: a second theme for readers who prefer a dark scheme;
+** on the block, as for Rouge: the `linenums` option (with `start`), and `highlight=2..4` for the
+   lines to highlight (with the theme's line highlight colour).
+* The markup is Asciidoctor's around Shiki's: `<pre class="shiki highlight" style="background and
+  text colours"><code data-lang="ruby">`, then one `<span class="line">` per line, a `<span
+  style="color:...">` per token. A second theme adds CSS variables (`--shiki-dark`,
+  `--shiki-dark-bg`, ...), as Shiki's dual themes do. Line numbers are
+  `<span class="linenos">`. Callouts are taken out of the lines before highlighting and put
+  back at their end, as `highlight_source` does.
+* A standalone document that has highlighted blocks gets a small stylesheet in its `<head>`
+  (line numbers; with a dark theme, the `prefers-color-scheme: dark` rule), as Rouge's adapter
+  adds its stylesheet. An embedded document doesn't: the page must bring those rules.
+* `highlight.js`, `prettify` and `html-pipeline` highlight in the browser: their markup and their
+  `<head>`/`<body>` scripts and stylesheets are Asciidoctor's.
+* `rouge`, `coderay` and `pygments` need Ruby libraries: they give the markup Asciidoctor gives
+  without the library (`<pre class="rouge highlight">`, plain text).
+* A source block whose text has other nodes than text and callouts (`subs` adding `quotes` or
+  `macros`) isn't highlighted.
+
+Open questions (for the user): should `rouge`/`pygments`/`coderay` highlight with giallo, as
+documents in the wild ask for them? Should `shiki-css: class` give CSS classes and a generated
+stylesheet (giallo can) rather than inline styles?
+
+=== Status (2026-12-16)
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
 `.adoc` of the sibling clones with both and compares the output: 855 of 905 identical embedded,
-809 of 905 standalone.
+809 of 905 standalone. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+(6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
 sections (generated ids, `sectnums`, `sectlinks`, `sectanchors`), table of contents (`toc`,
 `toc-placement`, `toc-position`), discrete headings, paragraphs (`hardbreaks`), admonitions
-(text labels and icons), listings and source blocks (without highlighting), literal, example
+(text labels and icons), listings and source blocks (highlighting above), literal, example
 (captions, collapsible), sidebar, open (abstract), quote, verse, pass, stem, lists (checklists,
 ordered list styles, callout lists, description lists: horizontal, qanda), tables (column
 widths, header and footer rows, cell styles, AsciiDoc cells), images, video, audio, breaks;
@@ -81,7 +115,6 @@ passthroughs.
 
 Not yet:
 
-* syntax highlighting (giallo, `:source-highlighter: shiki`); `highlight.js` markup;
 * special sections (appendix, parts, preface, glossary, bibliography numbering), the man page
   Name section, the document id and role, `toc::[]`;
 * substitutions in single-quoted attribute values (an attribution with a link);
@@ -103,7 +136,6 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 
 === Next steps
 
-. Syntax highlighting with giallo (`:source-highlighter: shiki`, themes from attributes).
 . The remaining HTML differences above.
 . The PDF converter (`crates/asciidoctor-pdf`).
 . The formatter and the linter.

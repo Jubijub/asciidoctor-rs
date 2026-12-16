@@ -28,6 +28,8 @@ pub fn convert(parse: &Parse, standalone: bool) -> String {
         body_start: Cell::new(0),
         hardbreaks: Cell::new(false),
         title_ids: HashMap::new(),
+        highlighter: RefCell::new(None),
+        highlighted: Cell::new(false),
     };
     html.prepare(&mut doc);
     if standalone {
@@ -65,6 +67,11 @@ struct Html5<'p> {
     /// The id of the first section or block with each title, as text, for natural cross
     /// references to generated ids (`Document#resolve_id`).
     title_ids: HashMap<String, String>,
+    /// The highlighter, loaded with the first source block that needs it (`None` inside:
+    /// it couldn't load), and the themes.
+    highlighter: RefCell<Option<Option<(crate::highlight::Highlighter, crate::highlight::Themes)>>>,
+    /// Whether a block was highlighted with giallo, which needs its stylesheet.
+    highlighted: Cell<bool>,
 }
 
 /// The state of the first pass.
@@ -748,9 +755,25 @@ impl Html5<'_> {
 
     fn listing(&self, block: &Block) -> String {
         let nowrap = block.metadata.has_option("nowrap") || self.attr(block, "prewrap").is_none();
+        let source = self.is_source(block);
+        let lang = if source {
+            self.source_language(block)
+        } else {
+            None
+        };
+        if source
+            && let Some(name) = self.doc_attr("source-highlighter")
+            && let Some(pre) = self.syntax_highlighted(block, name, lang, nowrap)
+        {
+            let role = self.role(block).map_or(String::new(), |r| format!(" {r}"));
+            return format!(
+                "<div{} class=\"listingblock{role}\">\n{}<div class=\"content\">\n{pre}\n</div>\n</div>",
+                Self::id_attr(block),
+                self.title_div(self.captioned_title(block)),
+            );
+        }
         let content = self.block_content(block);
-        let pre = if self.is_source(block) {
-            let lang = self.source_language(block);
+        let pre = if source {
             let lang_attr = lang.map_or(String::new(), |l| {
                 format!(" class=\"language-{l}\" data-lang=\"{l}\"")
             });
@@ -770,6 +793,245 @@ impl Html5<'_> {
             Self::id_attr(block),
             self.title_div(self.captioned_title(block)),
         )
+    }
+
+    /// The `<pre>` of a source block with a syntax highlighter (`SyntaxHighlighter#format`), or
+    /// `None` for a highlighter Asciidoctor doesn't know, which leaves the default markup.
+    /// `rouge`, `coderay` and `pygments` give the markup of their adapter without highlighting,
+    /// as Asciidoctor does without their gem; `shiki` (or `giallo`) highlights with giallo.
+    fn syntax_highlighted(
+        &self,
+        block: &Block,
+        name: &str,
+        lang: Option<&str>,
+        nowrap: bool,
+    ) -> Option<String> {
+        let nowrap_class = if nowrap { " nowrap" } else { "" };
+        let data_lang = lang.map_or(String::new(), |l| format!(" data-lang=\"{l}\""));
+        let base = |pre_class: &str, content: String| {
+            format!(
+                "<pre class=\"{pre_class} highlight{nowrap_class}\"><code{data_lang}>{content}</code></pre>"
+            )
+        };
+        Some(match name {
+            "highlightjs" | "highlight.js" => {
+                let mut class = format!("highlightjs highlight{nowrap_class}");
+                if block.metadata.has_option("nohighlight") {
+                    class = class.replacen(" highlight", "", 1);
+                }
+                format!(
+                    "<pre class=\"{class}\"><code class=\"language-{} hljs\"{data_lang}>{}</code></pre>",
+                    lang.unwrap_or("none"),
+                    self.block_content(block)
+                )
+            }
+            "prettify" => {
+                let mut class = format!("prettyprint highlight{nowrap_class}");
+                if block.metadata.has_option("linenums") {
+                    match block.metadata.attr("start") {
+                        Some(start) => class.push_str(&format!(" linenums:{start}")),
+                        None => class.push_str(" linenums"),
+                    }
+                }
+                format!(
+                    "<pre class=\"{class}\"><code{data_lang}>{}</code></pre>",
+                    self.block_content(block)
+                )
+            }
+            "html-pipeline" => format!(
+                "<pre{}><code>{}</code></pre>",
+                lang.map_or(String::new(), |l| format!(" lang=\"{l}\"")),
+                self.block_content(block)
+            ),
+            "rouge" => base("rouge", self.block_content(block)),
+            "coderay" => base("CodeRay", self.block_content(block)),
+            "pygments" => base("pygments", self.block_content(block)),
+            "shiki" | "giallo" => match self.giallo(block, lang) {
+                Some((style, content)) => format!(
+                    "<pre class=\"shiki highlight{nowrap_class}\" style=\"{style}\"><code{data_lang}>{content}</code></pre>"
+                ),
+                None => base("shiki", self.block_content(block)),
+            },
+            _ => return None,
+        })
+    }
+
+    /// A source block highlighted with giallo (`highlight_source`): its callouts taken out,
+    /// the code highlighted, then each line with its number, its highlight and its callouts.
+    /// Returns the style of the `<pre>` and the content; `None` for text that isn't plain
+    /// (other substitutions than the verbatim ones made nodes in it).
+    fn giallo(&self, block: &Block, lang: Option<&str>) -> Option<(String, String)> {
+        let Content::Inlines(inlines) = &block.content else {
+            return None;
+        };
+        // the lines, and the callouts at the end of each
+        let mut lines: Vec<(String, Vec<&Inline>)> = vec![(String::new(), Vec::new())];
+        for inline in inlines {
+            match inline {
+                Inline::Text {
+                    value, raw: false, ..
+                } => {
+                    for (k, part) in value.split('\n').enumerate() {
+                        if k > 0 {
+                            lines.push((String::new(), Vec::new()));
+                        }
+                        lines.last_mut()?.0.push_str(part);
+                    }
+                }
+                Inline::Callout { .. } => lines.last_mut()?.1.push(inline),
+                _ => return None,
+            }
+        }
+        if self.highlighter.borrow().is_none() {
+            *self.highlighter.borrow_mut() = Some(self.load_highlighter());
+        }
+        let cell = self.highlighter.borrow();
+        let (highlighter, themes) = cell.as_ref()?.as_ref()?;
+        let code: Vec<&str> = lines.iter().map(|(l, _)| l.as_str()).collect();
+        let highlighted = highlighter.highlight(&code.join("\n"), lang, themes)?;
+        self.highlighted.set(true);
+        let linenums = block.metadata.has_option("linenums");
+        let start = block.metadata.attr("start").map_or(1, ruby_to_i).max(1);
+        let to_highlight = block.metadata.attr("highlight").map(|spec| {
+            crate::highlight::lines_to_highlight(
+                spec,
+                lines.len(),
+                if linenums { start } else { 1 },
+            )
+        });
+        let width = (start + lines.len() as i64 - 1).to_string().len();
+        let mut out = Vec::with_capacity(lines.len());
+        for (k, ((_, callouts), tokens)) in lines.iter().zip(&highlighted.lines).enumerate() {
+            let number = k as i64 + 1;
+            let mut line = String::new();
+            let is_highlighted = to_highlight.as_ref().is_some_and(|l| l.contains(&number));
+            match (&highlighted.highlight_style, is_highlighted) {
+                (Some(style), true) => line.push_str(&format!(
+                    "<span class=\"line highlighted\" style=\"{style}\">"
+                )),
+                (None, true) => line.push_str("<span class=\"line highlighted\">"),
+                _ => line.push_str("<span class=\"line\">"),
+            }
+            if linenums {
+                line.push_str(&format!(
+                    "<span class=\"linenos\">{:>width$}</span>",
+                    start + k as i64
+                ));
+            }
+            line.push_str(tokens);
+            for (n, callout) in callouts.iter().enumerate() {
+                if n > 0 {
+                    line.push(' ');
+                }
+                self.inline(&mut line, callout);
+            }
+            line.push_str("</span>");
+            out.push(line);
+        }
+        Some((highlighted.pre_style, out.join(LF)))
+    }
+
+    /// Loads giallo with the themes of the document: `shiki-theme` (default `github-light`)
+    /// and `shiki-theme-dark`, each a theme name or a VS Code theme file (`.json`, from the
+    /// document's directory). A theme it doesn't have is replaced by the default.
+    fn load_highlighter(
+        &self,
+    ) -> Option<(crate::highlight::Highlighter, crate::highlight::Themes)> {
+        let mut highlighter = crate::highlight::Highlighter::new()?;
+        let docdir = self.doc_attr("docdir").unwrap_or(".").to_owned();
+        let mut theme = |value: &str| -> Option<String> {
+            if value.ends_with(".json") {
+                let path = std::path::Path::new(&docdir).join(value);
+                highlighter.add_theme_file(&path).ok()
+            } else {
+                let name = value.to_lowercase();
+                highlighter.has_theme(&name).then_some(name)
+            }
+        };
+        let light = self
+            .doc_attr("shiki-theme")
+            .and_then(&mut theme)
+            .unwrap_or_else(|| crate::highlight::DEFAULT_THEME.to_owned());
+        let dark = self.doc_attr("shiki-theme-dark").and_then(&mut theme);
+        Some((highlighter, crate::highlight::Themes { light, dark }))
+    }
+
+    /// What the syntax highlighter adds to the `<head>` of a document (`docinfo :head`).
+    fn highlighter_head(&self, cdn: &str) -> Option<String> {
+        match self.doc_attr("source-highlighter")? {
+            "highlightjs" | "highlight.js" => {
+                let base = self
+                    .doc_attr("highlightjsdir")
+                    .map_or_else(|| format!("{cdn}/highlight.js/9.18.3"), str::to_owned);
+                Some(format!(
+                    "<link rel=\"stylesheet\" href=\"{base}/styles/{}.min.css\">",
+                    self.doc_attr("highlightjs-theme").unwrap_or("github")
+                ))
+            }
+            "prettify" => {
+                let base = self
+                    .doc_attr("prettifydir")
+                    .map_or_else(|| format!("{cdn}/prettify/r298"), str::to_owned);
+                let theme = self.doc_attr("prettify-theme").unwrap_or("prettify");
+                let href = if theme.starts_with("http://") || theme.starts_with("https://") {
+                    theme.to_owned()
+                } else {
+                    format!("{base}/{theme}.min.css")
+                };
+                Some(format!("<link rel=\"stylesheet\" href=\"{href}\">"))
+            }
+            "shiki" | "giallo" if self.highlighted.get() => {
+                let dark = self
+                    .highlighter
+                    .borrow()
+                    .as_ref()
+                    .and_then(|h| h.as_ref())
+                    .is_some_and(|(_, t)| t.dark.is_some());
+                let mut css = crate::highlight::STYLESHEET.to_owned();
+                if dark {
+                    css.push('\n');
+                    css.push_str(crate::highlight::STYLESHEET_DARK);
+                }
+                Some(format!("<style>\n{css}\n</style>"))
+            }
+            _ => None,
+        }
+    }
+
+    /// What the syntax highlighter adds at the end of the `<body>` (`docinfo :footer`).
+    fn highlighter_footer(&self, cdn: &str) -> Option<String> {
+        match self.doc_attr("source-highlighter")? {
+            "highlightjs" | "highlight.js" => {
+                let base = self
+                    .doc_attr("highlightjsdir")
+                    .map_or_else(|| format!("{cdn}/highlight.js/9.18.3"), str::to_owned);
+                let languages: String = self
+                    .doc_attr("highlightjs-languages")
+                    .map(|l| {
+                        l.split(',')
+                            .map(|lang| {
+                                format!(
+                                    "<script src=\"{base}/languages/{}.min.js\"></script>\n",
+                                    lang.trim_start()
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(format!(
+                    "<script src=\"{base}/highlight.min.js\"></script>\n{languages}<script>\nif (!hljs.initHighlighting.called) {{\n  hljs.initHighlighting.called = true\n  ;[].slice.call(document.querySelectorAll('pre.highlight > code[data-lang]')).forEach(function (el) {{ hljs.highlightBlock(el) }})\n}}\n</script>"
+                ))
+            }
+            "prettify" => {
+                let base = self
+                    .doc_attr("prettifydir")
+                    .map_or_else(|| format!("{cdn}/prettify/r298"), str::to_owned);
+                Some(format!(
+                    "<script src=\"{base}/run_prettify.min.js\"></script>"
+                ))
+            }
+            _ => None,
+        }
     }
 
     /// The language of a source block: `[source,lang]`, the `language` attribute, the info

@@ -13,3 +13,5 @@ path = "src/main.rs"
 
 [dependencies]
 asciidoc-parser.workspace = true
+giallo.workspace = true
+serde_json.workspace = true

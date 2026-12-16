@@ -125,6 +125,9 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         };
         result.push(format!("<link rel=\"stylesheet\" href=\"{href}\">"));
     }
+    // filled once the content is converted: whether a block was highlighted
+    let highlighter_head_index = result.len();
+    result.push(String::new());
     result.push("</head>".to_owned());
     let sectioned = doc.blocks.iter().any(|b| b.name == "section");
     let doctype = attr("doctype").unwrap_or("article");
@@ -226,6 +229,16 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         }
         result.push("</div>".to_owned());
         result.push("</div>".to_owned());
+    }
+    let cdn = format!("{asset_uri_scheme}//cdnjs.cloudflare.com/ajax/libs");
+    if let Some(footer) = html.highlighter_footer(&cdn) {
+        result.push(footer);
+    }
+    match html.highlighter_head(&cdn) {
+        Some(head) => result[highlighter_head_index] = head,
+        None => {
+            result.remove(highlighter_head_index);
+        }
     }
     if attr("stem").is_some() {
         let eqnums = match attr("eqnums").unwrap_or("none") {
