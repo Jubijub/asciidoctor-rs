@@ -191,8 +191,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   on every page, 138 of 165 pages with the same lines at the same places; lines off by 0 pt
   (median and 90th percentile). The report lists every document with its differing pages and
   its largest line offset, so two runs can be compared document by document. Over the whole
-  corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 567
-  with the same text on every page, 1702 of 1718 pages with the same lines (the characters
+  corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 570
+  with the same text on every page, 1709 of 1718 pages with the same lines (the characters
   neither default font has are left out of the comparison, see below). What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
@@ -209,10 +209,12 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    footnote reference (`wj`). The text is laid out with breaks at spaces, then again with a
    break allowed where Prawn would put one (a zero-width space, too small to take room, and
    not drawn), until none is added.
-   Lines break only after spaces and hyphens (after a run of hyphens that follows a word:
-   `--eruby` and `-e` stay whole, as Prawn's `scan_pattern` cuts them)
-   (Prawn's `word_division_scan_pattern`), never after `/` as Unicode would: a parley line-break
-   override.
+   Lines break only between Prawn's pieces of a word (`scan_pattern`): characters and the
+   hyphens after them (`foo-` `bar`), or hyphens and the characters after them up to the next
+   hyphen (`--template` `-dir`; `--eruby` and `-e` stay whole); and after spaces, tabs, zero
+   width spaces and soft hyphens (not no-break or thin spaces). The last word a fragment
+   gives up to the next line ends at any of those breaks (`word_division_scan_pattern`).
+   Never after `/` as Unicode would: a parley line-break override.
 ** The block layout of `converter.rb`: admonitions, lead, title of an article, table stripes
    and rules, rounded boxes, code in `code_line_height` (`theme_font :code`), list markers (an
    `x` wide before the text; a callout number centred in the width of itself and an `x`, in
@@ -321,8 +323,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    on `<br>`). The header stays with the first row of the body and is repeated on each page the
    table goes on to; a cell's text is at the top, middle or bottom (`valign`, `bottom` for the
    header) of a text box a point taller than the cell's content (`FPTolerance`), which starts
-   without the half leading above the first line. Cells take the font of their style (`e`, `s`, `m`, `l`, `h`); the line gap of a
-   cell's font is above its text. An AsciiDoc cell's blocks are laid out in it (on a scratch
+   without the half leading above the first line. Cells take the font of their style (`e`,
+   `s`, `m`, `l`, `h`); the line gap of a cell's font is above its text, and counts again in
+   its height (in the top padding, which `calc_line_metrics` gives in the cell's font, and in
+   Prawn's `height + line_gap`). An AsciiDoc cell's blocks are laid out in it (on a scratch
    page, then moved into place); it is as wide as the table allows when the columns are
    worked out (`Cell::AsciiDoc#natural_content_width`).
 * Known differences left: keep-together and orphan rules of section titles and blocks;
