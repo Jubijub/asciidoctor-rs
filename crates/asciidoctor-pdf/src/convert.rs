@@ -105,6 +105,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         footnote_at: Default::default(),
         footnote_ids: Default::default(),
         gutter_for: None,
+        inherited: None,
         header_end: doc
             .header
             .as_ref()
@@ -181,6 +182,8 @@ struct Layout<'a> {
     footnote_ids: std::collections::HashMap<String, usize>,
     /// The paragraph that ends a box (by its address), and the box's bottom padding.
     gutter_for: Option<(usize, f32)>,
+    /// The font the content of a block inherits (a quote's), in place of the base font.
+    inherited: Option<Base>,
 }
 
 /// A section, for the outline and the table of contents.
@@ -299,6 +302,14 @@ impl Layout<'_> {
     /// The base style of a category of the theme (`heading_h2`, `code`...), falling back to
     /// `fallback` (a category) and then to `base`.
     fn base(&self, category: &str, fallback: Option<&str>) -> Base {
+        // in a block that sets the font for its content (`theme_font :quote` around
+        // `traverse`), the base font is that one
+        if category == "base"
+            && fallback.is_none()
+            && let Some(inherited) = &self.inherited
+        {
+            return inherited.clone();
+        }
         let get_num = |k: &str| {
             self.num(&format!("{category}_{k}"))
                 .or_else(|| fallback.and_then(|f| self.num(&format!("{f}_{k}"))))
@@ -1170,6 +1181,25 @@ impl Layout<'_> {
         self.ensure(caption + first);
     }
 
+    /// Whether a block's content is one line of text: its text, or a single paragraph, that
+    /// fits on a line of `width`.
+    fn one_line(&mut self, block: &Block, width: f32) -> bool {
+        let inlines = match &block.content {
+            Content::Inlines(inlines) => inlines,
+            Content::Blocks(blocks) => match blocks.as_slice() {
+                [only] if only.name == "paragraph" => match &only.content {
+                    Content::Inlines(inlines) => inlines,
+                    _ => return false,
+                },
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let base = self.base("base", None);
+        let rich = self.rich(inlines, &base);
+        self.lay_out(&rich, &base, width).lines.len() <= 1
+    }
+
     /// The fit of a line of the base font: the least a block's content takes.
     fn base_line(&mut self) -> f32 {
         let base = self.base("base", None);
@@ -1640,7 +1670,13 @@ impl Layout<'_> {
             self.theme.get(&format!("{category}_padding")),
             [12.0, 12.0, 12.0, 12.0],
         );
-        let line = self.base_line();
+        // the first line, with the bottom padding when it is also the last (`bottom_gutter`)
+        let line = self.base_line()
+            + if self.one_line(block, self.width - padding[1] - padding[3]) {
+                padding[2]
+            } else {
+                0.0
+            };
         if category == "example" {
             self.keep_caption(block, padding[0] + line);
             self.block_title(block);
@@ -1729,6 +1765,7 @@ impl Layout<'_> {
             }
             Content::Blocks(blocks) => {
                 let outer = (self.next_block, self.item_next);
+                let inherited = self.inherited.replace(base.clone());
                 for (k, child) in blocks.iter().enumerate() {
                     self.next_block = k + 1 < blocks.len();
                     self.item_next = None;
@@ -1743,6 +1780,7 @@ impl Layout<'_> {
                     }
                 }
                 (self.next_block, self.item_next) = outer;
+                self.inherited = inherited;
             }
             _ => {}
         }

@@ -18,6 +18,8 @@ Converts AsciiDoc files to PDF.
   -a, --attribute NAME[=VALUE]
                             set a document attribute (NAME! unsets it); pdf-theme,
                             pdf-themesdir and pdf-fontsdir choose the theme and fonts
+  -S, --safe-mode MODE      unsafe (the default), safe, server or secure: from safe on,
+                            includes stay in the document's directory
       --theme THEME         the theme: a name, or a file ending in .yml
   -h, --help                show this help
   -V, --version             show the version
@@ -25,6 +27,8 @@ Converts AsciiDoc files to PDF.
 
 fn main() -> ExitCode {
     let mut options = Options::default();
+    // unsafe by default, as Asciidoctor's CLI
+    options.parse.safe = asciidoctor::SafeMode::Unsafe;
     let mut out_file: Option<String> = None;
     let mut inputs = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -49,6 +53,16 @@ fn main() -> ExitCode {
             }
             "-o" | "--out-file" => match value(&arg) {
                 Ok(v) => out_file = Some(v),
+                Err(code) => return code,
+            },
+            "-S" | "--safe-mode" => match value(&arg) {
+                Ok(v) => match asciidoctor::SafeMode::from_name(&v) {
+                    Some(mode) => options.parse.safe = mode,
+                    None => {
+                        eprintln!("asciidoctor-pdf: unknown safe mode {v}\n\n{USAGE}");
+                        return ExitCode::FAILURE;
+                    }
+                },
                 Err(code) => return code,
             },
             "-a" | "--attribute" => match value(&arg) {

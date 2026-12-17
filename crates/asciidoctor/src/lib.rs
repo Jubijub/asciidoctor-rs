@@ -29,6 +29,50 @@ pub struct Options {
     pub base_dir: Option<PathBuf>,
     /// The name of the document, for messages (`<stdin>` if `None`).
     pub path: Option<String>,
+    /// The safe mode: `safe` and above keep includes in the base directory. The API's
+    /// default is `secure`, the CLI's `unsafe`; `safe` by default here.
+    pub safe: SafeMode,
+}
+
+/// Asciidoctor's safe modes (`Asciidoctor::SafeMode`), by level.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SafeMode {
+    Unsafe,
+    #[default]
+    Safe,
+    Server,
+    Secure,
+}
+
+impl SafeMode {
+    /// The mode of a name (`-S`, `--safe-mode`).
+    pub fn from_name(name: &str) -> Option<SafeMode> {
+        Some(match name {
+            "unsafe" => SafeMode::Unsafe,
+            "safe" => SafeMode::Safe,
+            "server" => SafeMode::Server,
+            "secure" => SafeMode::Secure,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SafeMode::Unsafe => "unsafe",
+            SafeMode::Safe => "safe",
+            SafeMode::Server => "server",
+            SafeMode::Secure => "secure",
+        }
+    }
+
+    pub fn level(self) -> u8 {
+        match self {
+            SafeMode::Unsafe => 0,
+            SafeMode::Safe => 1,
+            SafeMode::Server => 10,
+            SafeMode::Secure => 20,
+        }
+    }
 }
 
 /// `Document#fill_datetime_attributes`: `localdate`, `localtime`, `localyear`,
@@ -153,9 +197,20 @@ pub fn parse(src: &str, options: &Options) -> asciidoc_parser::Parse {
         let docdir = base_dir.to_string_lossy().into_owned();
         attributes.apply_api([("docdir", Some(docdir.as_str()))]);
     }
+    if options.safe != SafeMode::Safe {
+        // `safe-mode-name`, `safe-mode-level` and `safe-mode-<name>` (the defaults are safe's)
+        let flag = format!("safe-mode-{}", options.safe.name());
+        let level = options.safe.level().to_string();
+        attributes.apply_api([
+            ("safe-mode-safe", None),
+            (flag.as_str(), Some("")),
+            ("safe-mode-name", Some(options.safe.name())),
+            ("safe-mode-level", Some(level.as_str())),
+        ]);
+    }
     let loader = FsLoader {
         base_dir,
-        jail: true,
+        jail: options.safe >= SafeMode::Safe,
     };
     let includes = Includes {
         loader: &loader,

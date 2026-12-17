@@ -112,7 +112,8 @@ def ruby(paths, standalone):
 
 
 def rust(path, standalone):
-    cmd = [str(RS), "-o", "-", "-a", "reproducible"]
+    # safe, as Ruby is run here
+    cmd = [str(RS), "-o", "-", "-a", "reproducible", "-S", "safe"]
     if not standalone:
         cmd.append("-s")
     try:
@@ -148,7 +149,8 @@ def ruby_tests(cases, standalone):
 
 
 def rust_test(contents, standalone):
-    cmd = [str(RS), "-o", "-", "-a", "reproducible"] + ([] if standalone else ["-s"]) + ["-"]
+    # safe, as Ruby is run here
+    cmd = [str(RS), "-o", "-", "-a", "reproducible", "-S", "safe"] + ([] if standalone else ["-s"]) + ["-"]
     try:
         result = subprocess.run(cmd, input=contents, capture_output=True, text=True, timeout=60,
                                 cwd=WORKSPACE / "asciidoctor/test")

@@ -183,7 +183,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   All 902 `.adoc` of the clones convert (11 s for all of them, with highlighting).
 * Compared with Ruby's asciidoctor-pdf (run from the clone, its gems installed as user gems):
   `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both
-  (unsafe, as both CLIs are by default),
+  (unsafe, as both CLIs are by default: `-S`/`--safe-mode` chooses another, and from `safe` on
+  includes stay in the document's directory),
   extracts each page's text lines and their positions with pdf-reader, and compares the page
   count, the text of each page and the line positions (differences in `target/compare-pdf/`).
   Over the first 60 documents (2026-12-17): 60 with the same page count, 56 with the same text
@@ -248,6 +249,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `Nx` larger, else `[alt]`. A line's leading is the block's, whatever the sizes on it.
 ** A section title with the `separator` (or `title-separator`) and a space in it is split
    into the title and, on a line of its own, a subtitle in the `role_subtitle` style.
+** The content of a quote or verse is in its font (`theme_font :quote` around `traverse`): a
+   list in it too.
 ** A menu's items are inline markup (the model keeps them, so a macro or icon in an item is
    converted, in HTML too), separated by `menu_caret_content`.
 ** A man page starts with its Name section (`generate_manname_section`, from the names and
@@ -264,7 +267,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    the box's bottom padding free (`pad_box`'s `bottom_gutter`: a listing's, and the text or
    last paragraph of an admonition, example or sidebar); a listing starts on the next
    page unless its caption and first line fit (`arrange_block`: the caption and the box don't
-   count), as do admonitions, examples, quotes and titled open blocks; a list's or a table's
+   count; a one-line content keeps the bottom padding free too), as do admonitions, examples,
+   quotes and titled open blocks; a list's or a table's
    caption may be left at the bottom of a page. Lines are at least as high as the base font's in list items, captions and the table
    of contents (`normalize_line_height`), and an empty line has the base font's height.
 ** Lists: `lowergreek` counts from α; `unstyled` lists have no marker nor indent,

@@ -22,13 +22,17 @@ Converts AsciiDoc files to HTML 5 (FILE - reads stdin).
   -a, --attribute NAME[=VALUE]
                             set a document attribute (NAME! unsets it; a trailing @ lets
                             the document change it)
+  -S, --safe-mode MODE      unsafe (the default), safe, server or secure: from safe on,
+                            includes stay in the document's directory
   -h, --help                show this help
   -V, --version             show the version
 ";
 
 fn main() -> ExitCode {
+    // unsafe by default, as Asciidoctor's CLI
     let mut options = Options {
         standalone: true,
+        safe: asciidoctor::SafeMode::Unsafe,
         ..Default::default()
     };
     let mut out_file: Option<String> = None;
@@ -53,6 +57,16 @@ fn main() -> ExitCode {
             "-s" | "--embedded" | "--no-header-footer" => options.standalone = false,
             "-o" | "--out-file" => match value(&arg) {
                 Ok(v) => out_file = Some(v),
+                Err(code) => return code,
+            },
+            "-S" | "--safe-mode" => match value(&arg) {
+                Ok(v) => match asciidoctor::SafeMode::from_name(&v) {
+                    Some(mode) => options.safe = mode,
+                    None => {
+                        eprintln!("asciidoctor-rs: unknown safe mode {v}\n\n{USAGE}");
+                        return ExitCode::FAILURE;
+                    }
+                },
                 Err(code) => return code,
             },
             "-a" | "--attribute" => match value(&arg) {
