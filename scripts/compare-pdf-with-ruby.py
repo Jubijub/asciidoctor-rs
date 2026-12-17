@@ -84,9 +84,34 @@ def convert(path, out):
     return path, ruby, rs
 
 
+# the characters both default text fonts have (Noto Serif and M+ 1mn regular): another one is
+# drawn as .notdef by both, which Prawn maps to its character, and krilla to one character
+# per font, the others in an /ActualText span that pdf-reader doesn't read
+RUBY_COVERAGE = r"""
+require 'json'
+require 'ttfunk'
+sets = ARGV.map {|path| TTFunk::File.open(path).cmap.unicode.first.code_map.select {|_, g| g > 0 }.keys }
+puts JSON.generate(sets.reduce(:&))
+"""
+
+
+def coverage():
+    fonts = [REPO / "crates/asciidoctor-pdf/data/fonts" / name
+             for name in ("notoserif-regular-subset.ttf", "mplus1mn-regular-subset.ttf")]
+    r = subprocess.run(["ruby", "-e", RUBY_COVERAGE, *map(str, fonts)], capture_output=True, text=True)
+    return {chr(c) for c in json.loads(r.stdout)}
+
+
+COVERED = None
+
+
 def norm(text):
-    # zero-width spaces (after an ellipsis, an em dash) aren't extracted from Prawn's PDFs
-    return "".join(text.replace("\u200b", "").split())
+    # zero-width spaces (after an ellipsis, an em dash) aren't extracted from Prawn's PDFs;
+    # characters a default font lacks are left out (see RUBY_COVERAGE)
+    global COVERED
+    if COVERED is None:
+        COVERED = coverage()
+    return "".join(c for c in text.replace("\u200b", "") if c in COVERED and not c.isspace())
 
 
 def main():

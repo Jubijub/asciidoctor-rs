@@ -157,6 +157,10 @@ impl Pages {
         let line = &laid.lines[line];
         let baseline = top + line.baseline;
         for run in &line.runs {
+            // the zero-width spaces that mark where a line may break aren't drawn
+            if run.size <= crate::text::BREAK_MARK_SIZE {
+                continue;
+            }
             let rx = x + run.x;
             if run.underline || run.strikethrough {
                 let thickness = (run.size / 18.0).max(0.5);

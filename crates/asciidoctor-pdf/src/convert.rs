@@ -102,6 +102,8 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         doc_blocks: &doc.blocks,
         toc_start: None,
         open_tags: Vec::new(),
+        footnote_at: Default::default(),
+        footnote_ids: Default::default(),
         header_end: doc
             .header
             .as_ref()
@@ -173,6 +175,9 @@ struct Layout<'a> {
     /// The HTML elements of passthroughs open where the text is (`<del>` in one passthrough,
     /// `</del>` in a later one), which style the text in between.
     open_tags: Vec<Tag>,
+    /// The number of each footnote, by its source location and by its id.
+    footnote_at: std::collections::HashMap<(usize, usize), usize>,
+    footnote_ids: std::collections::HashMap<String, usize>,
 }
 
 /// A section, for the outline and the table of contents.
@@ -3388,20 +3393,51 @@ impl Layout<'_> {
                 rich.push("]", styled(style));
             }
             Inline::Footnote {
-                inlines, reference, ..
+                id,
+                inlines,
+                reference,
+                unresolved,
+                location,
             } => {
-                let index = if *reference {
-                    self.footnotes.len()
-                } else {
-                    let note = self.rich(inlines, base);
-                    self.footnotes.push(note);
-                    self.footnotes.len()
-                };
-                // `<sup>[n]</sup>` (`convert_inline_footnote`)
+                // `<sup>[n]</sup>` (`convert_inline_footnote`); a reference has the number of
+                // the footnote with its id, an unresolved one its id in red
                 let mut s = style.clone();
                 s.script = Some(Script::Super);
-                s.color = self.color("link_font_color").or(s.color);
-                rich.push(&format!("[{index}]"), Some(s));
+                // kept with the text before it (`<sup class="wj">`)
+                s.joined = true;
+                let label = if *unresolved {
+                    s.color = self
+                        .color("role_unresolved_font_color")
+                        .or(Some([255, 0, 0]));
+                    format!("[{}]", id.as_deref().unwrap_or_default())
+                } else if *reference {
+                    s.color = self.color("link_font_color").or(s.color);
+                    let index = id
+                        .as_ref()
+                        .and_then(|id| self.footnote_ids.get(id))
+                        .copied();
+                    format!("[{}]", index.unwrap_or(self.footnotes.len()))
+                } else {
+                    s.color = self.color("link_font_color").or(s.color);
+                    // once, though its text may be laid out more than once (measured first)
+                    let index = match location.and_then(|l| self.footnote_at.get(&l)) {
+                        Some(&index) => index,
+                        None => {
+                            let note = self.rich(inlines, base);
+                            self.footnotes.push(note);
+                            let index = self.footnotes.len();
+                            if let Some(l) = location {
+                                self.footnote_at.insert(*l, index);
+                            }
+                            if let Some(id) = id {
+                                self.footnote_ids.entry(id.clone()).or_insert(index);
+                            }
+                            index
+                        }
+                    };
+                    format!("[{index}]")
+                };
+                rich.push(&label, Some(s));
             }
             Inline::Kbd { keys, .. } => {
                 let mut s = style.clone();
@@ -3524,10 +3560,52 @@ fn collect_titles(blocks: &[Block], out: &mut std::collections::HashMap<String, 
         }
         match &block.content {
             Content::Blocks(children) => collect_titles(children, out),
+            Content::Inlines(inlines) => collect_anchor_texts(inlines, out),
             Content::Items(items) => {
                 for item in items {
+                    for term in &item.terms {
+                        collect_anchor_texts(term, out);
+                    }
+                    if let Some(principal) = &item.principal {
+                        collect_anchor_texts(principal, out);
+                    }
                     collect_titles(&item.blocks, out);
                 }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The reference texts of inline anchors: a bibliography entry's `[reftext]` (or `[id]`),
+/// another anchor's reftext (`xreftext`).
+fn collect_anchor_texts(
+    inlines: &[Inline],
+    out: &mut std::collections::HashMap<String, Vec<Inline>>,
+) {
+    for inline in inlines {
+        match inline {
+            Inline::Anchor {
+                id,
+                reftext,
+                bibliography,
+                ..
+            } => {
+                let text = match (reftext, bibliography) {
+                    (r, true) => Some(format!("[{}]", r.as_deref().unwrap_or(id))),
+                    (Some(r), false) => Some(r.clone()),
+                    (None, false) => None,
+                };
+                if let Some(text) = text {
+                    out.entry(id.clone()).or_insert(vec![Inline::Text {
+                        value: text,
+                        raw: false,
+                        location: None,
+                    }]);
+                }
+            }
+            Inline::Span { inlines, .. } | Inline::Footnote { inlines, .. } => {
+                collect_anchor_texts(inlines, out)
             }
             _ => {}
         }

@@ -202,7 +202,11 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `(line_height - 1) * size`; the first baseline under half the leading, the line gap and
    the ascender (`calc_line_metrics`, `initial_gap`); each next baseline below the one before
    by its own line's height and the leading (`move_baseline_down`), whatever the size of the
-   line before. Lines break only after spaces and hyphens
+   line before. A line may also break where the formatting changes, as Prawn breaks between
+   fragments: before a one-word fragment that runs into the next one
+   (`pull_preceding_fragment_to_join_this_one?`), never before a footnote reference (`wj`);
+   a zero-width space marks the place, at a size too small to take room, and isn't drawn.
+   Lines break only after spaces and hyphens
    (Prawn's `word_division_scan_pattern`), never after `/` as Unicode would: a parley line-break
    override.
 ** The block layout of `converter.rb`: admonitions, lead, title of an article, table stripes
@@ -247,6 +251,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    font icons, else `►`), their linked target and `(audio)` or `(video)` (YouTube and Vimeo:
    their page). A single-quoted attribution or cite title is substituted. A reference by title
    (`<<Section Title>>`) goes to the section so titled, as in HTML.
+** Footnotes are numbered once each (their text may be laid out more than once, to measure
+   it); a reference takes the number of the footnote with its id, an unresolved one shows its
+   id in red. A reference to an inline anchor reads its reftext, `[reftext]` (or `[id]`) for a
+   bibliography entry.
 ** Pages break as Prawn's `enough_height_for_this_line?`: a line fits when it does down to
    its descender (the leading below it may fall off the page); the last line of a box keeps
    the box's bottom padding free (`pad_box`'s `bottom_gutter`); a listing starts on the next
@@ -286,8 +294,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   inline images (shown as their alt text); icons of the `fi` and `mdi` sets and image icons;
   the
   character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
-  draws a fallback, as here, but krilla maps the `.notdef` glyph to a single character, so the
-  others are lost to text extraction).
+  draws a `.notdef` box, as here; krilla maps that glyph to one character per font and puts
+  the others in `/ActualText` spans, which pdf-reader doesn't read, so the comparison leaves
+  out the characters the two default text fonts don't both have).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,
   `asciidoctor::html5::prepare`, gives the ids, numbers and captions). The table of contents is
   laid out once to measure it (`allocate_toc`), then inked once the pages of the sections are

@@ -18,6 +18,93 @@ fn prawn_line_breaks(cx: parley::LineBreakContext) -> Option<bool> {
     Some(matches!(cx.before, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}') && cx.after != ' ')
 }
 
+/// The size of the zero-width spaces put where the formatting changes: so small they take no
+/// room, whatever the font, and aren't drawn.
+pub const BREAK_MARK_SIZE: f32 = 0.01;
+
+/// Prawn may break a line where the formatting changes (between two fragments), even
+/// without a space there, unless the fragment after it is joined (`wj`): the text with a
+/// zero-width space at each such place, where the line breaking allows a break. `None` when
+/// there is none.
+fn fragment_breaks(rich: &Rich) -> Option<Rich> {
+    if rich.spans.is_empty() {
+        return None;
+    }
+    // the span whose style each byte has (the last one over it)
+    let mut owner: Vec<Option<usize>> = vec![None; rich.text.len()];
+    for (k, (range, _)) in rich.spans.iter().enumerate() {
+        for o in owner
+            .iter_mut()
+            .take(range.end.min(rich.text.len()))
+            .skip(range.start)
+        {
+            *o = Some(k);
+        }
+    }
+    let default = Style::default();
+    let style = |o: Option<usize>| o.map_or(&default, |k| &rich.spans[k].1);
+    // where the style changes: the fragments' starts
+    let chars: Vec<(usize, char)> = rich.text.char_indices().collect();
+    let starts: Vec<usize> = (1..chars.len())
+        .filter(|&i| style(owner[chars[i - 1].0]) != style(owner[chars[i].0]))
+        .collect();
+    let breakable = |c: char| matches!(c, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}');
+    // when a fragment doesn't fit and touches the one before, Prawn takes that one's last word
+    // to the next line too (`pull_preceding_fragment_to_join_this_one?`): a line breaks where
+    // the style changes only before a fragment of one word that runs into the next one
+    let mut breaks = Vec::new();
+    for (k, &i) in starts.iter().enumerate() {
+        let Some(&next) = starts.get(k + 1) else {
+            continue;
+        };
+        let (before, first) = (chars[i - 1].1, chars[i].1);
+        let (last, after) = (chars[next - 1].1, chars[next].1);
+        if breakable(before) || breakable(first) || breakable(last) || breakable(after) {
+            continue;
+        }
+        if chars[i..next].iter().any(|&(_, c)| breakable(c)) || style(owner[chars[i].0]).joined {
+            continue;
+        }
+        breaks.push(chars[i].0);
+    }
+    if breaks.is_empty() {
+        return None;
+    }
+    const MARK: &str = "\u{200b}";
+    let shift = |x: usize, end: bool| {
+        let n = breaks
+            .iter()
+            .filter(|&&b| if end { b < x } else { b <= x })
+            .count();
+        x + n * MARK.len()
+    };
+    let mut text = String::with_capacity(rich.text.len() + breaks.len() * MARK.len());
+    let mut last = 0;
+    let mut marks = Vec::new();
+    for &b in &breaks {
+        text.push_str(&rich.text[last..b]);
+        marks.push(text.len()..text.len() + MARK.len());
+        text.push_str(MARK);
+        last = b;
+    }
+    text.push_str(&rich.text[last..]);
+    let mut spans: Vec<(Range<usize>, Style)> = rich
+        .spans
+        .iter()
+        .map(|(r, st)| (shift(r.start, false)..shift(r.end, true), st.clone()))
+        .collect();
+    for range in marks {
+        spans.push((
+            range,
+            Style {
+                size: Some(BREAK_MARK_SIZE),
+                ..Default::default()
+            },
+        ));
+    }
+    Some(Rich { text, spans })
+}
+
 /// An RGB colour.
 pub type Rgb = [u8; 3];
 
@@ -49,6 +136,8 @@ pub struct Style {
     pub strikethrough: bool,
     pub link: Option<Rc<str>>,
     pub script: Option<Script>,
+    /// Kept on the line of the text before it (asciidoctor-pdf's `wj`: a footnote reference).
+    pub joined: bool,
 }
 
 /// Text with styled ranges.
@@ -172,6 +261,8 @@ pub fn lay_out(
         stack
     };
     let stack = family_stack(&base.family, fonts);
+    let marked = fragment_breaks(rich);
+    let rich = marked.as_ref().unwrap_or(rich);
     let text = rich.text.as_str();
     let mut builder = lcx.ranged_builder(&mut fonts.cx, text, 1.0, false);
     builder.set_line_break_override(Some(PRAWN_LINE_BREAKS));
