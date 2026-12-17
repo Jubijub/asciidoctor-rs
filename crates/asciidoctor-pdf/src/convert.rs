@@ -247,8 +247,13 @@ struct FloatBox {
 
 /// What a table cell holds, laid out.
 enum CellBody {
-    /// Its text, and the line gap of its font.
-    Text { laid: Laid, base_gap: f32 },
+    /// Its text, the line gap of its font, and how much lower than its content's bottom
+    /// it may go when aligned to the middle or bottom.
+    Text {
+        laid: Laid,
+        base_gap: f32,
+        slack: f32,
+    },
     /// The blocks of an AsciiDoc cell: what they draw from (0, 0), and their height.
     Blocks { ops: Vec<Op>, height: f32 },
 }
@@ -2641,6 +2646,78 @@ impl Layout<'_> {
         }
     }
 
+    /// The style of a role (`role_<name>_*` of the theme, `Transform#initialize`) over `s`:
+    /// its font size (`em` or `%` of the size there), color, family and style, and its text
+    /// decoration; `underline` and `line-through` decorate, `big` and `small` scale the text
+    /// as `base_font_size_large` and `base_font_size_small` (else by 7/6 and 5/6) unless the
+    /// theme styles them.
+    fn apply_role(&self, s: &mut Style, role: &str, base: &Base) {
+        let key = |k: &str| format!("role_{role}_{k}");
+        let styled = [
+            "font_size",
+            "font_color",
+            "font_family",
+            "font_style",
+            "text_decoration",
+        ]
+        .iter()
+        .any(|k| self.theme.get(&key(k)).is_some());
+        let current = s.size.unwrap_or(base.size);
+        let em = |v: f32| Some(v * current);
+        if !styled {
+            let ratio = |large: &str, default: f32| {
+                let base_size = self.num("base_font_size").unwrap_or(12.0);
+                self.num(large)
+                    .map_or(default, |l| (l / base_size * 1e5).round() / 1e5)
+            };
+            match role {
+                "underline" => s.underline = true,
+                "line-through" => s.strikethrough = true,
+                "big" => s.size = em(ratio("base_font_size_large", 1.1667)),
+                "small" => s.size = em(ratio("base_font_size_small", 0.8333)),
+                _ => {}
+            }
+            return;
+        }
+        match self.theme.get(&key("font_size")) {
+            Some(Value::Str(v)) => {
+                let v = v.trim();
+                let size = if let Some(n) = v.strip_suffix("em") {
+                    n.parse::<f32>().ok().and_then(em)
+                } else if let Some(n) = v.strip_suffix('%') {
+                    n.parse::<f32>().ok().and_then(|n| em(n / 100.0))
+                } else {
+                    v.parse::<f32>().ok()
+                };
+                s.size = size.or(s.size);
+            }
+            Some(v) => s.size = v.as_f64().map(|v| v as f32).or(s.size),
+            None => {}
+        }
+        if let Some(color) = self.color(&key("font_color")) {
+            s.color = Some(color);
+        }
+        if let Some(family) = self.str(&key("font_family")) {
+            s.family = Some(family.to_owned());
+        }
+        if let Some(font_style) = self.str(&key("font_style")) {
+            let (bold, italic) = match font_style {
+                "bold" => (true, false),
+                "italic" => (false, true),
+                "bold_italic" => (true, true),
+                "normal_italic" => (false, true),
+                _ => (false, false),
+            };
+            s.bold = Some(bold);
+            s.italic = Some(italic);
+        }
+        match self.str(&key("text_decoration")) {
+            Some("underline") => s.underline = true,
+            Some("line-through") => s.strikethrough = true,
+            _ => {}
+        }
+    }
+
     /// The style of an HTML element of a passthrough (`<strong>`, `<a href>`...), over `s`.
     fn apply_tag(&self, s: &mut Style, (name, attributes): &Tag) {
         let attr = |n: &str| {
@@ -2662,6 +2739,11 @@ impl Layout<'_> {
                 }
             }
             "del" => s.strikethrough = true,
+            "span" => {
+                for role in attr("class").unwrap_or_default().split_whitespace() {
+                    self.apply_role(s, role, &self.base("base", None));
+                }
+            }
             "sup" => s.script = Some(Script::Super),
             "sub" => s.script = Some(Script::Sub),
             "a" => {
@@ -3072,7 +3154,14 @@ impl Layout<'_> {
                             .lines
                             .first()
                             .map_or(0.0, |l| l.gap);
-                        CellBody::Text { laid, base_gap }
+                        // Prawn's text box is a point taller than the content (`FPTolerance`),
+                        // and its text starts without the half leading above it
+                        let slack = 1.0 - (base.line_height - 1.0) * base.size / 2.0;
+                        CellBody::Text {
+                            laid,
+                            base_gap,
+                            slack,
+                        }
                     }
                 };
                 cells.push((r, x, width, rowspan, body, cell.valign));
@@ -3155,7 +3244,11 @@ impl Layout<'_> {
                 });
                 // `valign`: the text, down to its last descender, at the top, middle or bottom
                 // of the cell
-                let room = h - padding[0] - padding[2] - body.extent();
+                let slack = match body {
+                    CellBody::Text { slack, .. } => *slack,
+                    CellBody::Blocks { .. } => 0.0,
+                };
+                let room = h - padding[0] - padding[2] - body.extent() + slack;
                 let shift = match *valign {
                     "bottom" => room,
                     "middle" => room / 2.0,
@@ -3165,7 +3258,7 @@ impl Layout<'_> {
                 // a cell's text is a Prawn text box (`Cell::Text#draw_content`), without the
                 // line gap above its first line
                 match body {
-                    CellBody::Text { laid, base_gap } => {
+                    CellBody::Text { laid, base_gap, .. } => {
                         let mut y = top + padding[0] + shift - (laid.box_offset() - base_gap);
                         for k in 0..laid.lines.len() {
                             self.pages.draw_line(laid, k, x + padding[3], y);
@@ -3526,9 +3619,19 @@ impl Layout<'_> {
                 rich.push(&value, styled(style));
             }
             Inline::Span {
-                variant, inlines, ..
+                variant,
+                inlines,
+                attrlist,
+                ..
             } => {
                 let mut s = style.clone();
+                // the roles of `[.role]#text#` (`<span class="role">`)
+                let roles = attrlist
+                    .as_deref()
+                    .and_then(|a| asciidoctor::html5::quoted_text_attributes(a).1);
+                for role in roles.iter().flat_map(|r| r.split_whitespace()) {
+                    self.apply_role(&mut s, role, base);
+                }
                 match variant {
                     SpanVariant::Strong => s.bold = Some(true),
                     SpanVariant::Emphasis => s.italic = Some(true),
@@ -3922,6 +4025,20 @@ fn collect_titles(blocks: &[Block], out: &mut std::collections::HashMap<String, 
             Content::Items(items) => {
                 for item in items {
                     for term in &item.terms {
+                        // an anchor that starts a term without reference text of its own has
+                        // the rest of the term (`LeadingInlineAnchorRx`)
+                        if let Some((
+                            Inline::Anchor {
+                                id,
+                                reftext: None,
+                                bibliography: false,
+                                ..
+                            },
+                            rest,
+                        )) = term.split_first()
+                        {
+                            out.entry(id.clone()).or_insert_with(|| rest.to_vec());
+                        }
                         collect_anchor_texts(term, out);
                     }
                     if let Some(principal) = &item.principal {

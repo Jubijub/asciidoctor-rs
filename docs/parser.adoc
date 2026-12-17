@@ -242,7 +242,9 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   cells than columns is dropped, as are the cells of an incomplete last row; the first line
   is an implicit header when a blank line follows it. The format comes from the `format`
   attribute, else the delimiter (`,===` csv, `:===` dsv); `!===` at the top level is psv with
-  `|` (it only means `!` in a nested document). Comment lines are left out of the cells.
+  `|` (it only means `!` in a nested document). In a nested document (an AsciiDoc cell,
+  parsed by `parse_nested_document`) the cells of a psv table are separated by `!`, whatever
+  its delimiter (`ParserContext#initialize`). Comment lines are left out of the cells.
   The tree has a `TABLE_CELL` per cell as written (`CELL_SPEC`, `CELL_SEPARATOR`, text);
   which rows they fall into, after spans and repeats, is in `Parse::tables`. The ASG
   metadata gets `tablepcwidth`, `orientation`, `colcount` and `rowcount` (`rowcount` counts

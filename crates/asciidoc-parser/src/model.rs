@@ -1503,7 +1503,7 @@ impl Lowering<'_> {
                 } else {
                     text.trim_start()
                 };
-                let parse = crate::parse_document(text, attributes.clone());
+                let parse = crate::parser::parse_nested_document(text, attributes.clone());
                 CellContent::Document(Box::new(document(&parse)))
             }
             Some('l') => {

@@ -117,7 +117,24 @@ impl Parse {
 /// Parses a whole document, leaving include directives as text lines: the text of the tree is
 /// `src`.
 pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
-    parse_expanded(src.to_owned(), SourceMap::default(), Vec::new(), attributes)
+    parse_expanded(
+        src.to_owned(),
+        SourceMap::default(),
+        Vec::new(),
+        attributes,
+        false,
+    )
+}
+
+/// Parses the document of an AsciiDoc table cell (a nested document, `Document#nested?`).
+pub(crate) fn parse_nested_document(src: &str, attributes: Attributes) -> Parse {
+    parse_expanded(
+        src.to_owned(),
+        SourceMap::default(),
+        Vec::new(),
+        attributes,
+        true,
+    )
 }
 
 /// Parses a whole document, processing its include directives. The text of the tree is the
@@ -129,7 +146,7 @@ pub fn parse_document_with_includes(
     includes: &Includes,
 ) -> Parse {
     let (text, map, diagnostics) = include::expand(src, &attributes, includes);
-    parse_expanded(text, map, diagnostics, attributes)
+    parse_expanded(text, map, diagnostics, attributes, false)
 }
 
 fn parse_expanded(
@@ -137,6 +154,7 @@ fn parse_expanded(
     map: SourceMap,
     mut diagnostics: Vec<Diagnostic>,
     attributes: Attributes,
+    nested: bool,
 ) -> Parse {
     let src = text.as_str();
     let pre = preprocessor::run(src, attributes.clone(), &map, false).0;
@@ -161,6 +179,7 @@ fn parse_expanded(
         imagesdir: HashMap::new(),
         timeline: crate::attributes::AttributeTimeline::default(),
         compat_mode: false,
+        nested,
     };
     p.timeline = crate::attributes::AttributeTimeline::new(p.attributes.clone());
     p.compat_mode = p.attributes.get("compat-mode").is_some();
@@ -343,6 +362,8 @@ struct Parser<'s> {
     /// `Document#compat_mode`: whether `compat-mode` is set by the API or the header (an
     /// attribute entry in the body doesn't change it).
     compat_mode: bool,
+    /// Whether this is the document of an AsciiDoc table cell (`Document#nested?`).
+    nested: bool,
     /// Whether the innermost section is a bibliography (`[bibliography]`), where an
     /// unordered list with no style is a bibliography list.
     in_bibliography_section: bool,
@@ -1459,6 +1480,7 @@ impl<'s> Parser<'s> {
             header: has("header"),
             noheader: has("noheader"),
             footer: has("footer"),
+            nested: self.nested,
         };
         let table = crate::table::parse(&lines, open.text, &options);
         // the cells, their specs and separators, in source order

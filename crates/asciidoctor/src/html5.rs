@@ -298,7 +298,6 @@ impl Html5<'_> {
                         collect_anchors(term, &mut anchors);
                     }
                     if let Some(principal) = &item.principal {
-                        leading_anchor(principal, &mut anchors);
                         collect_anchors(principal, &mut anchors);
                     }
                     self.prepare_blocks(&mut item.blocks, state, refs);
@@ -2839,9 +2838,9 @@ impl Html5<'_> {
 
 mod document;
 
-/// An anchor that starts the text of a list item or a term without reference text of its own
-/// has the rest of the text as its reference text (`LeadingInlineAnchorRx`); it comes first, so
-/// that [`collect_anchors`] doesn't give it none.
+/// An anchor that starts a term without reference text of its own has the rest of the term as
+/// its reference text (`LeadingInlineAnchorRx`; not one that starts the text of a list item);
+/// it comes first, so that [`collect_anchors`] doesn't give it none.
 fn leading_anchor(inlines: &[Inline], out: &mut Vec<(String, Option<String>)>) {
     if let Some((
         Inline::Anchor {
@@ -2885,7 +2884,7 @@ fn collect_anchors(inlines: &[Inline], out: &mut Vec<(String, Option<String>)>) 
 }
 
 /// `parse_quoted_text_attributes`: the id and role of `[#id.role]` (or `[role]`).
-fn quoted_text_attributes(list: &str) -> (Option<String>, Option<String>) {
+pub fn quoted_text_attributes(list: &str) -> (Option<String>, Option<String>) {
     let list = list.split(',').next().unwrap_or_default().trim();
     if list.is_empty() {
         return (None, None);

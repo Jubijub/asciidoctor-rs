@@ -44,6 +44,9 @@ pub(crate) struct TableOptions {
     pub header: bool,
     pub noheader: bool,
     pub footer: bool,
+    /// The table is in a nested document (an AsciiDoc cell): its cells are separated by `!`
+    /// unless it says otherwise (`ParserContext#initialize`).
+    pub nested: bool,
 }
 
 /// The format of the table data (`format` attribute, or the first character of the
@@ -616,12 +619,12 @@ pub(crate) fn parse(lines: &[TableLine], delimiter: &str, options: &TableOptions
             .to_owned()
         })
     });
-    // `ParserContext#initialize` (a table at the top level: not in a nested document)
+    // `ParserContext#initialize`: `!` in a nested document, whatever the delimiter
     let (format, xsv) = match format_attr.as_deref() {
         Some("csv") => (Format::Csv, ","),
         Some("tsv") => (Format::Csv, "\t"),
         Some("dsv") => (Format::Dsv, ":"),
-        _ => (Format::Psv, "|"),
+        _ => (Format::Psv, if options.nested { "!" } else { "|" }),
     };
     let delimiter = match options.separator.as_deref() {
         None | Some("") => xsv.to_owned(),
