@@ -1234,6 +1234,24 @@ impl Layout<'_> {
             .map_or(base.size, |l| l.fit)
     }
 
+    /// `calc_line_metrics line_height` in `font`: the height of a line, its leading and its
+    /// top padding (half the leading and the line gap), as `allocate_space_for_list_item`
+    /// adds them.
+    fn line_room(&mut self, font: &Base, line_height: f32) -> f32 {
+        let font = Base {
+            line_height,
+            align: Alignment::Start,
+            ..font.clone()
+        };
+        let gap = self
+            .lay_out(&Rich::plain("A"), &font, f32::MAX)
+            .lines
+            .first()
+            .map_or(0.0, |l| l.gap);
+        let leading = (line_height - 1.0) * font.size;
+        line_height * font.size + leading + leading / 2.0 + gap
+    }
+
     /// The height of the caption of a block above it, with its margins.
     fn caption_height(&mut self, block: &Block) -> f32 {
         let Some(title) = &block.title else {
@@ -1723,7 +1741,17 @@ impl Layout<'_> {
                 0.0
             };
         if category == "example" {
-            self.keep_caption(block, padding[0] + line);
+            let first = match &block.content {
+                Content::Blocks(blocks) => {
+                    let width = self.width;
+                    self.width -= padding[1] + padding[3];
+                    let first = self.first_content(blocks).max(line);
+                    self.width = width;
+                    first
+                }
+                _ => line,
+            };
+            self.keep_caption(block, padding[0] + first);
             self.block_title(block);
         } else {
             self.ensure(padding[0] + line);
@@ -2122,6 +2150,54 @@ impl Layout<'_> {
         self.str("image_align").unwrap_or("left")
     }
 
+    /// The size of a block image (`convert_image`): its width from `pdfwidth`, `scaledwidth`,
+    /// `width` (in pixels) or its own (at 96 dpi), at most the available width.
+    fn image_dimensions(&self, block: &Block, (px_w, px_h): (u32, u32)) -> (f32, f32) {
+        let ratio = px_h as f32 / px_w.max(1) as f32;
+        let width = self
+            .measure(block.metadata.attr("pdfwidth"))
+            .or_else(|| self.measure(block.metadata.attr("scaledwidth")))
+            .or_else(|| {
+                block
+                    .metadata
+                    .attr("width")
+                    .and_then(|w| w.trim_end_matches("px").parse::<f32>().ok())
+                    .map(|w| w * 0.75)
+            })
+            .unwrap_or(px_w as f32 * 0.75)
+            .min(self.width);
+        (width, width * ratio)
+    }
+
+    /// What of `blocks` must fit on a page with the caption of the block they are in
+    /// (`arrange_block`, which starts that block on the next page when nothing of its content
+    /// would be on this one): an image with its caption, or else a line.
+    fn first_content(&mut self, blocks: &[Block]) -> f32 {
+        let line = self.base_line();
+        let Some(first) = blocks.first().filter(|b| b.name == "image") else {
+            return line;
+        };
+        let target = first.target.as_deref().unwrap_or_default();
+        let Some(size) = self
+            .read_image(target, first.metadata.attr("imagesdir"))
+            .and_then(|d| crate::page::image_size(&d))
+        else {
+            return line;
+        };
+        let caption = if first.title.is_some() {
+            self.caption_height(first)
+        } else {
+            0.0
+        };
+        let height = self.image_dimensions(first, size).1 + caption;
+        // one taller than a page is shrunk to what is left of it
+        if height > self.bottom() - self.margin[0] {
+            line
+        } else {
+            height
+        }
+    }
+
     fn image(&mut self, block: &Block) {
         let target = block.target.as_deref().unwrap_or_default();
         let data = self.read_image(target, block.metadata.attr("imagesdir"));
@@ -2173,27 +2249,21 @@ impl Layout<'_> {
             self.margin_bottom(self.block_margin());
             return;
         };
-        // the width: pdfwidth, scaledwidth, width (in pixels), or the image's own (96 dpi)
-        let ratio = px_h as f32 / px_w.max(1) as f32;
-        let mut width = self
-            .measure(block.metadata.attr("pdfwidth"))
-            .or_else(|| self.measure(block.metadata.attr("scaledwidth")))
-            .or_else(|| {
-                block
-                    .metadata
-                    .attr("width")
-                    .and_then(|w| w.trim_end_matches("px").parse::<f32>().ok())
-                    .map(|w| w * 0.75)
-            })
-            .unwrap_or(px_w as f32 * 0.75);
-        width = width.min(self.width);
-        let mut height = width * ratio;
-        let max_height = self.bottom() - self.margin[0];
-        if height > max_height {
-            height = max_height;
+        let (mut width, mut height) = self.image_dimensions(block, (px_w, px_h));
+        let ratio = height / width.max(0.001);
+        // the image and its caption (`convert_image`): on the next page unless they fit, and
+        // no taller than a page
+        let caption = if block.title.is_some() {
+            self.caption_height(block)
+        } else {
+            0.0
+        };
+        self.ensure(height + caption);
+        let available = self.bottom() - self.y - caption;
+        if height > available {
+            height = available;
             width = height / ratio;
         }
-        self.ensure(height);
         let align = self.image_alignment(block);
         let x = match align {
             "center" => self.x + (self.width - width) / 2.0,
@@ -2488,6 +2558,16 @@ impl Layout<'_> {
             } else {
                 0.0
             };
+            // `allocate_space_for_list_item`: a line of the current font at the base line
+            // height, with its leading and top padding; for a callout list, of the callout
+            // numbers at their line height (`theme_font :conum` sets the base line height)
+            let room = if callout {
+                self.line_room(&marker_base, marker_base.line_height)
+            } else {
+                let line_height = self.base("base", None).line_height;
+                self.line_room(&base, line_height)
+            };
+            self.ensure(room);
             self.item(
                 item,
                 &marker,
@@ -3014,7 +3094,13 @@ impl Layout<'_> {
         let mut repeat_from = None;
         while r < rows.len() {
             let head = rows[r].1;
-            let height = heights[r];
+            // `fits_on_current_page?`: the row with the whole of the cells that start in it
+            // and span the rows below (`height_with_span`)
+            let height = cells
+                .iter()
+                .filter(|c| c.0 == r)
+                .map(|&(_, _, _, rowspan, ..)| heights[r..r + rowspan].iter().sum::<f32>())
+                .fold(heights[r], f32::max);
             // the header stays with the first row of the body, and is repeated on each page the
             // table goes on to (Prawn's `header: true`)
             let page = self.pages.cursor;
@@ -3096,7 +3182,7 @@ impl Layout<'_> {
                     }
                 }
             }
-            self.y = top + height;
+            self.y = top + heights[r];
             r += 1;
             if r == head_rows
                 && let Some((resume, resume_next)) = repeat_from.take()
@@ -3794,14 +3880,19 @@ fn collect_anchor_ids(inlines: &[Inline], out: &mut Vec<String>) {
 }
 
 /// The titles (or reference texts) of the ids of blocks, for cross references.
-/// The id of each section, by its title as text (the first section with a title).
+/// The id of each block, by its reference text or else its title as text (the first block
+/// with that text), for natural cross references (`Document#resolve_id`).
 fn collect_title_ids(blocks: &[Block], out: &mut std::collections::HashMap<String, String>) {
     for block in blocks {
-        if block.name == "section"
-            && let (Some(id), Some(title)) = (&block.id, &block.title)
-        {
-            out.entry(model::plain_text(title))
-                .or_insert_with(|| id.clone());
+        if let Some(id) = &block.id {
+            let text = match (&block.reftext, &block.title) {
+                (Some(reftext), _) if !reftext.is_empty() => Some(reftext.clone()),
+                (_, Some(title)) => Some(model::plain_text(title)),
+                _ => None,
+            };
+            if let Some(text) = text {
+                out.entry(text).or_insert_with(|| id.clone());
+            }
         }
         if let Content::Blocks(children) = &block.content {
             collect_title_ids(children, out);

@@ -694,8 +694,10 @@ impl<'s> Parser<'s> {
     /// of `pass:subs[content]` with those substitutions, or otherwise the value with its
     /// attribute references substituted (`apply_header_subs`).
     ///
-    /// NOTE: of the substitutions a `pass:` names, only the special characters and the
-    /// attribute references are applied (the others give HTML in Asciidoctor).
+    /// NOTE: of the substitutions a `pass:` names, only the special characters, the
+    /// attribute references and, of the replacements, the restoring of the character
+    /// references the special characters escaped are applied (the others give HTML in
+    /// Asciidoctor).
     fn attribute_value_subs(&self, value: &str) -> String {
         let pass = value.strip_prefix("pass:").and_then(|rest| {
             let open = rest.find('[')?;
@@ -720,6 +722,9 @@ impl<'s> Parser<'s> {
         }
         if subs.attributes {
             content = self.attributes.substitute(&content);
+        }
+        if subs.specialchars && subs.replacements {
+            content = restore_entities(&content);
         }
         content
     }
@@ -2383,6 +2388,55 @@ impl TextMap {
         let (start, src) = self.segments[index];
         src + (offset - start)
     }
+}
+
+/// The last of the replacements (`REPLACEMENTS`, "restore entities"):
+/// `\\?(&)amp;((?:[a-zA-Z][a-zA-Z]+\d{0,2}|#\d\d\d{0,4}|#x[\da-fA-F][\da-fA-F][\da-fA-F]{0,3});)`
+/// gives `&` and the reference back, and an escaped one stays escaped (backslash dropped).
+fn restore_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("&amp;") {
+        let after = &rest[at + 5..];
+        let b = after.as_bytes();
+        let run = |from: usize, pred: fn(&u8) -> bool| {
+            b.get(from..)
+                .map_or(0, |r| r.iter().take_while(|c| pred(c)).count())
+        };
+        let len = if b.first() == Some(&b'#') {
+            if b.get(1) == Some(&b'x') {
+                let n = run(2, u8::is_ascii_hexdigit);
+                (2..=5).contains(&n).then_some(2 + n)
+            } else {
+                let n = run(1, u8::is_ascii_digit);
+                (2..=6).contains(&n).then_some(1 + n)
+            }
+        } else {
+            let letters = run(0, u8::is_ascii_alphabetic);
+            let digits = run(letters, u8::is_ascii_digit).min(2);
+            (letters >= 2).then_some(letters + digits)
+        }
+        .filter(|&n| b.get(n) == Some(&b';'));
+        let escaped = rest[..at].ends_with('\\');
+        match len {
+            Some(n) => {
+                out.push_str(&rest[..at - usize::from(escaped)]);
+                if escaped {
+                    out.push_str("&amp;");
+                } else {
+                    out.push('&');
+                }
+                out.push_str(&after[..=n]);
+                rest = &after[n + 1..];
+            }
+            None => {
+                out.push_str(&rest[..at + 5]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `sub_specialchars`: `&`, `<` and `>` as character references.

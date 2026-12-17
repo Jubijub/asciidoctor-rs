@@ -463,7 +463,9 @@ decoded where the special characters aren't escaped, as HTML shows them); the ol
 `[x-]+text+` and ``[x-]`text` `` are code spans.
 `:name: pass:[value]` sets the attribute to the content (`apply_attribute_value_subs`).
 NOTE: the substitutions a `pass:` names always run in the usual order, and in an attribute
-entry only the special characters and attribute references apply.
+entry only the special characters, the attribute references and, of the replacements, the
+restoring of the character references the special characters escaped
+(`pass:normal[&#10004;]` gives `&#10004;`) apply.
 
 Hard line breaks::
 Asciidoctor's post replacements turn ` +` at the end of a line into a line break

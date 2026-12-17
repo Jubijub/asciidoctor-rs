@@ -191,9 +191,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   on every page, 138 of 165 pages with the same lines at the same places; lines off by 0 pt
   (median and 90th percentile). The report lists every document with its differing pages and
   its largest line offset, so two runs can be compared document by document. Over the whole
-  corpus: 578 documents that both convert, 576 with the same page count, 515 with the same
-  text on every page, 1542 of 1710 pages with the same lines; about 14 of the 63 that differ
-  only by characters no font has (see below). What makes this agree:
+  corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 561
+  with the same text on every page, 1691 of 1718 pages with the same lines (the characters
+  neither default font has are left out of the comparison, see below). What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
    only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
@@ -224,6 +224,13 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    item is compound, `list_item_spacing` if something follows it, else nothing; no margin below
    a nested list; a description after `description_list_term_spacing`. A bare URL may break
    after its `/`, `?`, `&` and `#` (`breakable_uri`).
+** A list item goes to the next page unless a line of the list font fits, with its leading
+   and top padding (`allocate_space_for_list_item`); for a callout list, of the callout
+   numbers' font at their line height (`theme_font :conum` sets the base line height). A
+   table row goes to the next page unless it fits with the whole of the cells that start in
+   it and span the rows below (Prawn's `height_with_span`). An image goes to the next page
+   unless it fits with its caption, and an example starting with an image unless its caption
+   and the image do (`arrange_block`: the caption alone on a page counts as nothing).
 ** A table with a cell narrower than a character of its text is left out, as Prawn raises
    `CannotFit` (asciidoctor-pdf logs an error). An image that can't be read shows
    `[alt] | target` (`image_alt_content`), aligned as the image would be; an inline image

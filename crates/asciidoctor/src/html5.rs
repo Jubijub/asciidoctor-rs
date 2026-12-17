@@ -269,7 +269,8 @@ impl Html5<'_> {
                     }),
             };
             block.caption = caption;
-        } else if caption_kind.is_some() {
+        } else if !matches!(block.name.as_str(), "admonition" | "section") {
+            // `caption` is only a label for an admonition, and a section's is its own
             block.caption = None;
         }
         // the inline anchors of its text
