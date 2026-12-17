@@ -519,7 +519,14 @@ fn lay_out_once(
         // the leading is the block's (`calc_line_metrics` at its font size), whatever the
         // sizes of the text on the line
         let leading = (base.line_height - 1.0) * base.size;
-        let (mut ascent, mut height, mut gap) = normalized.unwrap_or_default();
+        // a line that ends with a hard break also has the base font's metrics: Prawn's break
+        // (`\n`) is a fragment of its own, in the base font
+        let hard_break = text[line.text_range()].ends_with('\u{2028}');
+        let (mut ascent, mut height, mut gap) = match normalized {
+            Some(m) => m,
+            None if hard_break => base_metrics(fonts, lcx),
+            None => Default::default(),
+        };
         for run in &mut runs {
             let m = fonts.metrics(&run.font);
             run.rise = match run.brush.script {

@@ -3009,12 +3009,25 @@ impl Layout<'_> {
                 let rich = self.cell_rich(cell, &base);
                 let laid = self.lay_out(&rich, &base, f32::MAX);
                 // Prawn measures the whole text on one line (`width_of`), its line breaks
-                // included, at most as wide as the column
-                let content: f32 = laid
-                    .lines
-                    .iter()
-                    .map(|l| l.runs.iter().map(|r| r.width).sum::<f32>())
-                    .sum();
+                // included, but a hard line break (`<br>`) ends a line it measures apart
+                // (`styled_width_of`): the widest such line, at most as wide as the column
+                let mut content: f32 = 0.0;
+                let mut current: f32 = 0.0;
+                for line in &laid.lines {
+                    current += line.runs.iter().map(|r| r.width).sum::<f32>();
+                    let end = line
+                        .runs
+                        .iter()
+                        .flat_map(|r| r.glyphs.iter())
+                        .map(|g| g.range.end)
+                        .max()
+                        .unwrap_or(0);
+                    if laid.text[end..].starts_with('\u{2028}') {
+                        content = content.max(current);
+                        current = 0.0;
+                    }
+                }
+                let content = content.max(current);
                 let m = self.width_of("M", &base);
                 let span = cell.colspan.unwrap_or(1).max(1).min(columns - col);
                 // an AsciiDoc cell is as wide as it may be, and no narrower than its padding

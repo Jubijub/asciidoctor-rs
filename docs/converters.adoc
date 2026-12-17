@@ -249,6 +249,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `Nx` larger, else `[alt]`. A line's leading is the block's, whatever the sizes on it.
 ** A section title with the `separator` (or `title-separator`) and a space in it is split
    into the title and, on a line of its own, a subtitle in the `role_subtitle` style.
+** A line that ends with a hard break has the base font's metrics too (Prawn's `\n` is a
+   fragment in the base font).
 ** The content of a quote or verse is in its font (`theme_font :quote` around `traverse`): a
    list in it too.
 ** A menu's items are inline markup (the model keeps them, so a macro or icon in an item is
@@ -293,7 +295,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    in proportion, or stretched with `width` or `stretch`); a table narrower than the column is
    aligned in it (`align`, a role, `table_align`) with its caption as wide as it. Cells span
    rows (each row as high as its highest cell, a cell over several rows counting for an even
-   share). The header stays with the first row of the body and is repeated on each page the
+   share). A cell is as wide as its widest line between hard breaks (`styled_width_of` splits
+   on `<br>`). The header stays with the first row of the body and is repeated on each page the
    table goes on to; a cell's text is at the top, middle or bottom (`valign`, `bottom` for the
    header). Cells take the font of their style (`e`, `s`, `m`, `l`, `h`); the line gap of a
    cell's font is above its text. An AsciiDoc cell's blocks are laid out in it (on a scratch
