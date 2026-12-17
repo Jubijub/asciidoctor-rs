@@ -578,13 +578,30 @@ fn lay_out_once(
             None if hard_break => base_metrics(fonts, lcx),
             None => Default::default(),
         };
-        for run in &mut runs {
+        // spaces at the end of a line that don't fit in it aren't printed, nor is their
+        // fragment (`add_fragment_to_line`): a run of only them doesn't count then
+        let blank = |run: &GlyphRun| {
+            run.glyphs
+                .iter()
+                .all(|g| text[g.range.clone()].chars().all(|c| c == ' ' || c == '\t'))
+        };
+        let counted = if metrics.advance > width + 0.001 {
+            runs.iter()
+                .rposition(|r| !blank(r))
+                .map_or(runs.len(), |k| k + 1)
+        } else {
+            runs.len()
+        };
+        for (k, run) in runs.iter_mut().enumerate() {
             let m = fonts.metrics(&run.font);
             run.rise = match run.brush.script {
                 Some(Script::Super) => 0.85 * m.ascender * run.size,
                 Some(Script::Sub) => m.descender * run.size,
                 None => 0.0,
             };
+            if k >= counted {
+                continue;
+            }
             ascent = ascent.max(m.ascender * run.size);
             if m.height() * run.size > height {
                 height = m.height() * run.size;

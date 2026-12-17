@@ -191,8 +191,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   on every page, 138 of 165 pages with the same lines at the same places; lines off by 0 pt
   (median and 90th percentile). The report lists every document with its differing pages and
   its largest line offset, so two runs can be compared document by document. Over the whole
-  corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 570
-  with the same text on every page, 1709 of 1718 pages with the same lines (the characters
+  corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 571
+  with the same text on every page, 1710 of 1718 pages with the same lines (the characters
   neither default font has are left out of the comparison, see below). What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
@@ -214,6 +214,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    hyphen (`--template` `-dir`; `--eruby` and `-e` stay whole); and after spaces, tabs, zero
    width spaces and soft hyphens (not no-break or thin spaces). The last word a fragment
    gives up to the next line ends at any of those breaks (`word_division_scan_pattern`).
+   Spaces that end a line without fitting in it aren't printed, and their fragment doesn't
+   count in the line's height (`add_fragment_to_line`).
    Never after `/` as Unicode would: a parley line-break override.
 ** The block layout of `converter.rb`: admonitions, lead, title of an article, table stripes
    and rules, rounded boxes, code in `code_line_height` (`theme_font :code`), list markers (an
