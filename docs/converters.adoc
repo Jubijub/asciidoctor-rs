@@ -209,7 +209,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    footnote reference (`wj`). The text is laid out with breaks at spaces, then again with a
    break allowed where Prawn would put one (a zero-width space, too small to take room, and
    not drawn), until none is added.
-   Lines break only after spaces and hyphens
+   Lines break only after spaces and hyphens (after a run of hyphens that follows a word:
+   `--eruby` and `-e` stay whole, as Prawn's `scan_pattern` cuts them)
    (Prawn's `word_division_scan_pattern`), never after `/` as Unicode would: a parley line-break
    override.
 ** The block layout of `converter.rb`: admonitions, lead, title of an article, table stripes
@@ -254,6 +255,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    the newline that followed the break). A literal (`l`) cell has the code line height.
 ** The content of a quote or verse is in its font (`theme_font :quote` around `traverse`): a
    list in it too.
+** A button is `button_content` (`[%s]` with thin spaces) in bold; keys are in the kbd font,
+   `kbd_separator_content` between them (their boxes aren't drawn yet).
 ** A menu's items are inline markup (the model keeps them, so a macro or icon in an item is
    converted, in HTML too), separated by `menu_caret_content`.
 ** A man page starts with its Name section (`generate_manname_section`, from the names and

@@ -3528,17 +3528,37 @@ impl Layout<'_> {
                 };
                 rich.push(&label, Some(s));
             }
+            // `convert_inline_kbd`: the keys in the kbd font, `kbd_separator_content` between them
             Inline::Kbd { keys, .. } => {
                 let mut s = style.clone();
-                s.family = self.str("kbd_font_family").map(str::to_owned).or(s.family);
-                rich.push(&keys.join("+"), styled(&s));
+                s.family = self
+                    .str("kbd_font_family")
+                    .or(self.str("codespan_font_family"))
+                    .map(str::to_owned)
+                    .or(s.family);
+                let separator = self
+                    .str("kbd_separator_content")
+                    .unwrap_or("+\u{200b}")
+                    .to_owned();
+                for (k, key) in keys.iter().enumerate() {
+                    if k > 0 {
+                        rich.push(&separator, styled(style));
+                    }
+                    rich.push(key, styled(&s));
+                }
             }
+            // `convert_inline_button`: `button_content` (`[%s]` with thin spaces), in bold
             Inline::Button { inlines } => {
                 let mut s = style.clone();
-                s.bold = Some(true);
-                rich.push("[", styled(&s));
+                s.bold = Some(
+                    self.str("button_font_style")
+                        .is_none_or(|f| f.contains("bold")),
+                );
+                let content = self.str("button_content").unwrap_or("%s").to_owned();
+                let (before, after) = content.split_once("%s").unwrap_or((&content, ""));
+                rich.push(before, styled(&s));
                 self.inlines(rich, inlines, &s, base);
-                rich.push("]", styled(&s));
+                rich.push(after, styled(&s));
             }
             // `convert_inline_menu`: the items in bold (`menu_font_style`), separated by
             // `menu_caret_content` (markup)

@@ -15,7 +15,24 @@ static PRAWN_LINE_BREAKS: &parley::LineBreakOverrideFn =
     &(prawn_line_breaks as fn(parley::LineBreakContext) -> Option<bool>);
 
 fn prawn_line_breaks(cx: parley::LineBreakContext) -> Option<bool> {
-    Some(matches!(cx.before, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}') && cx.after != ' ')
+    // after hyphens only at the end of a run that follows a word: Prawn's pieces are a word and
+    // the hyphens after it, or hyphens and the word after them (`scan_pattern`), so `--eruby`
+    // and `-e` don't break. parley asks in order, so the start of the run is remembered
+    thread_local! {
+        static HYPHENS_AFTER_WORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let breaking = |c: char| matches!(c, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}');
+    if cx.before == '-' && cx.before_before != Some('-') {
+        let after_word = cx
+            .before_before
+            .is_some_and(|c| !breaking(c) && !c.is_whitespace());
+        HYPHENS_AFTER_WORD.with(|w| w.set(after_word));
+    }
+    let allowed = match cx.before {
+        '-' => cx.after != '-' && HYPHENS_AFTER_WORD.with(|w| w.get()),
+        c => breaking(c),
+    };
+    Some(allowed && cx.after != ' ')
 }
 
 /// The size of the zero-width spaces put where the formatting changes: so small they take no
