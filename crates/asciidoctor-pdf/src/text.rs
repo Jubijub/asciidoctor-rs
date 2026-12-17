@@ -242,6 +242,9 @@ pub struct Line {
 pub struct Laid {
     pub text: Rc<str>,
     pub lines: Vec<Line>,
+    /// Where the zero-width spaces that mark breaks were put in `text` (offsets), to map its
+    /// offsets back to the text laid out.
+    pub marks: Vec<usize>,
 }
 
 impl Laid {
@@ -253,6 +256,19 @@ impl Laid {
 
     pub fn height(&self) -> f32 {
         self.lines.iter().map(|l| l.height).sum()
+    }
+
+    /// Where line `k` starts in the text laid out (not counting the marks).
+    pub fn line_start(&self, k: usize) -> Option<usize> {
+        let start = self
+            .lines
+            .get(k)?
+            .runs
+            .iter()
+            .flat_map(|r| r.glyphs.iter())
+            .map(|g| g.range.start)
+            .min()?;
+        Some(start - self.marks.iter().filter(|&&m| m < start).count() * MARK.len())
     }
 }
 
@@ -348,7 +364,13 @@ pub fn lay_out(
         chosen.sort_unstable();
     }
     let marked = with_marks(rich, &chosen);
-    lay_out_once(fonts, lcx, &marked, base, width)
+    let mut laid = lay_out_once(fonts, lcx, &marked, base, width);
+    laid.marks = chosen
+        .iter()
+        .enumerate()
+        .map(|(i, c)| c + i * MARK.len())
+        .collect();
+    laid
 }
 
 /// [`lay_out`] with the breaks the text allows.
@@ -585,6 +607,7 @@ fn lay_out_once(
     Laid {
         text: Rc::from(text),
         lines,
+        marks: Vec::new(),
     }
 }
 

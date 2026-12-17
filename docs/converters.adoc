@@ -259,6 +259,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `kbd_separator_content` between them (their boxes aren't drawn yet).
 ** A menu's items are inline markup (the model keeps them, so a macro or icon in an item is
    converted, in HTML too), separated by `menu_caret_content`.
+** A floated image (`float=left` or `right`) narrower than the column, before a paragraph,
+   has the paragraph beside it (`init_float_box`, `image_float_gap`): its lines go there
+   while they fit, the rest below in the whole column, and a next paragraph may go there too
+   (`ink_paragraph_in_float_box`).
 ** A man page starts with its Name section (`generate_manname_section`, from the names and
    purpose the model takes from it). Audio and video are a play symbol (`fas` `play` under
    font icons, else `►`), their linked target and `(audio)` or `(video)` (YouTube and Vimeo:
@@ -328,7 +332,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   below. Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Not yet: SVG and remote images, inline images, running content other than
+* Not yet: SVG and remote images, inline images, key boxes, running content other than
   the page number (headers, `{chapter-title}`...), icons, kbd/mark/button boxes, the table and
   admonition details (frame and grid, icons), keeping blocks together,
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A.

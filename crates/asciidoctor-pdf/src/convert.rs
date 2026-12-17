@@ -106,6 +106,8 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         footnote_ids: Default::default(),
         gutter_for: None,
         inherited: None,
+        next_name: None,
+        float_box: None,
         header_end: doc
             .header
             .as_ref()
@@ -184,6 +186,10 @@ struct Layout<'a> {
     gutter_for: Option<(usize, f32)>,
     /// The font the content of a block inherits (a quote's), in place of the base font.
     inherited: Option<Base>,
+    /// The name of the block after the one being laid out, in its enclosure.
+    next_name: Option<String>,
+    /// The room beside a floated image, for the paragraphs after it (`init_float_box`).
+    float_box: Option<FloatBox>,
 }
 
 /// A section, for the outline and the table of contents.
@@ -225,6 +231,18 @@ struct AdmonitionIcon {
     color: Rgb,
     width: f32,
     size: f32,
+}
+
+/// The room beside a floated image: on its page, down to below it (less the gap below it),
+/// left and wide as the column less the image and the gap.
+#[derive(Clone, Copy)]
+struct FloatBox {
+    page: usize,
+    bottom: f32,
+    left: f32,
+    width: f32,
+    /// The gap below the image.
+    gap: f32,
 }
 
 /// What a table cell holds, laid out.
@@ -511,7 +529,9 @@ impl Layout<'_> {
             && let Some(name) = &doc.manpage_name
         {
             let section = self.manname_section(doc, name);
-            self.next_block = true;
+            // not among the document's blocks: nothing follows it for `next_enclosed_block`,
+            // so its paragraph has no margin below it
+            self.next_block = false;
             self.block(&section);
         }
         match preamble {
@@ -1045,8 +1065,10 @@ impl Layout<'_> {
     /// the blocks of a list item, with whether something follows the item.
     fn blocks_in(&mut self, blocks: &[Block], inherit: bool, item: Option<bool>) {
         let outer = (self.next_block, self.item_next);
+        let outer_name = self.next_name.take();
         for (k, block) in blocks.iter().enumerate() {
             self.next_block = k + 1 < blocks.len() || inherit && outer.0;
+            self.next_name = blocks.get(k + 1).map(|b| b.name.clone());
             self.item_next = item;
             // a callout list pulls up under its code (`callout_list_margin_top_after_code`)
             if block.variant.as_deref() == Some("callout")
@@ -1067,6 +1089,9 @@ impl Layout<'_> {
             self.block(block);
         }
         (self.next_block, self.item_next) = outer;
+        self.next_name = outer_name;
+        // a float box doesn't reach out of its enclosure
+        self.float_box = None;
     }
 
     /// The blocks of a block that ends their enclosure (an example, a sidebar...).
@@ -1481,6 +1506,14 @@ impl Layout<'_> {
         let before = std::mem::replace(&mut self.keep_newlines, keep);
         let rich = self.rich(inlines, &base);
         self.keep_newlines = before;
+        if let Some(float) = self
+            .float_box
+            .take()
+            .filter(|f| f.page == self.pages.cursor)
+        {
+            self.paragraph_in_float_box(&rich, &base, float);
+            return;
+        }
         // the last paragraph of a box keeps its bottom padding free
         let gutter = self
             .gutter_for
@@ -2183,11 +2216,105 @@ impl Layout<'_> {
                 uri: Rc::from(link),
             });
         }
+        let top = self.y;
         self.y += height;
         if block.title.is_some() {
             self.bottom_caption(block);
         }
+        // a floated image narrower than the column, before a paragraph: the paragraph goes
+        // beside it (`init_float_box`), from its top
+        let float = block
+            .metadata
+            .attr("float")
+            .filter(|f| matches!(*f, "left" | "right"));
+        if let Some(float) = float
+            && self.next_name.as_deref() == Some("paragraph")
+            && width < self.width
+        {
+            let gap = match self.theme.get("image_float_gap") {
+                Some(Value::Array(items)) => (
+                    items.first().and_then(Value::as_f64).unwrap_or(12.0) as f32,
+                    items.get(1).and_then(Value::as_f64).unwrap_or(6.0) as f32,
+                ),
+                Some(v) => {
+                    let g = v.as_f64().unwrap_or(12.0) as f32;
+                    (g, g)
+                }
+                None => (12.0, 6.0),
+            };
+            let float_width = width + gap.0;
+            let float_height = self.y - top + gap.1;
+            let height = (self.bottom() - top).min(float_height);
+            self.float_box = Some(FloatBox {
+                page: self.pages.cursor,
+                bottom: top + height,
+                left: if float == "right" {
+                    self.x
+                } else {
+                    self.x + float_width
+                },
+                width: self.width - float_width,
+                gap: gap.1,
+            });
+            self.y = top;
+            return;
+        }
         self.margin_bottom(self.block_margin());
+    }
+
+    /// `ink_paragraph_in_float_box`: the lines of a paragraph beside a floated image while they
+    /// fit there, the rest below it in the whole column.
+    fn paragraph_in_float_box(&mut self, rich: &Rich, base: &Base, float: FloatBox) {
+        // the height of a line with its leading and the padding above it (`line_height_length`)
+        let line = self.lay_out(&Rich::plain("A"), base, f32::MAX);
+        let gap = line.lines.first().map_or(0.0, |l| l.gap);
+        let leading = (base.line_height - 1.0) * base.size;
+        let room_below = base.line_height * base.size + leading + leading / 2.0 + gap;
+        let start = self.y;
+        let height = (self.bottom() - start).min(float.bottom - start + room_below);
+        let laid = self.lay_out(rich, base, float.width);
+        let mut fitting = 0;
+        let mut used = 0.0;
+        for line in &laid.lines {
+            if used + line.fit > height + 0.01 {
+                break;
+            }
+            used += line.height;
+            fitting += 1;
+        }
+        let mut y = start;
+        for k in 0..fitting {
+            self.pages.draw_line(&laid, k, float.left, y);
+            y += laid.lines[k].height;
+        }
+        if fitting == laid.lines.len() {
+            self.y = y;
+            if self.next_name.as_deref() == Some("paragraph") {
+                self.margin_bottom(self.prose_margin());
+                // the next paragraph goes beside the image too, if there is room left
+                if self.y < start + height {
+                    self.float_box = Some(float);
+                }
+            } else if y < float.bottom + float.gap {
+                self.y = float.bottom + float.gap;
+                self.margin_bottom(self.block_margin());
+            } else {
+                self.margin_bottom(self.prose_margin());
+            }
+            return;
+        }
+        // the rest of the text in the whole column, below the image if nothing fitted beside it
+        if fitting == 0 {
+            self.y = self.y.max(float.bottom);
+        } else {
+            self.y = y;
+        }
+        let from = laid.line_start(fitting).unwrap_or(0);
+        let rest = rich_slice(rich, from..rich.text.len());
+        let x = self.x;
+        let rest_laid = self.lay_out(&rest, base, self.width);
+        self.draw_text_above(&rest_laid, x, 0.0);
+        self.margin_bottom(self.prose_margin());
     }
 
     /// A length of a block attribute: `50%` (of the column), `3in`, `2cm`, `100` (points), or
