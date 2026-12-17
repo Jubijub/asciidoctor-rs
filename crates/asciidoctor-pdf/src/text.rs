@@ -243,6 +243,57 @@ pub struct Line {
     pub runs: Vec<GlyphRun>,
 }
 
+/// [`lay_out`] for text whose spaces aren't normalized (a table cell's): the space that follows
+/// a hard line break stays in the text Prawn wraps (and is stripped from the line printed), so
+/// when the first word after the break doesn't fit next to it, the space is a line of its own.
+pub fn lay_out_unnormalized(
+    fonts: &mut Fonts,
+    lcx: &mut LayoutContext<Brush>,
+    rich: &Rich,
+    base: &Base,
+    width: f32,
+) -> Laid {
+    let mut laid = lay_out(fonts, lcx, rich, base, width);
+    if !laid.text.contains('\u{2028}') {
+        return laid;
+    }
+    let space = lay_out(fonts, lcx, &Rich::plain(" "), base, f32::MAX);
+    let Some(blank) = space.lines.first().cloned() else {
+        return laid;
+    };
+    let space_width: f32 = blank.runs.iter().map(|r| r.width).sum();
+    let mut k = 1;
+    while k < laid.lines.len() {
+        let Some(start) = laid.line_start(k) else {
+            k += 1;
+            continue;
+        };
+        if !laid.text[..start].ends_with('\u{2028}') {
+            k += 1;
+            continue;
+        }
+        // the first word after the break, over as many lines as it was cut into
+        let end = laid.text[start..]
+            .find([' ', '\u{2028}'])
+            .map_or(laid.text.len(), |e| start + e);
+        let word: f32 = laid.lines[k..]
+            .iter()
+            .flat_map(|l| l.runs.iter())
+            .flat_map(|r| r.glyphs.iter())
+            .filter(|g| g.range.start >= start && g.range.start < end)
+            .map(|g| g.advance)
+            .sum();
+        if space_width + word > width + 0.001 {
+            let mut line = blank.clone();
+            line.runs.clear();
+            laid.lines.insert(k, line);
+            k += 1;
+        }
+        k += 1;
+    }
+    laid
+}
+
 /// Laid out text: its lines, and the text its glyphs point into.
 #[derive(Debug, Clone)]
 pub struct Laid {

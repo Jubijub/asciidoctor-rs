@@ -191,8 +191,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   on every page, 138 of 165 pages with the same lines at the same places; lines off by 0 pt
   (median and 90th percentile). The report lists every document with its differing pages and
   its largest line offset, so two runs can be compared document by document. Over the whole
-  corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 571
-  with the same text on every page, 1710 of 1718 pages with the same lines (the characters
+  corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 572
+  with the same text on every page, 1712 of 1718 pages with the same lines (the characters
   neither default font has are left out of the comparison, see below). What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
@@ -284,8 +284,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 ** A man page starts with its Name section (`generate_manname_section`, from the names and
    purpose the model takes from it). Audio and video are a play symbol (`fas` `play` under
    font icons, else `►`), their linked target and `(audio)` or `(video)` (YouTube and Vimeo:
-   their page). A single-quoted attribution or cite title is substituted. A reference by title
-   (`<<Section Title>>`) goes to the section so titled, as in HTML.
+   their page); a video with another poster is that image, linked to the video. A
+   single-quoted attribution or cite title is substituted. A reference by title
+   (`<<Section Title>>`) goes to the block so titled (or with that reference text), as in HTML.
 ** Footnotes are numbered once each (their text may be laid out more than once, to measure
    it); a reference takes the number of the footnote with its id, an unresolved one shows its
    id in red. A reference to an inline anchor reads its reftext, `[reftext]` (or `[id]`) for a
@@ -326,7 +327,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    table goes on to; a cell's text is at the top, middle or bottom (`valign`, `bottom` for the
    header) of a text box a point taller than the cell's content (`FPTolerance`), which starts
    without the half leading above the first line. Cells take the font of their style (`e`,
-   `s`, `m`, `l`, `h`); the line gap of a cell's font is above its text, and counts again in
+   `s`, `m`, `l`, `h`); a cell's spaces aren't normalized, so the space after a hard break
+   takes a line of its own when the word after it doesn't fit beside it; the line gap of a
+   cell's font is above its text, and counts again in
    its height (in the top padding, which `calc_line_metrics` gives in the cell's font, and in
    Prawn's `height + line_gap`). An AsciiDoc cell's blocks are laid out in it (on a scratch
    page, then moved into place); it is as wide as the table allows when the columns are

@@ -333,7 +333,8 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
 * `[x]#text#` (a mark with an attribute list) is a custom span, which the ASG has no node
   for: only its text is kept.
 * Metadata `$1` is the style alone, without the shorthand (`[source#id]` gives
-  `$1: source`); quote and verse blocks name `$2`, `$3` `attribution` and `citetitle`; image
+  `$1: source`); quote and verse blocks name `$2`, `$3` `attribution` and `citetitle` (also a
+  `____` block whose style is left empty, `[,who,where]`: it is a quote all the same); image
   macros name their positional attributes `alt`, `width`, `height` (video: `poster`, `width`,
   `height`).
 * Block attribute lists, and the targets and attribute lists of block macros, have their

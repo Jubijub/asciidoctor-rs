@@ -606,6 +606,18 @@ impl Layout<'_> {
             ("video", _) => (self.media_uri(target), "video"),
             _ => (self.media_uri(target), "audio"),
         };
+        // another poster: the image it names, linked to the video
+        if let Some(poster) = block.metadata.attr("poster").filter(|p| {
+            block.name == "video" && !p.is_empty() && !matches!(*p, "youtube" | "vimeo")
+        }) {
+            let mut image = block.clone();
+            image.target = Some(poster.to_owned());
+            image
+                .metadata
+                .attributes
+                .insert("link".into(), path.clone());
+            return self.image(&image);
+        }
         let base = self.base("base", None);
         let mut rich = Rich::default();
         match crate::icons::glyph("fas", "play").filter(|_| self.doc_attr("icons") == Some("font"))
@@ -3146,8 +3158,13 @@ impl Layout<'_> {
                     _ => {
                         let rich = self.cell_rich(cell, &base);
                         // a point wider than the cell's content (prawn-table's `FPTolerance`)
-                        let laid =
-                            self.lay_out(&rich, &base, width - padding[1] - padding[3] + 1.0);
+                        let laid = text::lay_out_unnormalized(
+                            &mut self.fonts,
+                            &mut self.lcx,
+                            &rich,
+                            &base,
+                            width - padding[1] - padding[3] + 1.0,
+                        );
                         // the line gap of the cell's font, which asciidoctor-pdf puts above
                         // its text (`padding_top`), where the first line's own (a code span's)
                         // isn't

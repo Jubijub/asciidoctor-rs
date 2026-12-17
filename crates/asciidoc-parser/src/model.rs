@@ -1255,7 +1255,11 @@ impl Lowering<'_> {
                     Some((m.attributes_with(&text), m.target_with(&text))),
                 )
             }
-            _ if matches!(style.as_deref(), Some("quote" | "verse")) => {
+            // a quote or verse, whether its style is written or comes from its delimiter
+            // (`Parser.next_block` rekeys them by context)
+            _ if matches!(style.as_deref(), Some("quote" | "verse"))
+                || matches!(out.name.as_str(), "quote" | "verse") =>
+            {
                 (&["attribution", "citetitle"], None)
             }
             _ => (&[], None),
