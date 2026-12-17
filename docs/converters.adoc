@@ -250,7 +250,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 ** A section title with the `separator` (or `title-separator`) and a space in it is split
    into the title and, on a line of its own, a subtitle in the `role_subtitle` style.
 ** A line that ends with a hard break has the base font's metrics too (Prawn's `\n` is a
-   fragment in the base font).
+   fragment in the base font), and so does the line after it (it starts with what is left of
+   the newline that followed the break). A literal (`l`) cell has the code line height.
 ** The content of a quote or verse is in its font (`theme_font :quote` around `traverse`): a
    list in it too.
 ** A menu's items are inline markup (the model keeps them, so a macro or icon in an item is

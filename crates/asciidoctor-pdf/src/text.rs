@@ -520,8 +520,10 @@ fn lay_out_once(
         // sizes of the text on the line
         let leading = (base.line_height - 1.0) * base.size;
         // a line that ends with a hard break also has the base font's metrics: Prawn's break
-        // (`\n`) is a fragment of its own, in the base font
-        let hard_break = text[line.text_range()].ends_with('\u{2028}');
+        // (`\n`) is a fragment of its own, in the base font; so does the line after it, which
+        // starts with what is left of the newline that followed it (a space, stripped)
+        let hard_break = text[line.text_range()].ends_with('\u{2028}')
+            || text[..line.text_range().start].ends_with('\u{2028}');
         let (mut ascent, mut height, mut gap) = match normalized {
             Some(m) => m,
             None if hard_break => base_metrics(fonts, lcx),

@@ -3180,6 +3180,8 @@ impl Layout<'_> {
                     base.family = family.to_owned();
                 }
                 base.size = self.num("code_font_size").unwrap_or(base.size);
+                // its line metrics are taken in `theme_font :code`
+                base.line_height = self.num("code_line_height").unwrap_or(base.line_height);
             }
             _ => {}
         }
