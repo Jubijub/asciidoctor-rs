@@ -262,7 +262,9 @@ impl CellBody {
     /// The height the cell's content takes in its row.
     fn height(&self) -> f32 {
         match self {
-            CellBody::Text { laid, .. } => laid.height(),
+            // the line gap of the cell's font is in its top padding (`calc_line_metrics`),
+            // as well as in Prawn's height of its text (`height + line_gap`)
+            CellBody::Text { laid, base_gap, .. } => laid.height() + base_gap,
             CellBody::Blocks { height, .. } => *height,
         }
     }

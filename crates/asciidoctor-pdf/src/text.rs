@@ -15,23 +15,29 @@ static PRAWN_LINE_BREAKS: &parley::LineBreakOverrideFn =
     &(prawn_line_breaks as fn(parley::LineBreakContext) -> Option<bool>);
 
 fn prawn_line_breaks(cx: parley::LineBreakContext) -> Option<bool> {
-    // after hyphens only at the end of a run that follows a word: Prawn's pieces are a word and
-    // the hyphens after it, or hyphens and the word after them (`scan_pattern`), so `--eruby`
-    // and `-e` don't break. parley asks in order, so the start of the run is remembered
+    // Prawn's pieces of a word (`scan_pattern`): characters and the hyphens after them
+    // (`foo-` `bar`), or hyphens and the characters after them, up to the next hyphen
+    // (`--template` `-dir`); a line breaks only between pieces, so `--eruby` and `-e` stay
+    // whole. Whether the current piece started with a hyphen is remembered, as parley asks
+    // in order
     thread_local! {
-        static HYPHENS_AFTER_WORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static HYPHEN_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
-    let breaking = |c: char| matches!(c, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}');
-    if cx.before == '-' && cx.before_before != Some('-') {
-        let after_word = cx
-            .before_before
-            .is_some_and(|c| !breaking(c) && !c.is_whitespace());
-        HYPHENS_AFTER_WORD.with(|w| w.set(after_word));
+    // not a no-break or thin space, which Prawn doesn't break at
+    let space = |c: char| matches!(c, ' ' | '\t' | '\u{200b}' | '\u{ad}');
+    if cx.before_before.is_none() {
+        HYPHEN_FIRST.with(|h| h.set(cx.before == '-'));
     }
-    let allowed = match cx.before {
-        '-' => cx.after != '-' && HYPHENS_AFTER_WORD.with(|w| w.get()),
-        c => breaking(c),
+    let allowed = if space(cx.before) {
+        true
+    } else if HYPHEN_FIRST.with(|h| h.get()) {
+        cx.before != '-' && cx.after == '-'
+    } else {
+        cx.before == '-' && cx.after != '-'
     };
+    if allowed {
+        HYPHEN_FIRST.with(|h| h.set(cx.after == '-'));
+    }
     Some(allowed && cx.after != ' ')
 }
 
@@ -316,8 +322,12 @@ pub fn lay_out(
                 continue;
             };
             let start = to_original(start);
-            // a line that ends at a space, before a word of touching fragments
-            if !rich.text[..start].ends_with(char::is_whitespace) {
+            // a line that ends between two of Prawn's pieces (at a space, after a hyphen, or
+            // before one), not at a fragment boundary, before a word of touching fragments
+            let between_pieces = rich.text[..start].ends_with(char::is_whitespace)
+                || rich.text[..start].ends_with('-')
+                || rich.text[start..].starts_with('-');
+            if !between_pieces || chosen.contains(&start) {
                 continue;
             }
             let end = rich.text[start..]
@@ -648,5 +658,22 @@ mod tests {
         assert!(line(0).ends_with("such as two"), "{}", line(0));
         // no break after a slash
         assert!(line(1).ends_with("a/b/c/d/e."), "{}", line(1));
+        // a line breaks between Prawn's pieces of a word: given the room for `fits` but not
+        // for `text`, the first line is `first`
+        let mut first_line = |text: &str, fits: &str| {
+            let wide = lay_out(&mut fonts, &mut lcx, &Rich::plain(fits), &base, f32::MAX);
+            let width = wide.lines[0].natural + 0.01;
+            let laid = lay_out(&mut fonts, &mut lcx, &Rich::plain(text), &base, width);
+            let line = &laid.lines[0];
+            let last = line.runs.last().unwrap().glyphs.last().unwrap();
+            laid.text[..last.range.end].trim_end().to_owned()
+        };
+        assert_eq!(
+            first_line("x --template-dir", "x --template-di"),
+            "x --template"
+        );
+        assert_eq!(first_line("x foo-bar", "x foo-ba"), "x foo-");
+        assert_eq!(first_line("x --eruby", "x --erub"), "x");
+        assert_eq!(first_line("x a--b", "x a--"), "x a--");
     }
 }
