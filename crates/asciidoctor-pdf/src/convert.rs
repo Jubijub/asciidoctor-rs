@@ -758,7 +758,7 @@ impl Layout<'_> {
         let mut entries = Vec::new();
         toc_entries(blocks, levels, &mut entries);
         for (section, level) in entries {
-            let title = self.section_title(section, &base);
+            let title = self.section_title(section, &base, false);
             let page = section
                 .id
                 .as_ref()
@@ -1298,7 +1298,7 @@ impl Layout<'_> {
             self.str(&format!("{category}_text_align"))
                 .or(self.str("heading_text_align")),
         );
-        let rich = self.section_title(block, &base);
+        let rich = self.section_title(block, &base, true);
         let rich = self.split_subtitle(block, rich, &base);
         let laid = self.lay_out(&rich, &base, self.width);
         let margin_bottom = self
@@ -1327,9 +1327,11 @@ impl Layout<'_> {
             self.dests.insert(id.clone(), (self.pages.cursor, self.y));
         }
         if block.name == "section" {
+            // the outline has the title without the signifier
+            let title = self.section_title(block, &base, false);
             self.sections.push(SectionEntry {
                 level,
-                title: rich.clone(),
+                title,
                 page: self.pages.cursor,
                 y: self.y,
             });
@@ -1385,7 +1387,10 @@ impl Layout<'_> {
     /// The title of a section with its number (`numbered_title`): an appendix's caption, the
     /// number of a numbered section within `sectnumlevels`, the signifier of a book's chapter
     /// or part.
-    fn section_title(&mut self, block: &Block, base: &Base) -> Rich {
+    /// `formal` (a heading's, `numbered_title formal: true`): with the signifier of a part or a
+    /// chapter of a book, `Part` or `Chapter` unless the attribute is given (asciidoctor-pdf's
+    /// `numbered_title`); the table of contents and the outline have the title without it.
+    fn section_title(&mut self, block: &Block, base: &Base, formal: bool) -> Rich {
         let title = self.rich(block.title.as_deref().unwrap_or_default(), base);
         let level = block.level.unwrap_or(1);
         let sectnumlevels = self
@@ -1398,17 +1403,24 @@ impl Layout<'_> {
         } else {
             match block.metadata.attr("sectnum") {
                 Some(number) if level <= sectnumlevels && block.name == "section" => {
-                    let signifier = |name: &str| {
-                        self.doc_attr(name)
-                            .map_or(String::new(), |s| format!("{s} "))
+                    let signifier = |name: &str, default: &str| {
+                        if !formal {
+                            return String::new();
+                        }
+                        let given = self.doc_attr(name);
+                        let unspecified = given.is_none() && !self.parse.attributes.is_locked(name);
+                        match given.or(unspecified.then_some(default)) {
+                            Some(s) if !s.is_empty() => format!("{s} "),
+                            _ => String::new(),
+                        }
                     };
                     Some(match block.metadata.attr("sectname") {
                         Some("chapter") if book && level < 2 => {
-                            format!("{}{number} ", signifier("chapter-signifier"))
+                            format!("{}{number} ", signifier("chapter-signifier", "Chapter"))
                         }
                         Some("part") if book && level < 2 => format!(
                             "{}{}: ",
-                            signifier("part-signifier"),
+                            signifier("part-signifier", "Part"),
                             number.trim_end_matches('.')
                         ),
                         _ => format!("{number} "),

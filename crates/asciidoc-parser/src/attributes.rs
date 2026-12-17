@@ -424,6 +424,11 @@ impl AttributeTimeline {
         attributes
     }
 
+    /// Whether the API set or unset the attribute (so that the document can't change it).
+    pub fn is_locked(&self, name: &str) -> bool {
+        self.initial.is_locked(&name.to_lowercase())
+    }
+
     /// The value of the attribute `name` at `offset`, after the entries before it.
     pub fn get(&self, name: &str, offset: usize) -> Option<&str> {
         let name = name.to_lowercase();

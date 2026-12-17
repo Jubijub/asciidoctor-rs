@@ -313,6 +313,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   draws a `.notdef` box, as here; krilla maps that glyph to one character per font and puts
   the others in `/ActualText` spans, which pdf-reader doesn't read, so the comparison leaves
   out the characters the two default text fonts don't both have).
+* A part's or a chapter's heading has its signifier (`part-signifier`, `chapter-signifier`;
+  `Part` and `Chapter` when unspecified, as asciidoctor-pdf's `numbered_title formal: true`);
+  the table of contents and the outline have the title without it (`I: Title`).
 * Sections are numbered and titled as in HTML (the HTML converter's first pass,
   `asciidoctor::html5::prepare`, gives the ids, numbers and captions). The table of contents is
   laid out once to measure it (`allocate_toc`), then inked once the pages of the sections are
