@@ -395,7 +395,7 @@ impl Serializer<'_, '_> {
                     push_text(out, self.text(&text, *location));
                 }
             }
-            Inline::Menu { path, location } => {
+            Inline::Menu { path, location, .. } => {
                 let text = path.join(" > ");
                 if !text.is_empty() {
                     push_text(out, self.text(&text, *location));

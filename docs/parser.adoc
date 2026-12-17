@@ -510,6 +510,9 @@ the `MACRO_NAME`, target and brackets of a link, `MACRO_MARK`s for `((`, `))` an
 of a menu path, and a `LINK_TEXT` for the text that shows: an image's alt when it is the
 first positional attribute, a visible index term (without its `>> see` or `&> see also`),
 a footnote's text, a button's label, the keys and path of `kbd:` and `menu:`.
+The model keeps a menu's path as text (for the ASG) and its items as inline markup, split at
+the same `>` or `,`: Asciidoctor converts the menu within the macros substitution, so a macro
+in an item (`"icon:apple[] > Software Update"`) is converted after it.
 The ASG has no node for them; it has the text HTML shows, as the reference adapters give it:
 the image's alt (or the file name without extension, `_` and `-` as spaces), the icon's
 `alt` attribute or name, the keys of `kbd:` joined with `+`, the menu path joined with

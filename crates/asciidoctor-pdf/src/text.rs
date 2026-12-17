@@ -22,13 +22,13 @@ fn prawn_line_breaks(cx: parley::LineBreakContext) -> Option<bool> {
 /// room, whatever the font, and aren't drawn.
 pub const BREAK_MARK_SIZE: f32 = 0.01;
 
-/// Prawn may break a line where the formatting changes (between two fragments), even
-/// without a space there, unless the fragment after it is joined (`wj`): the text with a
-/// zero-width space at each such place, where the line breaking allows a break. `None` when
-/// there is none.
-fn fragment_breaks(rich: &Rich) -> Option<Rich> {
+const MARK: &str = "\u{200b}";
+
+/// Where the formatting changes between two characters that aren't spaces (nor a break of
+/// their own), the second not joined to the first (`wj`): where Prawn may break a line.
+fn fragment_boundaries(rich: &Rich) -> Vec<usize> {
     if rich.spans.is_empty() {
-        return None;
+        return Vec::new();
     }
     // the span whose style each byte has (the last one over it)
     let mut owner: Vec<Option<usize>> = vec![None; rich.text.len()];
@@ -43,45 +43,35 @@ fn fragment_breaks(rich: &Rich) -> Option<Rich> {
     }
     let default = Style::default();
     let style = |o: Option<usize>| o.map_or(&default, |k| &rich.spans[k].1);
-    // where the style changes: the fragments' starts
+    let breakable =
+        |c: char| matches!(c, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}') || c.is_whitespace();
     let chars: Vec<(usize, char)> = rich.text.char_indices().collect();
-    let starts: Vec<usize> = (1..chars.len())
-        .filter(|&i| style(owner[chars[i - 1].0]) != style(owner[chars[i].0]))
-        .collect();
-    let breakable = |c: char| matches!(c, ' ' | '\t' | '-' | '\u{200b}' | '\u{ad}');
-    // when a fragment doesn't fit and touches the one before, Prawn takes that one's last word
-    // to the next line too (`pull_preceding_fragment_to_join_this_one?`): a line breaks where
-    // the style changes only before a fragment of one word that runs into the next one
-    let mut breaks = Vec::new();
-    for (k, &i) in starts.iter().enumerate() {
-        let Some(&next) = starts.get(k + 1) else {
-            continue;
-        };
-        let (before, first) = (chars[i - 1].1, chars[i].1);
-        let (last, after) = (chars[next - 1].1, chars[next].1);
-        if breakable(before) || breakable(first) || breakable(last) || breakable(after) {
-            continue;
-        }
-        if chars[i..next].iter().any(|&(_, c)| breakable(c)) || style(owner[chars[i].0]).joined {
-            continue;
-        }
-        breaks.push(chars[i].0);
+    (1..chars.len())
+        .filter(|&i| {
+            let (a, b) = (style(owner[chars[i - 1].0]), style(owner[chars[i].0]));
+            a != b && !breakable(chars[i - 1].1) && !breakable(chars[i].1) && !b.joined
+        })
+        .map(|i| chars[i].0)
+        .collect()
+}
+
+/// The text with a zero-width space at each of `at` (byte offsets, sorted), where the line
+/// breaking allows a break: at a size so small it takes no room, and isn't drawn.
+fn with_marks(rich: &Rich, at: &[usize]) -> Rich {
+    if at.is_empty() {
+        return rich.clone();
     }
-    if breaks.is_empty() {
-        return None;
-    }
-    const MARK: &str = "\u{200b}";
     let shift = |x: usize, end: bool| {
-        let n = breaks
+        let n = at
             .iter()
             .filter(|&&b| if end { b < x } else { b <= x })
             .count();
         x + n * MARK.len()
     };
-    let mut text = String::with_capacity(rich.text.len() + breaks.len() * MARK.len());
+    let mut text = String::with_capacity(rich.text.len() + at.len() * MARK.len());
     let mut last = 0;
     let mut marks = Vec::new();
-    for &b in &breaks {
+    for &b in at {
         text.push_str(&rich.text[last..b]);
         marks.push(text.len()..text.len() + MARK.len());
         text.push_str(MARK);
@@ -102,7 +92,7 @@ fn fragment_breaks(rich: &Rich) -> Option<Rich> {
             },
         ));
     }
-    Some(Rich { text, spans })
+    Rich { text, spans }
 }
 
 /// An RGB colour.
@@ -223,6 +213,8 @@ pub struct Line {
     /// The line gap of its highest font, which a Prawn text box doesn't put above its first
     /// line.
     pub gap: f32,
+    /// Its width before justification, with the spaces at its end (parley's `advance`).
+    pub natural: f32,
     /// The baseline, from the top of the line.
     pub baseline: f32,
     pub runs: Vec<GlyphRun>,
@@ -255,14 +247,107 @@ pub fn lay_out(
     base: &Base,
     width: f32,
 ) -> Laid {
+    let candidates = fragment_boundaries(rich);
+    if candidates.is_empty() {
+        return lay_out_once(fonts, lcx, rich, base, width);
+    }
+    // Prawn may break a line where the formatting changes (between two fragments that touch):
+    // when a fragment doesn't fit, it takes the last word of the fragment before it to the
+    // next line too (`pull_preceding_fragment_to_join_this_one?`). Laid out with breaks at
+    // spaces first, then with a break allowed where Prawn would put one, until none is added
+    let mut chosen: Vec<usize> = Vec::new();
+    // the breaks don't depend on the alignment: decided on lines that aren't justified
+    let start_aligned = Base {
+        align: Alignment::Start,
+        ..base.clone()
+    };
+    for _ in 0..8 {
+        let marked = with_marks(rich, &chosen);
+        let laid = lay_out_once(fonts, lcx, &marked, &start_aligned, width);
+        // the marks' offsets in the marked text, to map its offsets back
+        let marks: Vec<usize> = chosen
+            .iter()
+            .enumerate()
+            .map(|(i, c)| c + i * MARK.len())
+            .collect();
+        let to_original = |p: usize| p - marks.iter().filter(|&&m| m < p).count() * MARK.len();
+        let mut added = Vec::new();
+        for k in 0..laid.lines.len().saturating_sub(1) {
+            let Some(start) = laid.lines[k + 1]
+                .runs
+                .iter()
+                .flat_map(|r| r.glyphs.iter())
+                .map(|g| g.range.start)
+                .min()
+            else {
+                continue;
+            };
+            let start = to_original(start);
+            // a line that ends at a space, before a word of touching fragments
+            if !rich.text[..start].ends_with(char::is_whitespace) {
+                continue;
+            }
+            let end = rich.text[start..]
+                .find(char::is_whitespace)
+                .map_or(rich.text.len(), |e| start + e);
+            let bounds: Vec<usize> = candidates
+                .iter()
+                .copied()
+                .filter(|&c| c > start && c < end)
+                .collect();
+            if bounds.is_empty() {
+                continue;
+            }
+            let room = width - laid.lines[k].natural;
+            // the width of the word up to each boundary
+            let glyphs: Vec<(usize, f32)> = laid.lines[k + 1]
+                .runs
+                .iter()
+                .flat_map(|r| r.glyphs.iter())
+                .map(|g| (to_original(g.range.start), g.advance))
+                .collect();
+            let upto = |p: usize| -> f32 {
+                glyphs
+                    .iter()
+                    .filter(|(o, _)| *o >= start && *o < p)
+                    .map(|(_, a)| a)
+                    .sum()
+            };
+            let ends: Vec<usize> = bounds.iter().copied().chain([end]).collect();
+            // the first fragment that doesn't fit: the one before it goes to the next line
+            if let Some(j) = ends.iter().position(|&e| upto(e) > room + 0.001)
+                && j >= 2
+            {
+                let at = bounds[j - 2];
+                if !chosen.contains(&at) && !added.contains(&at) {
+                    added.push(at);
+                }
+            }
+        }
+        if added.is_empty() {
+            break;
+        }
+        chosen.extend(added);
+        chosen.sort_unstable();
+    }
+    let marked = with_marks(rich, &chosen);
+    lay_out_once(fonts, lcx, &marked, base, width)
+}
+
+/// [`lay_out`] with the breaks the text allows.
+fn lay_out_once(
+    fonts: &mut Fonts,
+    lcx: &mut LayoutContext<Brush>,
+    rich: &Rich,
+    base: &Base,
+    width: f32,
+) -> Laid {
     let family_stack = |family: &str, fonts: &Fonts| -> Vec<String> {
         let mut stack = vec![fonts.family(family)];
         stack.extend(fonts.fallbacks.iter().cloned());
         stack
     };
     let stack = family_stack(&base.family, fonts);
-    let marked = fragment_breaks(rich);
-    let rich = marked.as_ref().unwrap_or(rich);
     let text = rich.text.as_str();
     let mut builder = lcx.ranged_builder(&mut fonts.cx, text, 1.0, false);
     builder.set_line_break_override(Some(PRAWN_LINE_BREAKS));
@@ -457,6 +542,7 @@ pub fn lay_out(
             height: height + leading,
             fit: ascent + leading / 2.0 + gap + (height - ascent - gap),
             gap,
+            natural: metrics.advance,
             baseline: ascent + leading / 2.0 + gap,
             runs,
         });

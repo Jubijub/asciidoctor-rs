@@ -104,6 +104,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         open_tags: Vec::new(),
         footnote_at: Default::default(),
         footnote_ids: Default::default(),
+        gutter_for: None,
         header_end: doc
             .header
             .as_ref()
@@ -178,6 +179,8 @@ struct Layout<'a> {
     /// The number of each footnote, by its source location and by its id.
     footnote_at: std::collections::HashMap<(usize, usize), usize>,
     footnote_ids: std::collections::HashMap<String, usize>,
+    /// The paragraph that ends a box (by its address), and the box's bottom padding.
+    gutter_for: Option<(usize, f32)>,
 }
 
 /// A section, for the outline and the table of contents.
@@ -1120,12 +1123,29 @@ impl Layout<'_> {
 
     /// The blocks of a block, or its text for simple content.
     fn content(&mut self, block: &Block) {
+        self.padded_content(block, 0.0);
+    }
+
+    /// The content of a box with `gutter` of bottom padding: the last line of its text, or of
+    /// a paragraph that ends it, keeps the padding free on its page (`pad_box`'s
+    /// `bottom_gutter`).
+    fn padded_content(&mut self, block: &Block, gutter: f32) {
         match &block.content {
-            Content::Blocks(blocks) => self.blocks(blocks),
+            Content::Blocks(blocks) => {
+                let outer = self.gutter_for;
+                self.gutter_for = blocks
+                    .last()
+                    .filter(|b| b.name == "paragraph" && gutter > 0.0)
+                    .map(|b| (b as *const Block as usize, gutter));
+                self.blocks(blocks);
+                self.gutter_for = outer;
+            }
             Content::Inlines(inlines) => {
                 let base = self.base("base", None);
                 let rich = self.rich(inlines, &base);
-                self.text(&rich, &base, 0.0);
+                let laid = self.lay_out(&rich, &base, self.width);
+                let x = self.x;
+                self.draw_text_above(&laid, x, gutter);
                 self.margin_bottom(self.prose_margin());
             }
             _ => {}
@@ -1419,7 +1439,14 @@ impl Layout<'_> {
         let before = std::mem::replace(&mut self.keep_newlines, keep);
         let rich = self.rich(inlines, &base);
         self.keep_newlines = before;
-        self.text(&rich, &base, 0.0);
+        // the last paragraph of a box keeps its bottom padding free
+        let gutter = self
+            .gutter_for
+            .filter(|&(at, _)| at == block as *const Block as usize)
+            .map_or(0.0, |(_, g)| g);
+        let laid = self.lay_out(&rich, &base, self.width);
+        let x = self.x;
+        self.draw_text_above(&laid, x, gutter);
         self.margin_bottom(self.prose_margin());
     }
 
@@ -1640,7 +1667,7 @@ impl Layout<'_> {
             self.text(&rich, &base, 0.0);
             self.space(self.num("heading_margin_bottom").unwrap_or(10.0));
         }
-        self.content(block);
+        self.padded_content(block, padding[2]);
         self.y += padding[2];
         self.x = x;
         self.width = width;
@@ -1817,7 +1844,7 @@ impl Layout<'_> {
         self.y += cpad[0];
         // the title as a caption, without the label (`ink_caption ... labeled: false`)
         self.caption(block, false, false);
-        self.content(block);
+        self.padded_content(block, cpad[2]);
         self.y += cpad[2];
         self.x = x;
         self.width = width;
@@ -2391,6 +2418,15 @@ impl Layout<'_> {
                     && let Some(rgb) = hex_color(color.trim_start_matches('#'))
                 {
                     s.color = Some(rgb);
+                }
+                // `size`: points, or `em` of the size there
+                if let Some(size) = attr("size") {
+                    let current = s.size.unwrap_or_else(|| self.base("base", None).size);
+                    s.size = match size.strip_suffix("em") {
+                        Some(em) => em.parse::<f32>().ok().map(|em| em * current),
+                        None => size.parse::<f32>().ok(),
+                    }
+                    .or(s.size);
                 }
             }
             _ => {}
@@ -3451,10 +3487,29 @@ impl Layout<'_> {
                 self.inlines(rich, inlines, &s, base);
                 rich.push("]", styled(&s));
             }
-            Inline::Menu { path, .. } => {
+            // `convert_inline_menu`: the items in bold (`menu_font_style`), separated by
+            // `menu_caret_content` (markup)
+            Inline::Menu { items, .. } => {
                 let mut s = style.clone();
-                s.bold = Some(true);
-                rich.push(&path.join(" \u{203a} "), styled(&s));
+                s.bold = Some(
+                    self.str("menu_font_style")
+                        .is_none_or(|f| f.contains("bold")),
+                );
+                let caret = self
+                    .str("menu_caret_content")
+                    .unwrap_or("\u{a0}\u{203a} ")
+                    .to_owned();
+                for (k, item) in items.iter().enumerate() {
+                    if k > 0 {
+                        let caret = Inline::Text {
+                            value: caret.clone(),
+                            raw: true,
+                            location: None,
+                        };
+                        self.inlines(rich, std::slice::from_ref(&caret), &s, base);
+                    }
+                    self.inlines(rich, item, &s, base);
+                }
             }
             Inline::Anchor {
                 id,

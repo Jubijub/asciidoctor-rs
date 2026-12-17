@@ -298,6 +298,8 @@ pub enum Inline {
     /// A menu path (`menu:File[Save]`).
     Menu {
         path: Vec<String>,
+        /// The items of the path, as inline markup (an item may hold a macro, an icon).
+        items: Vec<Vec<Inline>>,
         location: Option<Loc>,
     },
     /// An inline anchor (`[[id]]`, `anchor:id[]`), or a bibliography anchor (`[[[id]]]`).
@@ -360,6 +362,45 @@ pub fn inlines(parse: &crate::Parse) -> Vec<Inline> {
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     lx.inlines(&root.inlines())
+}
+
+/// Inline markup split at a character of its text (not inside its other nodes), each part
+/// without the blanks around it.
+fn split_inlines(inlines: Vec<Inline>, delimiter: char) -> Vec<Vec<Inline>> {
+    let mut parts: Vec<Vec<Inline>> = vec![Vec::new()];
+    for inline in inlines {
+        match inline {
+            Inline::Text {
+                value,
+                raw,
+                location,
+            } if value.contains(delimiter) => {
+                for (k, piece) in value.split(delimiter).enumerate() {
+                    if k > 0 {
+                        parts.push(Vec::new());
+                    }
+                    if !piece.is_empty() {
+                        parts.last_mut().unwrap().push(Inline::Text {
+                            value: piece.to_owned(),
+                            raw,
+                            location,
+                        });
+                    }
+                }
+            }
+            other => parts.last_mut().unwrap().push(other),
+        }
+    }
+    for part in &mut parts {
+        if let Some(Inline::Text { value, .. }) = part.first_mut() {
+            *value = value.trim_start().to_owned();
+        }
+        if let Some(Inline::Text { value, .. }) = part.last_mut() {
+            *value = value.trim_end().to_owned();
+        }
+        part.retain(|i| !matches!(i, Inline::Text { value, .. } if value.is_empty()));
+    }
+    parts
 }
 
 /// Text parsed as inline markup with the normal substitutions and these document attributes:
@@ -2350,22 +2391,40 @@ impl Lowering<'_> {
             },
             MENU => {
                 let menu = self.macro_target(m);
-                let items = m.text().map(|_| plain_text(&inlines()));
+                let text = m.text().map(|_| inlines());
+                let items = text.as_ref().map(|t| plain_text(t));
                 let mut path: Vec<String> = Vec::new();
+                let mut parts: Vec<Vec<Inline>> = Vec::new();
                 if !menu.is_empty() {
                     // `menu:name[path]`: the path is split on `>`, or else on `,`
+                    parts.push(vec![Inline::Text {
+                        value: menu.clone(),
+                        raw: false,
+                        location: None,
+                    }]);
                     path.push(menu);
-                    if let Some(items) = items {
+                    if let (Some(items), Some(text)) = (items, text) {
                         match ['>', ','].into_iter().find(|d| items.contains(*d)) {
-                            Some(d) => path.extend(items.split(d).map(|i| i.trim().to_owned())),
-                            None => path.push(items.trim_end().to_owned()),
+                            Some(d) => {
+                                path.extend(items.split(d).map(|i| i.trim().to_owned()));
+                                parts.extend(split_inlines(text, d));
+                            }
+                            None => {
+                                path.push(items.trim_end().to_owned());
+                                parts.extend(split_inlines(text, '\0'));
+                            }
                         }
                     }
-                } else if let Some(items) = items {
+                } else if let (Some(items), Some(text)) = (items, text) {
                     // `"Menu > Item"`
                     path.extend(items.split('>').map(|i| i.trim().to_owned()));
+                    parts.extend(split_inlines(text, '>'));
                 }
-                Inline::Menu { path, location }
+                Inline::Menu {
+                    path,
+                    items: parts,
+                    location,
+                }
             }
             _ => return None,
         })

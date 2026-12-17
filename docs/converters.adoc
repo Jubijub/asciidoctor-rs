@@ -203,9 +203,11 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    the ascender (`calc_line_metrics`, `initial_gap`); each next baseline below the one before
    by its own line's height and the leading (`move_baseline_down`), whatever the size of the
    line before. A line may also break where the formatting changes, as Prawn breaks between
-   fragments: before a one-word fragment that runs into the next one
-   (`pull_preceding_fragment_to_join_this_one?`), never before a footnote reference (`wj`);
-   a zero-width space marks the place, at a size too small to take room, and isn't drawn.
+   fragments: when a fragment doesn't fit and touches the one before, that one's last word
+   goes to the next line too (`pull_preceding_fragment_to_join_this_one?`), never before a
+   footnote reference (`wj`). The text is laid out with breaks at spaces, then again with a
+   break allowed where Prawn would put one (a zero-width space, too small to take room, and
+   not drawn), until none is added.
    Lines break only after spaces and hyphens
    (Prawn's `word_division_scan_pattern`), never after `/` as Unicode would: a parley line-break
    override.
@@ -246,6 +248,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `Nx` larger, else `[alt]`. A line's leading is the block's, whatever the sizes on it.
 ** A section title with the `separator` (or `title-separator`) and a space in it is split
    into the title and, on a line of its own, a subtitle in the `role_subtitle` style.
+** A menu's items are inline markup (the model keeps them, so a macro or icon in an item is
+   converted, in HTML too), separated by `menu_caret_content`.
 ** A man page starts with its Name section (`generate_manname_section`, from the names and
    purpose the model takes from it). Audio and video are a play symbol (`fas` `play` under
    font icons, else `►`), their linked target and `(audio)` or `(video)` (YouTube and Vimeo:
@@ -257,7 +261,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    bibliography entry.
 ** Pages break as Prawn's `enough_height_for_this_line?`: a line fits when it does down to
    its descender (the leading below it may fall off the page); the last line of a box keeps
-   the box's bottom padding free (`pad_box`'s `bottom_gutter`); a listing starts on the next
+   the box's bottom padding free (`pad_box`'s `bottom_gutter`: a listing's, and the text or
+   last paragraph of an admonition, example or sidebar); a listing starts on the next
    page unless its caption and first line fit (`arrange_block`: the caption and the box don't
    count), as do admonitions, examples, quotes and titled open blocks; a list's or a table's
    caption may be left at the bottom of a page. Lines are at least as high as the base font's in list items, captions and the table

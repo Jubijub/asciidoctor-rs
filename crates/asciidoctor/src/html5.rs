@@ -2531,7 +2531,7 @@ impl Html5<'_> {
                 "<b class=\"button\">{}</b>",
                 self.inlines(inlines)
             )),
-            Inline::Menu { path, .. } => out.push_str(&self.menu(path)),
+            Inline::Menu { items, .. } => out.push_str(&self.menu(items)),
             Inline::Anchor {
                 id,
                 reftext,
@@ -2814,13 +2814,14 @@ impl Html5<'_> {
         format!("<span{id_attr} class=\"{class}\">{img}</span>")
     }
 
-    fn menu(&self, path: &[String]) -> String {
+    fn menu(&self, items: &[Vec<Inline>]) -> String {
         let caret = if self.doc_attr("icons") == Some("font") {
             "&#160;<i class=\"fa fa-angle-right caret\"></i> "
         } else {
             "&#160;<b class=\"caret\">\u{203a}</b> "
         };
-        let path: Vec<String> = path.iter().map(|p| escape(p)).collect();
+        // each item converted (it may hold a macro, an icon)
+        let path: Vec<String> = items.iter().map(|i| self.inlines(i)).collect();
         match path.as_slice() {
             [] => String::new(),
             [menu] => format!("<b class=\"menuref\">{menu}</b>"),
