@@ -156,7 +156,34 @@ impl Pages {
     pub fn draw_line(&mut self, laid: &Laid, line: usize, x: f32, top: f32) {
         let line = &laid.lines[line];
         let baseline = top + line.baseline;
-        for run in &line.runs {
+        // the boxes behind fragments (their room was made in the layout)
+        let mut open: Option<&std::rc::Rc<crate::text::TextBox>> = None;
+        for (k, run) in line.runs.iter().enumerate() {
+            let boxed = run.brush.boxed.as_ref();
+            if let Some(b) = boxed
+                && !open.is_some_and(|o| std::rc::Rc::ptr_eq(o, b))
+            {
+                let width: f32 = line.runs[k..]
+                    .iter()
+                    .take_while(|r| {
+                        r.brush
+                            .boxed
+                            .as_ref()
+                            .is_some_and(|n| std::rc::Rc::ptr_eq(n, b))
+                    })
+                    .map(|r| r.width)
+                    .sum();
+                self.push(Op::Rect {
+                    x: x + run.x - b.offset,
+                    y: baseline - run.ascent - b.offset,
+                    w: width + 2.0 * b.offset,
+                    h: run.ascent + run.descent + 2.0 * b.offset,
+                    fill: b.fill,
+                    stroke: b.border,
+                    radius: b.radius,
+                });
+            }
+            open = boxed;
             // the zero-width spaces that mark where a line may break aren't drawn
             if run.size <= crate::text::BREAK_MARK_SIZE {
                 continue;

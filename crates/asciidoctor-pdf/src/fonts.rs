@@ -115,6 +115,31 @@ impl Metrics {
     }
 }
 
+/// The advance of a glyph in ems (`hmtx`, the last advance for the glyphs past
+/// `numberOfHMetrics`), `None` if the font can't tell.
+fn glyph_advance(data: &[u8], glyph: u32) -> Option<f32> {
+    let u16_at =
+        |o: usize| -> Option<u16> { Some(u16::from_be_bytes([*data.get(o)?, *data.get(o + 1)?])) };
+    let u32_at = |o: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(data.get(o..o + 4)?.try_into().ok()?))
+    };
+    let tables = u16_at(4)? as usize;
+    let table = |tag: &[u8; 4]| -> Option<usize> {
+        (0..tables).find_map(|k| {
+            let record = 12 + 16 * k;
+            (data.get(record..record + 4)? == tag)
+                .then(|| u32_at(record + 8).map(|o| o as usize))?
+        })
+    };
+    let units = u16_at(table(b"head")? + 18)?;
+    let metrics = u16_at(table(b"hhea")? + 34)? as u32;
+    if units == 0 || metrics == 0 {
+        return None;
+    }
+    let advance = u16_at(table(b"hmtx")? + 4 * glyph.min(metrics - 1) as usize)?;
+    Some(f32::from(advance) / f32::from(units))
+}
+
 /// A copy of a TrueType font with the metrics Prawn lays out with, for parley to measure text
 /// as Prawn does: Prawn (`Prawn::Fonts::TTF`) works in thousandths of an em, the advance of a
 /// glyph and the ascender, descender and line gap truncated to whole thousandths
@@ -328,6 +353,11 @@ impl Fonts {
         if !self.families.iter().any(|f| f == family) {
             self.families.push(family.to_owned());
         }
+    }
+
+    /// The advance of a glyph of a font laid out with, in ems, without kerning (its `hmtx`).
+    pub fn advance(&self, font: &parley::FontData, glyph: u32) -> Option<f32> {
+        glyph_advance(font.data.data(), glyph)
     }
 
     /// The metrics of a font Prawn would use.

@@ -2961,6 +2961,38 @@ impl Layout<'_> {
         }
     }
 
+    /// The box drawn behind a key, a button, a code span, a link or a highlight
+    /// (`<category>_background_color`, `_border_width`, `_border_color`, `_border_offset`,
+    /// `_border_radius`; `Transform`'s theme settings): none unless it has a background or (but a
+    /// link and a highlight) a border. A new one for each fragment, so that two side by side are
+    /// two boxes.
+    fn text_box(&self, category: &str) -> Option<Rc<text::TextBox>> {
+        let key = |k: &str| format!("{category}_{k}");
+        let fill = self.color(&key("background_color"));
+        let bordered = matches!(category, "button" | "codespan" | "kbd");
+        let width = bordered.then(|| self.num(&key("border_width"))).flatten();
+        if fill.is_none() && width.is_none() {
+            return None;
+        }
+        let border = width.map(|w| {
+            let color = self
+                .color(&key("border_color"))
+                .or(self.color("base_border_color"))
+                .unwrap_or([238, 238, 238]);
+            (color, w)
+        });
+        Some(Rc::new(text::TextBox {
+            offset: self.num(&key("border_offset")).unwrap_or(0.0),
+            fill,
+            border,
+            radius: if bordered {
+                self.num(&key("border_radius")).unwrap_or(0.0)
+            } else {
+                0.0
+            },
+        }))
+    }
+
     /// The style of an HTML element of a passthrough (`<strong>`, `<a href>`...), over `s`.
     fn apply_tag(&self, s: &mut Style, (name, attributes): &Tag) {
         let attr = |n: &str| {
@@ -2970,7 +3002,11 @@ impl Layout<'_> {
                 .map(|(_, v)| v.as_str())
         };
         match name.as_str() {
-            "strong" | "button" | "menu" => s.bold = Some(true),
+            "strong" | "menu" => s.bold = Some(true),
+            "button" => {
+                s.bold = Some(true);
+                s.boxed = self.text_box("button");
+            }
             "em" => s.italic = Some(true),
             "code" | "kbd" => {
                 s.family = self
@@ -2979,7 +3015,15 @@ impl Layout<'_> {
                     .or(s.family.take());
                 if name == "code" {
                     s.color = self.color("codespan_font_color").or(s.color);
+                    s.boxed = self.text_box("codespan");
+                } else {
+                    s.color = self.color("kbd_font_color").or(s.color);
+                    s.boxed = self.text_box("kbd");
                 }
+            }
+            "mark" => {
+                s.color = self.color("mark_font_color").or(s.color);
+                s.boxed = self.text_box("mark");
             }
             "del" => s.strikethrough = true,
             "span" => {
@@ -2994,6 +3038,7 @@ impl Layout<'_> {
                     s.link = Some(Rc::from(href));
                 }
                 s.color = self.color("link_font_color").or(s.color);
+                s.boxed = self.text_box("link").or(s.boxed.take());
             }
             "font" => {
                 if let Some(color) = attr("color")
@@ -3889,6 +3934,7 @@ impl Layout<'_> {
                             .map(str::to_owned)
                             .or(s.family);
                         s.color = self.color("codespan_font_color").or(s.color);
+                        s.boxed = self.text_box("codespan").or(s.boxed);
                     }
                     SpanVariant::Superscript => s.script = Some(Script::Super),
                     SpanVariant::Subscript => s.script = Some(Script::Sub),
@@ -3904,6 +3950,11 @@ impl Layout<'_> {
                         rich.push("\u{2019}", styled(style));
                         return;
                     }
+                    // `#text#` is a highlight (`<mark>`); with attributes, a span
+                    SpanVariant::Mark if attrlist.is_none() => {
+                        s.color = self.color("mark_font_color").or(s.color);
+                        s.boxed = self.text_box("mark").or(s.boxed);
+                    }
                     SpanVariant::Mark => {}
                 }
                 self.inlines(rich, inlines, &s, base);
@@ -3918,6 +3969,7 @@ impl Layout<'_> {
             } => {
                 let mut s = style.clone();
                 s.color = self.color("link_font_color").or(s.color);
+                s.boxed = self.text_box("link").or(s.boxed);
                 // a cross reference to another document: its file (`path.pdf`)
                 if let Some(x) = xref
                     && let Some(path) = &x.path
@@ -4112,6 +4164,7 @@ impl Layout<'_> {
                     .or(self.str("codespan_font_family"))
                     .map(str::to_owned)
                     .or(s.family);
+                s.color = self.color("kbd_font_color").or(s.color);
                 let separator = self
                     .str("kbd_separator_content")
                     .unwrap_or("+\u{200b}")
@@ -4120,6 +4173,8 @@ impl Layout<'_> {
                     if k > 0 {
                         rich.push(&separator, styled(style));
                     }
+                    // each key in a box of its own
+                    s.boxed = self.text_box("kbd");
                     rich.push(key, styled(&s));
                 }
             }
@@ -4130,6 +4185,7 @@ impl Layout<'_> {
                     self.str("button_font_style")
                         .is_none_or(|f| f.contains("bold")),
                 );
+                s.boxed = self.text_box("button");
                 let content = self.str("button_content").unwrap_or("%s").to_owned();
                 let (before, after) = content.split_once("%s").unwrap_or((&content, ""));
                 rich.push(before, styled(&s));

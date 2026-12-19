@@ -121,12 +121,25 @@ fn with_marks(rich: &Rich, at: &[usize]) -> Rich {
 /// An RGB colour.
 pub type Rgb = [u8; 3];
 
-/// What parley carries along a run: its colour, and the link it is part of.
+/// What parley carries along a run: its colour, the link it is part of, and the box drawn
+/// around it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Brush {
     pub color: Rgb,
     pub link: Option<Rc<str>>,
     pub script: Option<Script>,
+    pub boxed: Option<Rc<TextBox>>,
+}
+
+/// A box drawn behind a fragment of text (`TextBackgroundAndBorderRenderer`: a key, a
+/// highlight): `offset` around the text, which the text takes room for once laid out (Prawn's
+/// `Fragment#width` with a `border_offset`, which the line breaking doesn't count).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextBox {
+    pub offset: f32,
+    pub fill: Option<Rgb>,
+    pub border: Option<(Rgb, f32)>,
+    pub radius: f32,
 }
 
 /// Superscript or subscript text: Prawn sets it at 0.583 of the size, raised by 0.85 of its
@@ -151,6 +164,8 @@ pub struct Style {
     pub script: Option<Script>,
     /// Kept on the line of the text before it (asciidoctor-pdf's `wj`: a footnote reference).
     pub joined: bool,
+    /// The box drawn behind it (a key, a highlight).
+    pub boxed: Option<Rc<TextBox>>,
 }
 
 /// Text with styled ranges.
@@ -229,6 +244,9 @@ pub struct GlyphRun {
     pub strikethrough: bool,
     /// How far the run is raised from the baseline (a superscript; lowered when negative).
     pub rise: f32,
+    /// The ascender and descender of its font at its size (the height of its box).
+    pub ascent: f32,
+    pub descent: f32,
 }
 
 /// A line of text.
@@ -246,6 +264,117 @@ pub struct Line {
     /// The baseline, from the top of the line.
     pub baseline: f32,
     pub runs: Vec<GlyphRun>,
+}
+
+/// Makes room for the boxes of a line (keys, highlights): Prawn breaks lines without it, then
+/// draws each boxed fragment `offset` wider on each side (`Fragment#width`), the line as wide
+/// as its fragments (`Arranger#line_width`): what follows a box moves right, a centred or
+/// right-aligned line moves back left (a justified line's spaces give the room back when it
+/// is justified).
+fn pad_boxes(line: &mut Line, align: Alignment) {
+    let same = |a: Option<&Rc<TextBox>>, b: Option<&Rc<TextBox>>| match (a, b) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        _ => false,
+    };
+    let mut shift = 0.0;
+    let mut room = 0.0;
+    for k in 0..line.runs.len() {
+        let this = line.runs[k].brush.boxed.clone();
+        let starts = this.is_some()
+            && (k == 0 || !same(line.runs[k - 1].brush.boxed.as_ref(), this.as_ref()));
+        if let Some(b) = &this
+            && starts
+        {
+            shift += b.offset;
+            room += 2.0 * b.offset;
+        }
+        line.runs[k].x += shift;
+        let ends = this.is_some()
+            && line
+                .runs
+                .get(k + 1)
+                .is_none_or(|next| !same(next.brush.boxed.as_ref(), this.as_ref()));
+        if let Some(b) = &this
+            && ends
+        {
+            shift += b.offset;
+        }
+    }
+    if room == 0.0 {
+        return;
+    }
+    match align {
+        Alignment::Center => line.runs.iter_mut().for_each(|r| r.x -= room / 2.0),
+        Alignment::Right | Alignment::End => line.runs.iter_mut().for_each(|r| r.x -= room),
+        _ => {}
+    }
+}
+
+/// Justifies a line as Prawn does (`word_spacing_for_this_line`): the room left between its
+/// last visible character (by its own advance) and `width` shared by its spaces (not those
+/// that end it), each glyph after them moved right.
+fn justify_line(line: &mut Line, text: &str, width: f32, fonts: &Fonts) {
+    // a space Prawn stretches (with the zero-width characters that may share its cluster),
+    // and a glyph that isn't seen (spaces, zero-width characters)
+    let invisible =
+        |c: char| c.is_whitespace() || matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}');
+    let is_space = |g: &Glyph| {
+        text.get(g.range.clone())
+            .is_some_and(|t| t.contains(' ') && t.chars().all(invisible))
+    };
+    let is_blank = |g: &Glyph| {
+        text.get(g.range.clone())
+            .is_none_or(|t| t.chars().all(invisible))
+    };
+    let mut last = None;
+    let mut end = 0.0;
+    for (r, run) in line.runs.iter().enumerate() {
+        if run.size <= BREAK_MARK_SIZE {
+            continue;
+        }
+        for (g, glyph) in run.glyphs.iter().enumerate() {
+            if !is_blank(glyph) {
+                last = Some((r, g));
+                // its own advance: Prawn measures the line without the space after it, so
+                // without kerning with it
+                let advance = fonts
+                    .advance(&run.font, glyph.id)
+                    .map_or(glyph.advance, |a| a * run.size);
+                end = run.x + glyph.x + advance;
+            }
+        }
+    }
+    let Some(last) = last else { return };
+    let spaces = line
+        .runs
+        .iter()
+        .enumerate()
+        .flat_map(|(r, run)| {
+            run.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(g, gl)| ((r, g), gl))
+        })
+        .filter(|&(at, gl)| at < last && is_space(gl))
+        .count();
+    if spaces == 0 || end >= width {
+        return;
+    }
+    let more = (width - end) / spaces as f32;
+    let mut taken = 0.0;
+    for (r, run) in line.runs.iter_mut().enumerate() {
+        run.x += taken;
+        let mut within = 0.0;
+        for (g, glyph) in run.glyphs.iter_mut().enumerate() {
+            glyph.x += within;
+            if (r, g) < last && is_space(glyph) {
+                glyph.advance += more;
+                within += more;
+            }
+        }
+        run.width += within;
+        taken += within;
+    }
 }
 
 /// [`lay_out`] for text whose spaces aren't normalized (a table cell's): the space that follows
@@ -472,6 +601,7 @@ fn lay_out_once(
         color: base.color,
         link: None,
         script: None,
+        boxed: None,
     }));
     builder.push_default(StyleProperty::FontWeight(FontWeight::new(if base.bold {
         700.0
@@ -502,12 +632,17 @@ fn lay_out_once(
         if let Some(size) = size {
             builder.push(StyleProperty::FontSize(size), range.clone());
         }
-        if style.color.is_some() || style.link.is_some() || style.script.is_some() {
+        if style.color.is_some()
+            || style.link.is_some()
+            || style.script.is_some()
+            || style.boxed.is_some()
+        {
             builder.push(
                 StyleProperty::Brush(Brush {
                     color: style.color.unwrap_or(base.color),
                     link: style.link.clone(),
                     script: style.script,
+                    boxed: style.boxed.clone(),
                 }),
                 range.clone(),
             );
@@ -605,9 +740,16 @@ fn lay_out_once(
         })
     };
     let normalized = (base.normalize && !text.is_empty()).then(|| base_metrics(fonts, lcx));
-    layout.set_alignment(base.align, AlignmentOptions::default());
+    // justified text is laid out to the left, then justified as Prawn does (below)
+    let parley_align = match base.align {
+        Alignment::Justify => Alignment::Left,
+        align => align,
+    };
+    layout.set_alignment(parley_align, AlignmentOptions::default());
     layout.break_all_lines(Some(width));
     let mut lines = Vec::new();
+    // whether each line ends its paragraph (Prawn's `paragraph_finished?`: a hard break)
+    let mut finished = Vec::new();
     let mut top = 0.0;
     for line in layout.lines() {
         let metrics = line.metrics();
@@ -662,6 +804,8 @@ fn lay_out_once(
                 underline: style.underline.is_some(),
                 strikethrough: style.strikethrough.is_some(),
                 rise: 0.0,
+                ascent: 0.0,
+                descent: 0.0,
             });
         }
         // Prawn's line: the height of its tallest font (`Font#height`, from the fonts'
@@ -676,6 +820,7 @@ fn lay_out_once(
         // starts with what is left of the newline that followed it (a space, stripped)
         let hard_break = text[line.text_range()].ends_with('\u{2028}')
             || text[..line.text_range().start].ends_with('\u{2028}');
+        finished.push(text[line.text_range()].ends_with(['\u{2028}', '\n']));
         let (mut ascent, mut height, mut gap) = match normalized {
             Some(m) => m,
             None if hard_break => base_metrics(fonts, lcx),
@@ -697,6 +842,8 @@ fn lay_out_once(
         };
         for (k, run) in runs.iter_mut().enumerate() {
             let m = fonts.metrics(&run.font);
+            run.ascent = m.ascender * run.size;
+            run.descent = -m.descender * run.size;
             run.rise = match run.brush.script {
                 Some(Script::Super) => 0.85 * m.ascender * run.size,
                 Some(Script::Sub) => m.descender * run.size,
@@ -725,6 +872,14 @@ fn lay_out_once(
             runs,
         });
         top += metrics.line_height;
+    }
+    let count = lines.len();
+    for (k, line) in lines.iter_mut().enumerate() {
+        let justify = base.align == Alignment::Justify && k + 1 < count && !finished[k];
+        pad_boxes(line, base.align);
+        if justify && width < f32::MAX / 2.0 {
+            justify_line(line, text, width, fonts);
+        }
     }
     // Prawn puts each baseline below the one before by the height of its own line and the
     // leading (`move_baseline_down`): a line is as high as that puts the next line's baseline
