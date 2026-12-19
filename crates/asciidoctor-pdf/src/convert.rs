@@ -116,6 +116,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         next_name: None,
         float_box: None,
         unnormalized: false,
+        at: 0,
         pinned: false,
         after_text: false,
         header_end: doc
@@ -213,6 +214,9 @@ struct Layout<'a> {
     next_name: Option<String>,
     /// Whether the text keeps its runs of spaces (a table cell's), where prose has one.
     unnormalized: bool,
+    /// Where the block being converted starts: the document attributes there are those the
+    /// conversion has played back (`icons` set in the body).
+    at: usize,
     /// Whether the image being converted stays on the page (the title page's logo: `pinned`).
     pinned: bool,
     /// Whether the inline being converted follows a text among its siblings.
@@ -421,6 +425,11 @@ impl Layout<'_> {
 
     fn str(&self, key: &str) -> Option<&str> {
         self.theme.str(key)
+    }
+
+    /// A document attribute as it is where the block being converted starts.
+    fn attr_here(&self, name: &str) -> Option<&str> {
+        self.parse.attributes.get(name, self.at)
     }
 
     fn doc_attr(&self, name: &str) -> Option<&str> {
@@ -737,7 +746,7 @@ impl Layout<'_> {
         }
         let base = self.base("base", None);
         let mut rich = Rich::default();
-        match crate::icons::glyph("fas", "play").filter(|_| self.doc_attr("icons") == Some("font"))
+        match crate::icons::glyph("fas", "play").filter(|_| self.attr_here("icons") == Some("font"))
         {
             Some(play) => rich.push(
                 &play.to_string(),
@@ -1326,6 +1335,9 @@ impl Layout<'_> {
     }
 
     fn block(&mut self, block: &Block) {
+        if let Some(location) = block.location {
+            self.at = location.0;
+        }
         self.record_dests(block);
         match block.name.as_str() {
             "section" if self.demoted_abstract(block) => self.abstract_block(block),
@@ -2490,7 +2502,7 @@ impl Layout<'_> {
     /// `admonition_icon_<type>` (`name`, `stroke_color`, `size`, `scale`) over asciidoctor-pdf's
     /// `AdmonitionIcons`. `None` without font icons, or with an `icon` of the block's own.
     fn admonition_icon(&self, block: &Block, name: &str) -> Option<AdmonitionIcon> {
-        if self.doc_attr("icons") != Some("font") || block.metadata.attr("icon").is_some() {
+        if self.attr_here("icons") != Some("font") || block.metadata.attr("icon").is_some() {
             return None;
         }
         let (default, color) = match name {
@@ -4676,7 +4688,7 @@ impl Layout<'_> {
                 // `convert_inline_icon`: under `:icons: font`, the icon's character in the font
                 // of its set; else (or when there's no such icon) its alt text, bracketed (an
                 // image icon: its name)
-                let icons = self.doc_attr("icons");
+                let icons = self.attr_here("icons");
                 let found = (icons == Some("font"))
                     .then(|| {
                         crate::icons::resolve(
