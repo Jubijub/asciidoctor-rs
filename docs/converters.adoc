@@ -115,15 +115,20 @@ widths, header and footer rows, cell styles, AsciiDoc cells), images, video, aud
 inline: spans, links (window, role, bare), cross references (by id, reference text and title,
 to other documents), anchors, footnotes, images and icons, keyboard, buttons, menus, callouts,
 passthroughs. Docinfo files (`docinfo`: `shared`, `private`, `-head`, `-header`, `-footer`;
-`docinfo1`, `docinfo2`, `docinfodir`), below the `secure` mode. The CLI copies the stylesheet
-next to the output with `linkcss` and `copycss` (`asciidoctor.css`, or the document's own,
-into `stylesdir`).
+`docinfo1`, `docinfo2`, `docinfodir`), below the `secure` mode, with the substitutions of
+`docinfosubs` (the attributes by default; other lists by converting the content as a
+passthrough block with these `subs`). The CLI copies the stylesheet next to the output with
+`linkcss` and `copycss` (`asciidoctor.css`, or the document's own, into `stylesdir`), and
+writes files without a final line terminator, as `Document#write`. The `xhtml5` backend
+(`-b xhtml5`, or `htmlsyntax=xml`; `htmlsyntax` is `html` by default, as
+`update_backend_attributes` sets it): void elements closed with `/>`, boolean attributes with
+a value (`checked="checked"`, `controls="controls"`...), `xmlns` on `<html>`;
+`scripts/compare-html-with-ruby.py --xhtml` gives the same 908 of 915 (3207 of 3214 for the
+test inputs), the same documents apart.
 
 Not yet:
 
-* `htmlsyntax=xml` (the `xhtml5` backend: void elements closed with `/>`, boolean
-  attributes with values); docinfo processor extensions and `docinfosubs` other than
-  `attributes`;
+* docinfo processor extensions (Asciidoctor's extension API is out of scope);
 * the remaining differences (`target/compare-html/{embedded,standalone}.json`), as of
   2026-12-19, none worth matching:
 ** spans that overlap in Asciidoctor (a strong span across two code spans: `` `a-*`, `b-*` ``),
@@ -144,9 +149,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 
 === Next steps
 
-. The remaining HTML differences above.
-. The PDF converter (`crates/asciidoctor-pdf`).
-. The formatter and the linter.
+. The remaining HTML differences above, none worth matching.
+. The PDF converter (`crates/asciidoctor-pdf`): done, apart from the edge cases listed in
+  its section.
+. The formatter and the linter: first versions done (sections below).
 
 == PDF (`crates/asciidoctor-pdf`, binary `asciidoctor-pdf`)
 

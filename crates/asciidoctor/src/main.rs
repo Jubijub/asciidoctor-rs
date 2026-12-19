@@ -19,6 +19,8 @@ Converts AsciiDoc files to HTML 5 (FILE - reads stdin).
   -s, --embedded            output the body content only, without <html>, <head> and the
                             header and footer
   -o, --out-file FILE       write to FILE (- for stdout); default: the input with .html
+  -b, --backend BACKEND     html5 (the default) or xhtml5 (void elements closed with />,
+                            boolean attributes with values)
   -a, --attribute NAME[=VALUE]
                             set a document attribute (NAME! unsets it; a trailing @ lets
                             the document change it)
@@ -68,6 +70,18 @@ fn main() -> ExitCode {
                     }
                 },
                 Err(code) => return code,
+            },
+            "-b" | "--backend" => match value(&arg).as_deref() {
+                Ok("html5" | "html") => {}
+                // `update_backend_attributes`: the html5 converter in XML syntax
+                Ok("xhtml5" | "xhtml") => options
+                    .attributes
+                    .push(("htmlsyntax".to_owned(), Some("xml".to_owned()))),
+                Ok(other) => {
+                    eprintln!("asciidoctor-rs: unknown backend {other}\n\n{USAGE}");
+                    return ExitCode::FAILURE;
+                }
+                Err(_) => return ExitCode::FAILURE,
             },
             "-a" | "--attribute" => match value(&arg) {
                 Ok(v) => options.attributes.push(attribute(&v)),
@@ -143,7 +157,9 @@ fn run(input: &str, out_file: Option<&str>, options: &Options) -> io::Result<()>
         stdout.write_all(b"\n")?;
         stdout.flush()
     } else {
-        std::fs::write(&out, format!("{html}\n"))?;
+        // as `Document#write`: a file gets the output as it is (`File.write`), the standard
+        // output a line terminator after it
+        std::fs::write(&out, &html)?;
         let outdir = Path::new(&out)
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

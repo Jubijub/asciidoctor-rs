@@ -40,6 +40,13 @@ pub fn prepare(parse: &Parse) -> model::Document {
 
 impl<'p> Html5<'p> {
     fn new(parse: &'p Parse) -> Html5<'p> {
+        // the syntax the converter is created with, from the attributes the header leaves
+        let end = parse.source.len() + 1;
+        let xml = parse.attributes.get("htmlsyntax", end) == Some("xml")
+            || parse
+                .attributes
+                .get("backend", end)
+                .is_some_and(|b| b.starts_with("xhtml"));
         Html5 {
             parse,
             refs: HashMap::new(),
@@ -56,6 +63,17 @@ impl<'p> Html5<'p> {
             manname_id: None,
             in_part: Cell::new(false),
             converted_footnotes: RefCell::new(HashMap::new()),
+            xml,
+            slash: if xml { "/" } else { "" },
+        }
+    }
+
+    /// A boolean attribute (`append_boolean_attribute`): ` name`, or ` name="name"` in XML.
+    fn boolean(&self, name: &str) -> String {
+        if self.xml {
+            format!(" {name}=\"{name}\"")
+        } else {
+            format!(" {name}")
         }
     }
 }
@@ -104,6 +122,11 @@ struct Html5<'p> {
     in_part: Cell<bool>,
     /// The HTML of each footnote converted, by its location.
     converted_footnotes: RefCell<HashMap<model::Loc, String>>,
+    /// Whether the output is XHTML (`htmlsyntax` `xml`, the `xhtml5` backend): void elements
+    /// closed with `/>` (`@void_element_slash`), boolean attributes with a value.
+    xml: bool,
+    /// `/` in XML, else nothing.
+    slash: &'static str,
 }
 
 /// The state of the first pass.
@@ -653,7 +676,7 @@ impl Html5<'_> {
         if footnotes.is_empty() || self.doc_attr("nofootnotes").is_some() {
             return None;
         }
-        let mut result = vec!["<div id=\"footnotes\">\n<hr>".to_owned()];
+        let mut result = vec![format!("<div id=\"footnotes\">\n<hr{}>", self.slash)];
         for (index, _, text) in footnotes.iter() {
             result.push(format!(
                 "<div class=\"footnote\" id=\"_footnotedef_{index}\">\n<a href=\"#_footnoteref_{index}\">{index}</a>. {text}\n</div>"
@@ -826,7 +849,7 @@ impl Html5<'_> {
             "break" if block.variant.as_deref() == Some("page") => {
                 "<div class=\"page-break\"></div>".to_owned()
             }
-            "break" => format!("<hr{}>", class_attr(&self.role(block))),
+            "break" => format!("<hr{}{}>", class_attr(&self.role(block)), self.slash),
             "image" => self.image(block),
             "toc" => self.toc_macro(block),
             "table" => self.table(block),
@@ -968,7 +991,10 @@ impl Html5<'_> {
             }
             Some(_) => {
                 let src = self.icon_uri(block, name);
-                format!("<img src=\"{src}\" title=\"{label}\" alt=\"{label}\">")
+                format!(
+                    "<img src=\"{src}\" title=\"{label}\" alt=\"{label}\"{}>",
+                    self.slash
+                )
             }
             None => format!("<div class=\"title\">{label}</div>"),
         };
@@ -1237,8 +1263,9 @@ impl Html5<'_> {
                     .doc_attr("highlightjsdir")
                     .map_or_else(|| format!("{cdn}/highlight.js/9.18.3"), str::to_owned);
                 Some(format!(
-                    "<link rel=\"stylesheet\" href=\"{base}/styles/{}.min.css\">",
-                    self.doc_attr("highlightjs-theme").unwrap_or("github")
+                    "<link rel=\"stylesheet\" href=\"{base}/styles/{}.min.css\"{}>",
+                    self.doc_attr("highlightjs-theme").unwrap_or("github"),
+                    self.slash
                 ))
             }
             "prettify" => {
@@ -1251,7 +1278,10 @@ impl Html5<'_> {
                 } else {
                     format!("{base}/{theme}.min.css")
                 };
-                Some(format!("<link rel=\"stylesheet\" href=\"{href}\">"))
+                Some(format!(
+                    "<link rel=\"stylesheet\" href=\"{href}\"{}>",
+                    self.slash
+                ))
             }
             "shiki" | "giallo" if self.highlighted.get() => {
                 let dark = self
@@ -1357,7 +1387,12 @@ impl Html5<'_> {
         };
         let mut equation = self.block_content(block);
         if style == "asciimath" && equation.contains('\n') {
-            equation = asciimath_breaks(&equation, open, close);
+            equation = asciimath_breaks(
+                &equation,
+                open,
+                close,
+                if self.xml { "<br/>" } else { "<br>" },
+            );
         }
         // an empty equation is wrapped too (`node.content` is a string)
         if !(equation.starts_with(open) && equation.ends_with(close)) {
@@ -1452,7 +1487,11 @@ impl Html5<'_> {
         let text = attribution.map_or(String::new(), |a| {
             format!(
                 "\u{2014} {a}{}",
-                if citetitle.is_some() { "<br>\n" } else { "" }
+                if citetitle.is_some() {
+                    if self.xml { "<br/>\n" } else { "<br>\n" }
+                } else {
+                    ""
+                }
             )
         });
         format!("\n<div class=\"attribution\">\n{text}{cite}\n</div>")
@@ -1493,6 +1532,7 @@ impl Html5<'_> {
     }
 
     fn image(&self, block: &Block) -> String {
+        let slash = self.slash;
         let target = block.target.as_deref().unwrap_or_default();
         let src = self.image_uri(block, target);
         let mut attrs = String::new();
@@ -1514,7 +1554,7 @@ impl Html5<'_> {
             ))
         };
         let mut img = format!(
-            "<img src=\"{src}\" alt=\"{}\"{attrs}>",
+            "<img src=\"{src}\" alt=\"{}\"{attrs}{slash}>",
             encode_attribute_value(&alt)
         );
         if image_format(block.metadata.attr("format"), &src).as_deref() == Some("svg") {
@@ -1526,7 +1566,7 @@ impl Html5<'_> {
             } else if block.metadata.has_option("interactive") {
                 let fallback = match block.metadata.attr("fallback") {
                     Some(f) => format!(
-                        "<img src=\"{}\" alt=\"{}\"{attrs}>",
+                        "<img src=\"{}\" alt=\"{}\"{attrs}{slash}>",
                         self.image_uri(block, f),
                         encode_attribute_value(&alt)
                     ),
@@ -1648,7 +1688,7 @@ impl Html5<'_> {
         let src = self.image_uri(block, block.target.as_deref().unwrap_or_default());
         let flag = |o: &str, name: &str| {
             if m.has_option(o) {
-                format!(" {name}")
+                self.boolean(name)
             } else {
                 String::new()
             }
@@ -1660,9 +1700,9 @@ impl Html5<'_> {
             self.title_div(self.title(block)),
             flag("autoplay", "autoplay"),
             if m.has_option("nocontrols") {
-                ""
+                String::new()
             } else {
-                " controls"
+                self.boolean("controls")
             },
             flag("loop", "loop"),
         )
@@ -1701,9 +1741,9 @@ impl Html5<'_> {
         };
         let opt = |o: &str| m.has_option(o);
         let fullscreen = if opt("nofullscreen") {
-            ""
+            String::new()
         } else {
-            " allowfullscreen"
+            self.boolean("allowfullscreen")
         };
         let body = match m.attr("poster") {
             Some("vimeo") => {
@@ -1841,7 +1881,7 @@ impl Html5<'_> {
                 };
                 let flag = |o: &str, name: &str| {
                     if opt(o) {
-                        format!(" {name}")
+                        self.boolean(name)
                     } else {
                         String::new()
                     }
@@ -1851,7 +1891,11 @@ impl Html5<'_> {
                     self.image_uri(block, target),
                     flag("autoplay", "autoplay"),
                     flag("muted", "muted"),
-                    if opt("nocontrols") { "" } else { " controls" },
+                    if opt("nocontrols") {
+                        String::new()
+                    } else {
+                        self.boolean("controls")
+                    },
                     flag("loop", "loop"),
                     flag("nopip", "disablepictureinpicture"),
                 )
@@ -1948,9 +1992,9 @@ impl Html5<'_> {
             result.push("<colgroup>".to_owned());
             for column in &table.columns {
                 if autowidth || column.autowidth {
-                    result.push("<col>".to_owned());
+                    result.push(format!("<col{}>", self.slash));
                 } else {
-                    result.push(format!("<col width=\"{}%\">", column.pcwidth));
+                    result.push(format!("<col width=\"{}%\"{}>", column.pcwidth, self.slash));
                 }
             }
             result.push("</colgroup>".to_owned());
@@ -2092,8 +2136,16 @@ impl Html5<'_> {
         let (checked, unchecked, ul_class) = if checklist {
             let (c, u) = if block.metadata.has_option("interactive") {
                 (
-                    "<input type=\"checkbox\" data-item-complete=\"1\" checked> ",
-                    "<input type=\"checkbox\" data-item-complete=\"0\"> ",
+                    if self.xml {
+                        "<input type=\"checkbox\" data-item-complete=\"1\" checked=\"checked\"/> "
+                    } else {
+                        "<input type=\"checkbox\" data-item-complete=\"1\" checked> "
+                    },
+                    if self.xml {
+                        "<input type=\"checkbox\" data-item-complete=\"0\"/> "
+                    } else {
+                        "<input type=\"checkbox\" data-item-complete=\"0\"> "
+                    },
                 )
             } else if self.attr(block, "icons") == Some("font") {
                 (
@@ -2199,7 +2251,7 @@ impl Html5<'_> {
             .attr("start")
             .map_or(String::new(), |s| format!(" start=\"{s}\""));
         let reversed = if block.metadata.has_option("reversed") {
-            " reversed"
+            &self.boolean("reversed")
         } else {
             ""
         };
@@ -2220,6 +2272,7 @@ impl Html5<'_> {
     }
 
     fn colist(&self, block: &Block) -> String {
+        let slash = self.slash;
         let mut result = Vec::new();
         let classes: Vec<String> = [
             Some("colist".to_owned()),
@@ -2252,7 +2305,7 @@ impl Html5<'_> {
                     format!("<i class=\"conum\" data-value=\"{num}\"></i><b>{num}</b>")
                 } else {
                     format!(
-                        "<img src=\"{}\" alt=\"{num}\">",
+                        "<img src=\"{}\" alt=\"{num}\"{slash}>",
                         self.icon_uri(block, &format!("callouts/{num}"))
                     )
                 };
@@ -2337,7 +2390,7 @@ impl Html5<'_> {
                         let attr = width.map_or(String::new(), |w| {
                             format!(" width=\"{}%\"", w.strip_suffix('%').unwrap_or(w))
                         });
-                        result.push(format!("<col{attr}>"));
+                        result.push(format!("<col{attr}{}>", self.slash));
                     }
                     result.push("</colgroup>".to_owned());
                 }
@@ -2351,7 +2404,7 @@ impl Html5<'_> {
                     result.push(format!("<td class=\"hdlist1{strong}\">"));
                     for (k, term) in item.terms.iter().enumerate() {
                         if k > 0 {
-                            result.push("<br>".to_owned());
+                            result.push(format!("<br{}>", self.slash));
                         }
                         result.push(self.inlines(term));
                     }
@@ -2401,6 +2454,7 @@ impl Html5<'_> {
     }
 
     fn inline(&self, out: &mut String, inline: &Inline) {
+        let slash = self.slash;
         match inline {
             // a concealed index term shows nothing
             Inline::IndexTerms { .. } => {}
@@ -2410,8 +2464,9 @@ impl Html5<'_> {
                 } else if self.hardbreaks.get() && value.contains('\n') {
                     for (k, line) in value.split('\n').enumerate() {
                         if k > 0 {
-                            if !out.ends_with("<br>") {
-                                out.push_str("<br>");
+                            let br = if self.xml { "<br/>" } else { "<br>" };
+                            if !out.ends_with(br) {
+                                out.push_str(br);
                             }
                             out.push('\n');
                         }
@@ -2580,7 +2635,7 @@ impl Html5<'_> {
                     out.push(']');
                 }
             }
-            Inline::Break { .. } => out.push_str("<br>"),
+            Inline::Break { .. } => out.push_str(if self.xml { "<br/>" } else { "<br>" }),
             Inline::Callout { number, guard, .. } => {
                 let icons = self.doc_attr("icons");
                 match icons {
@@ -2591,7 +2646,7 @@ impl Html5<'_> {
                         let dir = self.doc_attr("iconsdir").unwrap_or("./images/icons");
                         let ext = self.doc_attr("icontype").unwrap_or("png");
                         out.push_str(&format!(
-                            "<img src=\"{dir}/callouts/{number}.{ext}\" alt=\"{number}\">"
+                            "<img src=\"{dir}/callouts/{number}.{ext}\" alt=\"{number}\"{slash}>"
                         ))
                     }
                     None if guard == "<!--" => {
@@ -2754,6 +2809,7 @@ impl Html5<'_> {
         attributes: &std::collections::BTreeMap<String, String>,
         alt: &[Inline],
     ) -> String {
+        let slash = self.slash;
         let alt = self.inlines(alt);
         let get = |k: &str| attributes.get(k).map(String::as_str);
         let mut attrs = String::new();
@@ -2789,7 +2845,7 @@ impl Html5<'_> {
                     let ext = self.doc_attr("icontype").unwrap_or("png");
                     src = web_path(&format!("{target}.{ext}"), &dir);
                     format!(
-                        "<img src=\"{src}\" alt=\"{}\"{attrs}>",
+                        "<img src=\"{src}\" alt=\"{}\"{attrs}{slash}>",
                         encode_attribute_value(&alt)
                     )
                 }
@@ -2805,7 +2861,7 @@ impl Html5<'_> {
                 .map(|o| o.split(',').map(str::trim).collect())
                 .unwrap_or_default();
             let img = format!(
-                "<img src=\"{src}\" alt=\"{}\"{attrs}>",
+                "<img src=\"{src}\" alt=\"{}\"{attrs}{slash}>",
                 encode_attribute_value(&alt)
             );
             if image_format(get("format"), &src).as_deref() != Some("svg") {
@@ -2816,7 +2872,7 @@ impl Html5<'_> {
             } else if options.contains(&"interactive") {
                 let fallback = match get("fallback") {
                     Some(f) => format!(
-                        "<img src=\"{}\" alt=\"{}\"{attrs}>",
+                        "<img src=\"{}\" alt=\"{}\"{attrs}{slash}>",
                         web_path(f, dir),
                         encode_attribute_value(&alt)
                     ),
@@ -3123,7 +3179,7 @@ fn char_ref_len(chars: &[char]) -> Option<usize> {
 
 /// The line breaks of an asciimath equation (`StemBreakRx`: a line ending in `\`, or blank
 /// lines) as separate equations, with a `<br>` for each blank line.
-fn asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
+fn asciimath_breaks(equation: &str, open: &str, close: &str, br: &str) -> String {
     let chars: Vec<char> = equation.chars().collect();
     let mut out = String::with_capacity(equation.len());
     let mut i = 0;
@@ -3158,7 +3214,8 @@ fn asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
                 let lfs = chars[i..k].iter().filter(|&&c| c == '\n').count();
                 out.push_str(close);
                 for _ in 1..lfs {
-                    out.push_str("\n<br>");
+                    out.push('\n');
+                    out.push_str(br);
                 }
                 out.push('\n');
                 out.push_str(open);

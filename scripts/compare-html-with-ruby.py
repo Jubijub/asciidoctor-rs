@@ -8,6 +8,7 @@ Both convert every .adoc of the sibling clones as files (`Asciidoctor.convert_fi
     scripts/compare-html-with-ruby.py --standalone
     scripts/compare-html-with-ruby.py --tests        # the AsciiDoc inputs of Asciidoctor's tests
     scripts/compare-html-with-ruby.py --only docs/modules/blocks   # paths containing this
+    scripts/compare-html-with-ruby.py --xhtml        # the xhtml5 backend (htmlsyntax=xml)
 
 Before comparing, numeric character references are decoded on both sides: Asciidoctor writes
 `&#8217;` where asciidoctor-rs writes `’`, which HTML shows the same. `reproducible` is set,
@@ -35,11 +36,12 @@ require 'logger'
 $LOAD_PATH.unshift File.join(ARGV[0], 'lib')
 require 'asciidoctor'
 standalone = ARGV[1] == 'standalone'
+backend = ARGV[2]
 out = {}
 JSON.parse($stdin.read).each do |path|
   begin
     Asciidoctor::LoggerManager.logger = Logger.new(nil)
-    out[path] = Asciidoctor.convert_file(path, safe: :safe, to_file: false,
+    out[path] = Asciidoctor.convert_file(path, safe: :safe, to_file: false, backend: backend,
       standalone: standalone, attributes: { 'reproducible' => '' })
   rescue Exception => e
     out[path] = "ERROR: #{e.class}"
@@ -55,12 +57,13 @@ require 'logger'
 $LOAD_PATH.unshift File.join(ARGV[0], 'lib')
 require 'asciidoctor'
 standalone = ARGV[1] == 'standalone'
+backend = ARGV[2]
 out = {}
 Dir.chdir File.join(ARGV[0], 'test')
 JSON.parse($stdin.read).each do |label, contents|
   begin
     Asciidoctor::LoggerManager.logger = Logger.new(nil)
-    out[label] = Asciidoctor.convert(contents, safe: :safe, standalone: standalone,
+    out[label] = Asciidoctor.convert(contents, safe: :safe, standalone: standalone, backend: backend,
       base_dir: Dir.pwd, attributes: { 'reproducible' => '' }).to_s
   rescue Exception => e
     out[label] = "ERROR: #{e.class}"
@@ -68,6 +71,9 @@ JSON.parse($stdin.read).each do |label, contents|
 end
 puts JSON.generate(out)
 """
+
+# html5, or xhtml5 with --xhtml
+BACKEND = "html5"
 
 CHAR_REF = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
 
@@ -100,7 +106,7 @@ def ruby(paths, standalone):
     def run(chunk):
         result = subprocess.run(
             ["ruby", "-e", RUBY, str(WORKSPACE / "asciidoctor"),
-             "standalone" if standalone else "embedded"],
+             "standalone" if standalone else "embedded", BACKEND],
             input=json.dumps([str(p) for p in chunk]), capture_output=True, text=True)
         return json.loads(result.stdout or "{}")
 
@@ -113,7 +119,7 @@ def ruby(paths, standalone):
 
 def rust(path, standalone):
     # safe, as Ruby is run here
-    cmd = [str(RS), "-o", "-", "-a", "reproducible", "-S", "safe"]
+    cmd = [str(RS), "-o", "-", "-a", "reproducible", "-S", "safe", "-b", BACKEND]
     if not standalone:
         cmd.append("-s")
     try:
@@ -137,7 +143,7 @@ def ruby_tests(cases, standalone):
     def run(chunk):
         result = subprocess.run(
             ["ruby", "-e", RUBY_TESTS, str(WORKSPACE / "asciidoctor"),
-             "standalone" if standalone else "embedded"],
+             "standalone" if standalone else "embedded", BACKEND],
             input=json.dumps(chunk), capture_output=True, text=True)
         return json.loads(result.stdout or "{}")
 
@@ -150,7 +156,7 @@ def ruby_tests(cases, standalone):
 
 def rust_test(contents, standalone):
     # safe, as Ruby is run here
-    cmd = [str(RS), "-o", "-", "-a", "reproducible", "-S", "safe"] + ([] if standalone else ["-s"]) + ["-"]
+    cmd = [str(RS), "-o", "-", "-a", "reproducible", "-S", "safe", "-b", BACKEND] + ([] if standalone else ["-s"]) + ["-"]
     try:
         result = subprocess.run(cmd, input=contents, capture_output=True, text=True, timeout=60,
                                 cwd=WORKSPACE / "asciidoctor/test")
@@ -174,7 +180,10 @@ def main():
     parser.add_argument("--only", help="only the documents whose path contains this")
     parser.add_argument("--tests", action="store_true",
                         help="the AsciiDoc inputs of Asciidoctor's test suite, not the corpus")
+    parser.add_argument("--xhtml", action="store_true", help="the xhtml5 backend")
     args = parser.parse_args()
+    global BACKEND
+    BACKEND = "xhtml5" if args.xhtml else "html5"
     subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoctor"], cwd=REPO, check=True)
     if args.tests:
         cases = [c for c in test_inputs() if not args.only or args.only in c[0]]
@@ -191,7 +200,7 @@ def main():
                               "ruby": ruby_line, "rs": rs_line})
         out_dir = REPO / "target/compare-html"
         out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / f"tests-{'standalone' if args.standalone else 'embedded'}.json"
+        out = out_dir / f"tests-{'standalone' if args.standalone else 'embedded'}{'-xhtml' if args.xhtml else ''}.json"
         out.write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
         print(f"{len(cases) - len(diffs)} of {len(cases)} identical"
               f" (differences in {out.relative_to(REPO)})")
@@ -209,7 +218,7 @@ def main():
                           "ruby": ruby_line, "rs": rs_line})
     out_dir = REPO / "target/compare-html"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{'standalone' if args.standalone else 'embedded'}.json"
+    out = out_dir / f"{'standalone' if args.standalone else 'embedded'}{'-xhtml' if args.xhtml else ''}.json"
     out.write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
     print(f"{len(paths) - len(diffs)} of {len(paths)} identical"
           f" (differences in {out.relative_to(REPO)})")

@@ -11,7 +11,8 @@ const WEBFONTS: &str = "Open+Sans:300,300italic,400,400italic,600,600italic%7CNo
 
 pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
     let attr = |name: &str| html.doc_attr(name);
-    let br = "<br>";
+    let slash = html.slash;
+    let br = if html.xml { "<br/>" } else { "<br>" };
     let asset_uri_scheme = match attr("asset-uri-scheme").unwrap_or("https") {
         "" => String::new(),
         scheme => format!("{scheme}:"),
@@ -25,15 +26,20 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
     } else {
         format!(" lang=\"{}\"", attr("lang").unwrap_or("en"))
     };
-    result.push(format!("<html{lang}>"));
+    let xmlns = if html.xml {
+        " xmlns=\"http://www.w3.org/1999/xhtml\""
+    } else {
+        ""
+    };
+    result.push(format!("<html{xmlns}{lang}>"));
     result.push(format!(
-        "<head>\n<meta charset=\"{}\">\n<meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">",
+        "<head>\n<meta charset=\"{}\"{slash}>\n<meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\"{slash}>\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"{slash}>",
         attr("encoding").unwrap_or("UTF-8")
     ));
     let reproducible = attr("reproducible").is_some();
     if !reproducible {
         result.push(format!(
-            "<meta name=\"generator\" content=\"Asciidoctor {}\">",
+            "<meta name=\"generator\" content=\"Asciidoctor {}\"{slash}>",
             attr("asciidoctor-version").unwrap_or_default()
         ));
     }
@@ -45,7 +51,7 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
                 name
             };
             result.push(format!(
-                "<meta name=\"{meta}\" content=\"{}\">",
+                "<meta name=\"{meta}\" content=\"{}\"{slash}>",
                 escape(value)
             ));
         }
@@ -57,11 +63,13 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
             asciidoc_parser::subs::Edge::Text,
             asciidoc_parser::subs::Edge::Text,
         ));
-        result.push(format!("<meta name=\"author\" content=\"{authors}\">"));
+        result.push(format!(
+            "<meta name=\"author\" content=\"{authors}\"{slash}>"
+        ));
     }
     if let Some(copyright) = attr("copyright") {
         result.push(format!(
-            "<meta name=\"copyright\" content=\"{}\">",
+            "<meta name=\"copyright\" content=\"{}\"{slash}>",
             escape(copyright)
         ));
     }
@@ -76,7 +84,7 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
             (favicon.to_owned(), kind)
         };
         result.push(format!(
-            "<link rel=\"icon\" type=\"{kind}\" href=\"{href}\">"
+            "<link rel=\"icon\" type=\"{kind}\" href=\"{href}\"{slash}>"
         ));
     }
     result.push(format!("<title>{}</title>", doctitle(html, doc)));
@@ -89,13 +97,13 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
                     webfonts
                 };
                 result.push(format!(
-                    "<link rel=\"stylesheet\" href=\"{asset_uri_scheme}//fonts.googleapis.com/css?family={family}\">"
+                    "<link rel=\"stylesheet\" href=\"{asset_uri_scheme}//fonts.googleapis.com/css?family={family}\"{slash}>"
                 ));
             }
             if linkcss {
                 let dir = attr("stylesdir").unwrap_or_default();
                 result.push(format!(
-                    "<link rel=\"stylesheet\" href=\"{}\">",
+                    "<link rel=\"stylesheet\" href=\"{}\"{slash}>",
                     super::web_path("asciidoctor.css", dir)
                 ));
             } else {
@@ -116,7 +124,7 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
                 })
                 .flatten();
             if linkcss {
-                result.push(format!("<link rel=\"stylesheet\" href=\"{path}\">"));
+                result.push(format!("<link rel=\"stylesheet\" href=\"{path}\"{slash}>"));
             } else {
                 // empty when it can't be read, as Asciidoctor (which warns)
                 result.push(format!("<style>\n{}\n</style>", read.unwrap_or_default()));
@@ -135,7 +143,7 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
                 attr("stylesdir").unwrap_or_default(),
             ),
         };
-        result.push(format!("<link rel=\"stylesheet\" href=\"{href}\">"));
+        result.push(format!("<link rel=\"stylesheet\" href=\"{href}\"{slash}>"));
     }
     // filled once the content is converted: whether a block was highlighted
     let highlighter_head_index = result.len();
@@ -398,8 +406,8 @@ fn docinfo(html: &Html5, location: &str) -> Option<String> {
     let file = format!("docinfo{qualifier}{suffix}");
     let dir = std::path::Path::new(attr("docdir").unwrap_or("."))
         .join(attr("docinfodir").unwrap_or_default());
+    // `resolve_docinfo_subs`: the attributes by default
     let subs = attr("docinfosubs");
-    let substitute = subs.is_none_or(|s| s.split(',').any(|s| s.trim() == "attributes"));
     let read = |name: &str| -> Option<String> {
         let text = std::fs::read_to_string(dir.join(name)).ok()?;
         let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
@@ -408,10 +416,12 @@ fn docinfo(html: &Html5, location: &str) -> Option<String> {
             .map(str::trim_end)
             .collect::<Vec<_>>()
             .join("\n");
-        Some(if substitute {
-            html.header_attributes().substitute(&text)
-        } else {
-            text
+        Some(match subs {
+            None => html.header_attributes().substitute(&text),
+            Some(spec) if spec.split(',').map(str::trim).eq(["attributes"]) => {
+                html.header_attributes().substitute(&text)
+            }
+            Some(spec) => with_subs(html, &text, spec),
         })
     };
     let mut content = Vec::new();
@@ -424,4 +434,21 @@ fn docinfo(html: &Html5, location: &str) -> Option<String> {
         content.extend(read(&format!("{docname}-{file}")));
     }
     (!content.is_empty()).then(|| content.join("\n"))
+}
+
+/// `text` with the substitutions `spec` names (`apply_subs`): converted as the content of a
+/// passthrough block with these `subs`, which gives its content with them applied, in the
+/// attributes the header leaves.
+fn with_subs(html: &Html5, text: &str, spec: &str) -> String {
+    // a delimiter longer than any line of `+` in the text
+    let longest = text
+        .lines()
+        .filter(|l| !l.is_empty() && l.chars().all(|c| c == '+'))
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let delimiter = "+".repeat(longest.max(3) + 1);
+    let src = format!("[subs=\"{spec}\"]\n{delimiter}\n{text}\n{delimiter}\n");
+    let parse = asciidoc_parser::parse_document(&src, html.header_attributes());
+    super::convert(&parse, false)
 }

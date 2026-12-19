@@ -79,6 +79,8 @@ impl Attributes {
             ("backend-html5-doctype-article", ""),
             ("basebackend-html-doctype-article", ""),
             ("filetype", "html"),
+            // `update_backend_attributes`: `xml` for the `xhtml5` backend
+            ("htmlsyntax", "html"),
             ("filetype-html", ""),
             ("outfilesuffix", ".html"),
             ("safe-mode-name", "safe"),
