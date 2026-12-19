@@ -426,6 +426,20 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `text-center`, `text-right`, `text-justify`; for a paragraph also the theme's
   `role_<name>_text_align`), a list otherwise by `list_text_align`
   (`resolve_text_align_from_role`).
+* The index (`convert_index_section`, `IndexCatalog`): the index terms of the document
+  (`((term))`, `indexterm2:[term]`, and the concealed `(((primary,secondary,tertiary)))` and
+  `indexterm:[...]` with `see` (`>>`) and `see-also` (`&>`), which the model keeps as
+  `Inline::IndexTerms`) by category (their first letter, upper case; else `@`), sorted
+  ignoring ASCII case, each with its pages (`index-pagenum-sequence-style`: `page`, `range`),
+  `(see ...)` or `(see also ...)`, its subterms indented, its wrapped lines hanging; in
+  `index_columns` (2) columns `index_column_gap` apart, flowing from column to column and page
+  to page. An `[index]` section without terms is left out, as is its entry in the table of
+  contents. A term's page is the page its block starts on (Ruby's: the page of its line).
+  `crates/asciidoctor-pdf/fixtures/index` is identical to Ruby's.
+* `%unbreakable` blocks (admonitions, listings, examples, open blocks, quotes, sidebars,
+  stem blocks, tables) start on the next page when they fit on a page but not on what is left
+  of this one (`arrange_block`'s `keep_together`, measured by laying them out on a scratch
+  page).
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   in a table cell, a wrapped line that holds only a code span is as high as a line of the
   cell's font in Ruby, of the code font here (the 1 to 5 pt offsets of a few documents);
@@ -478,7 +492,6 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 * Not yet: remote images (`allow-uri-read`), background images of the running content and
   the page, front and back covers,
   icons of the `fi` and `mdi` sets, dashed and dotted borders, the
-  admonition details (frame and grid, icons), keeping blocks together,
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A.
 
 == Formatter and linter (after the PDF details)

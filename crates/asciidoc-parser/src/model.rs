@@ -291,6 +291,14 @@ pub enum Inline {
     },
     /// A visible index term (`((term))`), shown as its text.
     IndexTerm { inlines: Vec<Inline> },
+    /// A concealed index term (`(((primary,secondary)))`, `indexterm:[...]`), which shows
+    /// nothing: its terms (up to three), and the term it refers to (`see`, `>>`) or those it
+    /// also refers to (`see-also`, `&>`).
+    IndexTerms {
+        terms: Vec<String>,
+        see: Option<String>,
+        see_also: Vec<String>,
+    },
     /// A keyboard shortcut (`kbd:[Ctrl+T]`).
     Kbd {
         keys: Vec<String>,
@@ -1860,6 +1868,7 @@ impl Lowering<'_> {
                 AstInline::Break(token) => Some(Inline::Break {
                     location: Some(token_loc(token)),
                 }),
+                AstInline::Macro(m) if m.is_concealed_indexterm() => Some(concealed_indexterm(m)),
                 _ => None,
             };
             if let Some(node) = node {
@@ -2719,6 +2728,7 @@ fn one_line(mut values: Vec<Inline>) -> Vec<Inline> {
 fn for_each_text(values: &mut [Inline], f: &mut dyn FnMut(&mut String, &mut bool)) {
     for v in values {
         match v {
+            Inline::IndexTerms { .. } => {}
             Inline::Text { value, raw, .. } => f(value, raw),
             Inline::Span { inlines, .. }
             | Inline::Ref { inlines, .. }
@@ -2736,10 +2746,87 @@ fn for_each_text(values: &mut [Inline], f: &mut dyn FnMut(&mut String, &mut bool
     }
 }
 
+/// A concealed index term (`Substitutors#sub_macros`): `(((terms)))` with a `see` after ` >> `
+/// or `see-also` terms after ` &> `, its terms separated by commas (`split_simple_csv`);
+/// `indexterm:[terms]`, an attribute list when it has a `=` (its positional attributes the
+/// terms, `see`, `see-also` separated by commas).
+fn concealed_indexterm(m: &ast::InlineMacro) -> Inline {
+    let raw = m
+        .syntax()
+        .children_with_tokens()
+        .filter_map(SyntaxElement::into_token)
+        .find(|t| t.kind() == ATTRLIST)
+        .map(|t| t.text().to_owned())
+        .unwrap_or_default();
+    // `normalize_text`: on one line, without the blanks around it, `\]` unescaped
+    let text = raw
+        .lines()
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace("\\]", "]");
+    let text = text.trim();
+    let csv = |s: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut accum = String::new();
+        let mut quoted = false;
+        for c in s.chars() {
+            match c {
+                ',' if !quoted => out.push(std::mem::take(&mut accum).trim().to_owned()),
+                '"' if s.contains('"') => quoted = !quoted,
+                _ => accum.push(c),
+            }
+        }
+        if !s.is_empty() {
+            out.push(accum.trim().to_owned());
+        }
+        out
+    };
+    let concealed_marks = m.name().is_none();
+    let (mut see, mut see_also) = (None, Vec::new());
+    let terms = if concealed_marks {
+        let mut terms = text.to_owned();
+        if let Some((t, s)) = text.split_once(" >> ") {
+            terms = t.to_owned();
+            see = Some(s.to_owned());
+        } else if text.contains(" &> ") {
+            let mut parts = text.split(" &> ");
+            terms = parts.next().unwrap_or_default().to_owned();
+            see_also = parts.map(str::to_owned).collect();
+        }
+        csv(&terms)
+    } else if text.contains('=') {
+        let list = crate::attrlist::AttrList::parse(text);
+        let terms: Vec<String> = list
+            .positional
+            .iter()
+            .take(3)
+            .map_while(|t| t.clone())
+            .collect();
+        if terms.is_empty() {
+            vec![text.to_owned()]
+        } else {
+            see = list.get("see").map(str::to_owned);
+            if let Some(also) = list.get("see-also") {
+                see_also = also.split(',').map(|s| s.trim_start().to_owned()).collect();
+            }
+            terms
+        }
+    } else {
+        csv(text)
+    };
+    Inline::IndexTerms {
+        terms,
+        see,
+        see_also,
+    }
+}
+
 /// Takes the locations out of `values` (text that isn't in the source).
 fn strip_locations(values: &mut [Inline]) {
     for v in values {
         match v {
+            Inline::IndexTerms { .. } => {}
             Inline::Text { location, .. }
             | Inline::Kbd { location, .. }
             | Inline::Menu { location, .. }
@@ -2782,6 +2869,7 @@ fn strip_locations(values: &mut [Inline]) {
 fn relocate(values: &mut [Inline], to: Loc) {
     for v in values {
         match v {
+            Inline::IndexTerms { .. } => {}
             Inline::Text { location, .. }
             | Inline::Kbd { location, .. }
             | Inline::Menu { location, .. }
@@ -2862,6 +2950,7 @@ fn plain_text_of(values: &[Inline]) -> String {
     let mut out = String::new();
     for v in values {
         match v {
+            Inline::IndexTerms { .. } => {}
             Inline::Text { value, .. } => out.push_str(value),
             Inline::Span { inlines, .. }
             | Inline::Ref { inlines, .. }
@@ -3169,6 +3258,7 @@ fn holds_drop_line(value: &Inline) -> bool {
     let has = |s: &str| s.contains(DROP_LINE);
     match value {
         Inline::Text { value, .. } => has(value),
+        Inline::IndexTerms { .. } => false,
         Inline::Span {
             inlines, attrlist, ..
         } => any(inlines) || attrlist.as_deref().is_some_and(has),

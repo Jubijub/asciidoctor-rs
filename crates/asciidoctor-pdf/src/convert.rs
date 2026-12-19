@@ -18,6 +18,7 @@ use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Script, Style};
 use crate::theme::{Color, Theme, Value};
 use asciidoctor::html5::ruby_to_i;
 
+mod index;
 mod running;
 
 /// How to convert a document to PDF.
@@ -117,6 +118,9 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         float_box: None,
         unnormalized: false,
         measuring: false,
+        index: Vec::new(),
+        block_pages: Default::default(),
+        column_flow: None,
         at: 0,
         pinned: false,
         after_text: false,
@@ -217,6 +221,12 @@ struct Layout<'a> {
     unnormalized: bool,
     /// Whether a block is being laid out only to measure it (`dry_run`).
     measuring: bool,
+    /// The index terms of the document, in order (`IndexCatalog`).
+    index: Vec<index::Occurrence>,
+    /// The page each block starts on, by where it starts in the source.
+    block_pages: std::collections::HashMap<usize, usize>,
+    /// The columns the content flows into (the index's).
+    column_flow: Option<index::ColumnFlow>,
     /// Where the block being converted starts: the document attributes there are those the
     /// conversion has played back (`icons` set in the body).
     at: usize,
@@ -495,10 +505,27 @@ impl Layout<'_> {
     }
 
     fn at_page_top(&self) -> bool {
-        self.y <= self.margin[0] + 0.01
+        let top = self.column_flow.map_or(self.margin[0], |f| f.top);
+        self.y <= top + 0.01
     }
 
+    /// The next page, or in a column flow the next column (`ColumnBox#move_past_bottom`).
     fn new_page(&mut self) {
+        if let Some(flow) = &mut self.column_flow {
+            flow.bottom = flow.bottom.max(self.y);
+            // what is indented in a column is as indented in the next
+            let offset = self.x - (flow.left + flow.index as f32 * (flow.width + flow.gap));
+            if flow.index + 1 < flow.count {
+                flow.index += 1;
+                self.x = flow.left + flow.index as f32 * (flow.width + flow.gap) + offset;
+                self.y = flow.top;
+                return;
+            }
+            flow.index = 0;
+            flow.top = self.margin[0];
+            flow.bottom = self.margin[0];
+            self.x = flow.left + offset;
+        }
         self.pages.advance();
         self.y = self.margin[0];
     }
@@ -530,9 +557,13 @@ impl Layout<'_> {
     /// padding of the box it ends: `pad_box`'s `bottom_gutter`).
     fn draw_text_above(&mut self, laid: &Laid, x: f32, gutter: f32) {
         let last = laid.lines.len().saturating_sub(1);
+        let mut x = x;
         for k in 0..laid.lines.len() {
             let (h, fit) = (laid.lines[k].height, laid.lines[k].fit);
+            // the next column of a column flow is further right
+            let column = self.x;
             self.ensure(if k == last { fit + gutter } else { fit });
+            x += self.x - column;
             self.pages.draw_line(laid, k, x, self.y);
             self.y += h;
         }
@@ -634,6 +665,7 @@ impl Layout<'_> {
             }
         }
         collect_titles(&doc.blocks, &mut self.titles);
+        index::collect(&doc.blocks, &mut self.index);
         collect_title_ids(&doc.blocks, &mut self.title_ids);
         let has_sections = doc.blocks.iter().any(|b| b.name == "section");
         let placement = self.toc_placement();
@@ -645,6 +677,9 @@ impl Layout<'_> {
         if book || self.title_page {
             self.body_start = self.pages.cursor;
         }
+        // the page numbers, for the index (again once the body is laid out, for a table of
+        // contents further down)
+        self.front = self.front_matter();
         // the first paragraph of the preamble is a lead (`convert_preamble`)
         let first_section = doc.blocks.iter().position(|b| b.name == "section");
         let has_title = doc.header.as_ref().is_some_and(|h| !h.title.is_empty());
@@ -940,7 +975,9 @@ impl Layout<'_> {
         let mut entries = Vec::new();
         toc_entries(blocks, levels, &mut entries);
         for (section, level) in entries {
-            if self.demoted_abstract(section) {
+            if self.demoted_abstract(section)
+                || (section.metadata.attr("sectname") == Some("index") && self.index.is_empty())
+            {
                 continue;
             }
             let title = self.section_title(section, &base, false);
@@ -1364,6 +1401,13 @@ impl Layout<'_> {
         {
             self.new_page();
         }
+        if !self.measuring
+            && let Some(location) = block.location
+        {
+            self.block_pages
+                .entry(location.0)
+                .or_insert(self.pages.cursor);
+        }
         self.record_dests(block);
         match block.name.as_str() {
             "section" if self.demoted_abstract(block) => self.abstract_block(block),
@@ -1607,6 +1651,12 @@ impl Layout<'_> {
     }
 
     fn section(&mut self, block: &Block) {
+        // the index (`convert_section`): left out when there are no index terms, else its
+        // categories in place of its blocks
+        let index = block.metadata.attr("sectname") == Some("index");
+        if index && self.index.is_empty() {
+            return;
+        }
         let level = block.level.unwrap_or(1);
         let book = self.parse.doctype == "book";
         if book && level <= 1 && !self.at_page_top() {
@@ -1614,7 +1664,9 @@ impl Layout<'_> {
             self.new_page();
         }
         self.heading(block, level);
-        if let Content::Blocks(blocks) = &block.content {
+        if index {
+            self.index_section();
+        } else if let Content::Blocks(blocks) = &block.content {
             self.blocks_in(blocks, true, None);
         }
     }
@@ -4528,6 +4580,8 @@ impl Layout<'_> {
     fn inline(&mut self, rich: &mut Rich, inline: &Inline, style: &Style, base: &Base) {
         let styled = |s: &Style| (s != &Style::default()).then(|| s.clone());
         match inline {
+            // a concealed index term shows nothing (the index gathers it beforehand)
+            Inline::IndexTerms { .. } => {}
             Inline::Text {
                 value, raw: true, ..
             } if markup(&asciidoc_parser::subs::unmark(value)).is_some() => {

@@ -1,0 +1,106 @@
+= Index Test
+:doctype: book
+
+== Chapter 1
+
+Paragraph 0 about ((mango)) and indexterm2:[Elder] with a hidden (((fruit,orange))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 1 about ((watermelon)) and indexterm2:[Banana] with a hidden (((fruit,cherry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 2 about ((tangerine)) and indexterm2:[date] with a hidden (((fruit,nectarine))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 3 about ((ugli)) and indexterm2:[Banana] with a hidden (((fruit,strawberry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 4 about ((grape)) and indexterm2:[Banana] with a hidden (((fruit,cherry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 5 about ((papaya)) and indexterm2:[cherry] with a hidden (((fruit,honeydew))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 6 about ((cherry)) and indexterm2:[tangerine] with a hidden (((fruit,papaya))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 7 about ((Banana)) and indexterm2:[ugli] with a hidden (((fruit,date))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 8 about ((honeydew)) and indexterm2:[watermelon] with a hidden (((fruit,ugli))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 9 about ((Banana)) and indexterm2:[ugli] with a hidden (((fruit,orange))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 10 about ((Banana)) and indexterm2:[honeydew] with a hidden (((fruit,tangerine))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 11 about ((Elder)) and indexterm2:[lemon] with a hidden (((fruit,papaya))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 12 about ((Elder)) and indexterm2:[tangerine] with a hidden (((fruit,date))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 13 about ((ugli)) and indexterm2:[lemon] with a hidden (((fruit,tangerine))) term and (((Cats,Big cats,Lions))) here.
+
+
+A see reference (((Tigers >> Cats))) and see also (((Plants &> fruit &> vegetables))).
+
+== Chapter 2
+
+Paragraph 0 about ((yam)) and indexterm2:[fig] with a hidden (((fruit,date))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 1 about ((ugli)) and indexterm2:[watermelon] with a hidden (((fruit,grape))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 2 about ((nectarine)) and indexterm2:[date] with a hidden (((fruit,tangerine))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 3 about ((zucchini)) and indexterm2:[cherry] with a hidden (((fruit,ugli))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 4 about ((Banana)) and indexterm2:[vanilla] with a hidden (((fruit,grape))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 5 about ((raspberry)) and indexterm2:[yam] with a hidden (((fruit,tangerine))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 6 about ((papaya)) and indexterm2:[blueberry] with a hidden (((fruit,mango))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 7 about ((quince)) and indexterm2:[ugli] with a hidden (((fruit,nectarine))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 8 about ((lemon)) and indexterm2:[honeydew] with a hidden (((fruit,cantaloupe))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 9 about ((fig)) and indexterm2:[zucchini] with a hidden (((fruit,blueberry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 10 about ((honeydew)) and indexterm2:[cherry] with a hidden (((fruit,ugli))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 11 about ((lemon)) and indexterm2:[strawberry] with a hidden (((fruit,raspberry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 12 about ((mango)) and indexterm2:[apricot] with a hidden (((fruit,quince))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 13 about ((lemon)) and indexterm2:[vanilla] with a hidden (((fruit,cherry))) term and (((Cats,Big cats,Lions))) here.
+
+
+A see reference (((Tigers >> Cats))) and see also (((Plants &> fruit &> vegetables))).
+
+== Chapter 3
+
+Paragraph 0 about ((date)) and indexterm2:[strawberry] with a hidden (((fruit,papaya))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 1 about ((fig)) and indexterm2:[blueberry] with a hidden (((fruit,mango))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 2 about ((Elder)) and indexterm2:[raspberry] with a hidden (((fruit,papaya))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 3 about ((Banana)) and indexterm2:[yam] with a hidden (((fruit,cherry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 4 about ((blueberry)) and indexterm2:[tangerine] with a hidden (((fruit,ugli))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 5 about ((cantaloupe)) and indexterm2:[mango] with a hidden (((fruit,zucchini))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 6 about ((nectarine)) and indexterm2:[vanilla] with a hidden (((fruit,raspberry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 7 about ((ugli)) and indexterm2:[cantaloupe] with a hidden (((fruit,quince))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 8 about ((cherry)) and indexterm2:[kiwi] with a hidden (((fruit,raspberry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 9 about ((zucchini)) and indexterm2:[yam] with a hidden (((fruit,cherry))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 10 about ((Banana)) and indexterm2:[apricot] with a hidden (((fruit,zucchini))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 11 about ((lemon)) and indexterm2:[watermelon] with a hidden (((fruit,ugli))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 12 about ((yam)) and indexterm2:[quince] with a hidden (((fruit,lemon))) term and (((Cats,Big cats,Lions))) here.
+
+Paragraph 13 about ((zucchini)) and indexterm2:[orange] with a hidden (((fruit,yam))) term and (((Cats,Big cats,Lions))) here.
+
+
+A see reference (((Tigers >> Cats))) and see also (((Plants &> fruit &> vegetables))).
+
+A symbol ((#hashtag)) and ((42)) number.
+
+[index]
+== Index

@@ -410,7 +410,7 @@ impl Serializer<'_, '_> {
                 let text = format!("[{}]", reftext.as_ref().unwrap_or(id));
                 push_text(out, self.text(&text, *location));
             }
-            Inline::Anchor { .. } | Inline::Break { .. } => {}
+            Inline::Anchor { .. } | Inline::Break { .. } | Inline::IndexTerms { .. } => {}
             Inline::Callout {
                 number, location, ..
             } => push_text(out, self.text(&format!("<{number}>"), *location)),

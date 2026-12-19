@@ -2402,6 +2402,8 @@ impl Html5<'_> {
 
     fn inline(&self, out: &mut String, inline: &Inline) {
         match inline {
+            // a concealed index term shows nothing
+            Inline::IndexTerms { .. } => {}
             Inline::Text { value, raw, .. } => {
                 if *raw {
                     out.push_str(&asciidoc_parser::subs::unmark(value));
