@@ -85,6 +85,116 @@ impl Op {
     }
 }
 
+/// Whether image data is an SVG document.
+pub fn is_svg(data: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
+    head.contains("<svg")
+}
+
+/// An SVG document parsed with usvg, its text set in the system's fonts (and those usvg finds),
+/// its relative references resolved from `dir`.
+pub fn svg_tree(data: &[u8], dir: Option<&std::path::Path>) -> Option<usvg::Tree> {
+    static FONTS: std::sync::OnceLock<std::sync::Arc<usvg::fontdb::Database>> =
+        std::sync::OnceLock::new();
+    let fontdb = FONTS
+        .get_or_init(|| {
+            let mut db = usvg::fontdb::Database::new();
+            db.load_system_fonts();
+            std::sync::Arc::new(db)
+        })
+        .clone();
+    let options = usvg::Options {
+        resources_dir: dir.map(std::path::Path::to_owned),
+        fontdb,
+        ..Default::default()
+    };
+    usvg::Tree::from_data(data, &options).ok()
+}
+
+/// The size of an SVG document in points as prawn-svg's `DocumentSizing` gives it: its `width`
+/// and `height` (a pixel is a point; `%` of the container), the other from the ratio of its
+/// `viewBox`, the container's when neither is given (its width with a `viewBox`, its whole size
+/// without); then scaled to `requested` width, if given.
+pub fn svg_size(
+    data: &[u8],
+    container: (f32, f32),
+    requested: Option<f32>,
+) -> Option<(f32, f32, bool)> {
+    let text = String::from_utf8_lossy(data);
+    let start = text.find("<svg")?;
+    let end = start + text[start..].find('>')?;
+    let tag = &text[start + 4..end];
+    let attr = |name: &str| -> Option<String> {
+        let mut rest = tag;
+        while let Some(k) = rest.find(name) {
+            let before = rest[..k].chars().last();
+            let after = rest[k + name.len()..].trim_start();
+            if before.is_none_or(char::is_whitespace) && after.starts_with('=') {
+                let value = after[1..].trim_start();
+                let quote = value.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    let value = &value[1..];
+                    return value.find(quote).map(|e| value[..e].to_owned());
+                }
+            }
+            rest = &rest[k + name.len()..];
+        }
+        None
+    };
+    let length = |value: &str, axis: f32| -> Option<f32> {
+        let value = value.trim();
+        if let Some(pc) = value.strip_suffix('%') {
+            return pc.trim().parse::<f32>().ok().map(|p| p / 100.0 * axis);
+        }
+        let digits = value
+            .find(|c: char| c.is_ascii_alphabetic())
+            .unwrap_or(value.len());
+        let n: f32 = value[..digits].parse().ok()?;
+        Some(match &value[digits..].to_ascii_lowercase()[..] {
+            "em" | "rem" => n * 16.0,
+            "ex" => n * 8.0,
+            "pc" => n * 12.0,
+            "in" => n * 72.0,
+            "cm" => n * 10.0 * (72.0 / 25.4),
+            "mm" => n * (72.0 / 25.4),
+            _ => n,
+        })
+    };
+    let (cw, ch) = container;
+    let has_width = attr("width").is_some();
+    let mut w = attr("width").and_then(|v| length(&v, cw));
+    let mut h = attr("height").and_then(|v| length(&v, ch));
+    let view_box: Option<Vec<f32>> = attr("viewBox").map(|v| {
+        v.split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse().ok())
+            .collect()
+    });
+    match view_box.as_deref() {
+        Some([_, _, vw, vh]) if *vw > 0.0 && *vh > 0.0 => {
+            if w.is_none() && h.is_none() {
+                w = Some(cw);
+            }
+            if w.is_none() {
+                w = h.map(|h| h * vw / vh);
+            }
+            if h.is_none() {
+                h = w.map(|w| w * vh / vw);
+            }
+        }
+        _ => {
+            w = w.or(Some(cw));
+            h = h.or(Some(ch));
+        }
+    }
+    let (mut w, mut h) = (w?, h?);
+    if let Some(requested) = requested.filter(|&r| r > 0.0 && w > 0.0) {
+        h *= requested / w;
+        w = requested;
+    }
+    (w > 0.0 && h > 0.0).then_some((w, h, has_width))
+}
+
 /// The size in pixels of a raster image krilla can read, if it is one.
 pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     load_image(data).map(|image| image.size())
@@ -189,6 +299,32 @@ impl Pages {
                 continue;
             }
             let rx = x + run.x;
+            // an inline image in place of its placeholder (`InlineImageRenderer`): centred in
+            // the run, at the bottom of the line when it made it higher, else in its middle
+            if let Some(image) = &run.brush.image {
+                let top = if image.tall {
+                    baseline + image.descender - image.height
+                } else {
+                    baseline - run.ascent + (run.ascent + run.descent - image.height) / 2.0
+                };
+                self.push(Op::Image {
+                    x: rx + (run.width - image.width) / 2.0,
+                    y: top,
+                    w: image.width,
+                    h: image.height,
+                    data: image.data.clone(),
+                });
+                if let Some(uri) = &run.brush.link {
+                    self.push(Op::Link {
+                        x: rx,
+                        y: top,
+                        w: run.width,
+                        h: image.height,
+                        uri: uri.clone(),
+                    });
+                }
+                continue;
+            }
             if run.underline || run.strikethrough {
                 let thickness = (run.size / 18.0).max(0.5);
                 let y = if run.underline {
@@ -359,6 +495,18 @@ impl Pages {
                             }));
                             surface.draw_path(&path);
                             surface.set_stroke(None);
+                        }
+                        Op::Image { x, y, w, h, data } if is_svg(data) => {
+                            use krilla_svg::SurfaceExt;
+                            let (Some(tree), Some(size)) =
+                                (svg_tree(data, None), krilla::geom::Size::from_wh(*w, *h))
+                            else {
+                                continue;
+                            };
+                            surface
+                                .push_transform(&krilla::geom::Transform::from_translate(*x, *y));
+                            surface.draw_svg(&tree, size, krilla_svg::SvgSettings::default());
+                            surface.pop();
                         }
                         Op::Image { x, y, w, h, data } => {
                             let (Some(image), Some(size)) =

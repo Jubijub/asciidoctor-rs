@@ -218,6 +218,19 @@ struct Layout<'a> {
     float_box: Option<FloatBox>,
 }
 
+/// The character an inline image takes the place of (Prawn's U+2063), spaced to the image's
+/// width: a private use character, which the shaper doesn't drop as it drops U+2063.
+const IMAGE_PLACEHOLDER: &str = "\u{F8FF}";
+
+/// The width an image is given explicitly (`resolve_explicit_width`).
+#[derive(Clone, Copy)]
+enum ExplicitWidth {
+    /// In points.
+    Pt(f32),
+    /// A scale of the image's own width (`iw`, `scale`).
+    Scale(f32),
+}
+
 /// A section, for the outline and the table of contents.
 struct SectionEntry {
     level: usize,
@@ -2419,21 +2432,95 @@ impl Layout<'_> {
 
     /// The size of a block image (`convert_image`): its width from `pdfwidth`, `scaledwidth`,
     /// `width` (in pixels) or its own (at 96 dpi), at most the available width.
-    fn image_dimensions(&self, block: &Block, (px_w, px_h): (u32, u32)) -> (f32, f32) {
-        let ratio = px_h as f32 / px_w.max(1) as f32;
-        let width = self
-            .measure(block.metadata.attr("pdfwidth"))
-            .or_else(|| self.measure(block.metadata.attr("scaledwidth")))
-            .or_else(|| {
-                block
-                    .metadata
-                    .attr("width")
-                    .and_then(|w| w.trim_end_matches("px").parse::<f32>().ok())
-                    .map(|w| w * 0.75)
-            })
-            .unwrap_or(px_w as f32 * 0.75)
-            .min(self.width);
-        (width, width * ratio)
+    /// The width an image is given (`resolve_explicit_width`): `pdfwidth` (`%` of `bounds`,
+    /// `iw` a scale of its own width, `vw` of the page's), `scale`, `scaledwidth`, the theme's
+    /// `image_width`, else `width` (pixels, or `%`; at most `bounds`).
+    fn explicit_width(&self, block: &Block, bounds: f32) -> Option<ExplicitWidth> {
+        let attr = |n: &str| block.metadata.attr(n);
+        let pct = |v: &str| {
+            v.strip_suffix('%')
+                .and_then(|p| p.trim().parse::<f32>().ok())
+        };
+        let lead = |v: &str| -> f32 {
+            let end = v
+                .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+                .unwrap_or(v.len());
+            v[..end].parse().unwrap_or(0.0)
+        };
+        if let Some(w) = attr("pdfwidth") {
+            return Some(if let Some(p) = pct(w) {
+                ExplicitWidth::Pt(p / 100.0 * bounds)
+            } else if let Some(iw) = w.strip_suffix("iw") {
+                ExplicitWidth::Scale(lead(iw) / 100.0)
+            } else if let Some(vw) = w.strip_suffix("vw") {
+                ExplicitWidth::Pt(self.pages.width * lead(vw) / 100.0)
+            } else {
+                ExplicitWidth::Pt(self.measure(Some(w)).unwrap_or(0.0))
+            });
+        }
+        if let Some(scale) = attr("scale") {
+            return Some(ExplicitWidth::Scale(lead(scale) / 100.0));
+        }
+        if let Some(w) = attr("scaledwidth") {
+            return Some(match pct(w) {
+                Some(p) => ExplicitWidth::Pt(p / 100.0 * bounds),
+                None => ExplicitWidth::Pt(self.measure(Some(w)).unwrap_or(0.0)),
+            });
+        }
+        if let Some(w) = self.theme.get("image_width") {
+            return Some(match w {
+                Value::Str(v) if v.ends_with('%') => {
+                    ExplicitWidth::Pt(pct(v).unwrap_or(100.0) / 100.0 * bounds)
+                }
+                Value::Str(v) if v.ends_with("vw") => {
+                    ExplicitWidth::Pt(self.pages.width * lead(v) / 100.0)
+                }
+                Value::Str(v) => ExplicitWidth::Pt(self.measure(Some(v)).unwrap_or(0.0)),
+                v => ExplicitWidth::Pt(v.as_f64().unwrap_or(0.0) as f32),
+            });
+        }
+        let w = attr("width")?;
+        let width = match pct(w) {
+            Some(p) => p / 100.0 * bounds,
+            None if !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()) => {
+                w.parse::<f32>().ok()? * 0.75
+            }
+            None => return None,
+        };
+        Some(ExplicitWidth::Pt(width.min(bounds)))
+    }
+
+    /// The size an image is drawn at (`convert_image`) in a column `available` wide: a raster
+    /// image at its explicit width, else its own (pixels at 96 dpi) within the column; an SVG
+    /// as prawn-svg sizes it, to its explicit width or scaled, within the column when it gives
+    /// its width.
+    fn image_size(&self, block: &Block, data: &[u8], available: f32) -> Option<(f32, f32)> {
+        let explicit = self.explicit_width(block, available);
+        if crate::page::is_svg(data) {
+            let requested = match explicit {
+                Some(ExplicitWidth::Pt(w)) => Some(w),
+                _ => None,
+            };
+            let container = (available, self.bottom() - self.margin[0]);
+            let (mut w, mut h, has_width) = crate::page::svg_size(data, container, requested)?;
+            if let Some(ExplicitWidth::Scale(scale)) = explicit {
+                let to = (w * scale).min(available);
+                h *= to / w;
+                w = to;
+            } else if requested.is_none() && has_width && w > available {
+                h *= available / w;
+                w = available;
+            }
+            return Some((w, h));
+        }
+        let (px_w, px_h) = crate::page::image_size(data)?;
+        let actual = px_w as f32 * 0.75;
+        let width = match explicit {
+            Some(ExplicitWidth::Pt(w)) => w,
+            Some(ExplicitWidth::Scale(scale)) => actual * scale,
+            None => available.min(actual),
+        };
+        Some((width, width * px_h as f32 / px_w.max(1) as f32))
     }
 
     /// What of `blocks` must fit on a page with the caption of the block they are in
@@ -2445,9 +2532,9 @@ impl Layout<'_> {
             return line;
         };
         let target = first.target.as_deref().unwrap_or_default();
-        let Some(size) = self
+        let Some((_, image_height)) = self
             .read_image(target, first.metadata.attr("imagesdir"))
-            .and_then(|d| crate::page::image_size(&d))
+            .and_then(|d| self.image_size(first, &d, self.width))
         else {
             return line;
         };
@@ -2456,7 +2543,7 @@ impl Layout<'_> {
         } else {
             0.0
         };
-        let height = self.image_dimensions(first, size).1 + caption;
+        let height = image_height + caption;
         // one taller than a page is shrunk to what is left of it
         if height > self.bottom() - self.margin[0] {
             line
@@ -2468,8 +2555,10 @@ impl Layout<'_> {
     fn image(&mut self, block: &Block) {
         let target = block.target.as_deref().unwrap_or_default();
         let data = self.read_image(target, block.metadata.attr("imagesdir"));
-        let size = data.as_ref().and_then(|d| crate::page::image_size(d));
-        let (Some(data), Some((px_w, px_h))) = (data, size) else {
+        let size = data
+            .as_ref()
+            .and_then(|d| self.image_size(block, d, self.width));
+        let (Some(data), Some((width, height))) = (data, size) else {
             // an image that can't be read (or isn't raster) shows its alt text and its target
             // (`on_image_error`: `image_alt_content`, by default
             // `%{link}[%{alt}]%{/link} | <em>%{target}</em>`)
@@ -2516,7 +2605,7 @@ impl Layout<'_> {
             self.margin_bottom(self.block_margin());
             return;
         };
-        let (mut width, mut height) = self.image_dimensions(block, (px_w, px_h));
+        let (mut width, mut height) = (width, height);
         let ratio = height / width.max(0.001);
         // the image and its caption (`convert_image`): on the next page unless they fit, and
         // no taller than a page
@@ -2993,6 +3082,127 @@ impl Layout<'_> {
             Some("line-through") => s.strikethrough = true,
             _ => {}
         }
+    }
+
+    /// An inline image (`convert_inline_image`, `InlineImageArranger`): its width (an
+    /// explicit one, `%` of the column, a scale of its own; else its own, within the column),
+    /// its height (within the page, a line's with `fit=line`), and whether it makes its line
+    /// higher (more than 1.5 times its font's height: then the font size that gives the line
+    /// that height); with the size its placeholder takes and the character spacing that makes
+    /// it as wide as the image. `None` when it can't be read.
+    fn inline_image(
+        &mut self,
+        target: &str,
+        attributes: &std::collections::BTreeMap<String, String>,
+        style: &Style,
+        base: &Base,
+    ) -> Option<(text::InlineImage, f32, f32)> {
+        let data = self.read_image(target, attributes.get("imagesdir").map(String::as_str))?;
+        let svg = crate::page::is_svg(&data);
+        let available = self.width;
+        let page_height = self.bottom() - self.margin[0];
+        let intrinsic = |data: &[u8], requested: Option<f32>| -> Option<(f32, f32)> {
+            if svg {
+                crate::page::svg_size(data, (available, page_height), requested)
+                    .map(|(w, h, _)| (w, h))
+            } else {
+                crate::page::image_size(data).map(|(w, h)| (w as f32 * 0.75, h as f32 * 0.75))
+            }
+        };
+        let (own_w, own_h) = intrinsic(&data, None)?;
+        let attr = |n: &str| attributes.get(n).map(String::as_str);
+        let pct = |v: &str| {
+            v.strip_suffix('%')
+                .and_then(|p| p.trim().parse::<f32>().ok())
+        };
+        let lead = |v: &str| -> f32 {
+            let end = v
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(v.len());
+            v[..end].parse().unwrap_or(0.0)
+        };
+        // `resolve_explicit_width` without bounds, then the arranger's `image_width`
+        let explicit = if let Some(w) = attr("pdfwidth") {
+            if let Some(p) = pct(w) {
+                Some(p / 100.0 * available)
+            } else if let Some(iw) = w.strip_suffix("iw") {
+                Some(own_w * lead(iw) / 100.0)
+            } else {
+                Some(self.measure(Some(w)).unwrap_or_else(|| lead(w)))
+            }
+        } else if let Some(scale) = attr("scale") {
+            Some(own_w * lead(scale) / 100.0)
+        } else if let Some(w) = attr("scaledwidth") {
+            Some(match pct(w) {
+                Some(p) => p / 100.0 * available,
+                None => self.measure(Some(w)).unwrap_or(0.0),
+            })
+        } else if let Some(w) = attr("width") {
+            match pct(w) {
+                Some(p) => Some(p / 100.0 * available),
+                None if !w.is_empty() && w.chars().all(|c| c.is_ascii_digit()) => {
+                    w.parse::<f32>().ok().map(|w| w * 0.75)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let mut width = explicit.unwrap_or(own_w).min(available);
+        // the font of the line
+        let mut font = base.clone();
+        if let Some(size) = style.size {
+            font.size = size;
+        }
+        if let Some(family) = &style.family {
+            font.family = family.clone();
+        }
+        font.line_height = 1.0;
+        font.normalize = false;
+        let probe = self.lay_out(&Rich::plain("x"), &font, f32::MAX);
+        let (font_height, descender) = probe
+            .lines
+            .first()
+            .map_or((font.size * 1.2, font.size * 0.2), |l| {
+                (l.height, l.fit - l.baseline)
+            });
+        let max_height = if attr("fit") == Some("line") {
+            font_height.min(page_height)
+        } else {
+            page_height
+        };
+        let mut height = if svg {
+            intrinsic(&data, Some(width)).map_or(own_h, |(_, h)| h)
+        } else {
+            width * own_h / own_w.max(0.001)
+        };
+        if height > max_height {
+            width *= max_height / height;
+            height = max_height;
+        }
+        let tall = height > font_height * 1.5;
+        let size = if tall {
+            height * font.size / font_height
+        } else {
+            font.size
+        };
+        // the placeholder takes the image's width (Prawn measures its U+2063 as nothing): the
+        // character spacing makes up for the width of ours
+        let mut sized = font.clone();
+        sized.size = size;
+        let placeholder = self.lay_out(&Rich::plain(IMAGE_PLACEHOLDER), &sized, f32::MAX);
+        let drawn = placeholder
+            .lines
+            .first()
+            .map_or(0.0, |l| l.runs.iter().map(|r| r.width).sum::<f32>());
+        let image = text::InlineImage {
+            data: Rc::new(data),
+            width,
+            height,
+            tall,
+            descender,
+        };
+        Some((image, size, width - drawn))
     }
 
     /// The box drawn behind a key, a button, a code span, a link or a highlight
@@ -4168,7 +4378,23 @@ impl Layout<'_> {
                     }
                 }
             }
-            Inline::Image { alt: inlines, .. } => {
+            Inline::Image {
+                target,
+                attributes,
+                alt: inlines,
+                ..
+            } => {
+                if let Some(image) = self.inline_image(target, attributes, style, base) {
+                    let mut s = style.clone();
+                    if let Some(link) = attributes.get("link") {
+                        s.link = Some(Rc::from(link.as_str()));
+                    }
+                    s.size = Some(image.1);
+                    s.spacing = Some(image.2);
+                    s.image = Some(Rc::new(image.0));
+                    rich.push(IMAGE_PLACEHOLDER, Some(s));
+                    return;
+                }
                 rich.push("[", styled(style));
                 self.inlines(rich, inlines, style, base);
                 rich.push("]", styled(style));

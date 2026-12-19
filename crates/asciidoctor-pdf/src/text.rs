@@ -129,6 +129,22 @@ pub struct Brush {
     pub link: Option<Rc<str>>,
     pub script: Option<Script>,
     pub boxed: Option<Rc<TextBox>>,
+    /// The inline image drawn in place of the text.
+    pub image: Option<Rc<InlineImage>>,
+}
+
+/// An inline image (`InlineImageArranger`): drawn in place of a placeholder character as wide
+/// as it; one more than 1.5 times as high as its line's font makes the line as high as itself,
+/// its descender the font's, and sits on that descender, else it is centred in the line.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InlineImage {
+    pub data: Rc<Vec<u8>>,
+    pub width: f32,
+    pub height: f32,
+    /// Whether it makes the line higher.
+    pub tall: bool,
+    /// The descender of the line's font (for a tall image).
+    pub descender: f32,
 }
 
 /// A box drawn behind a fragment of text (`TextBackgroundAndBorderRenderer`: a key, a
@@ -166,6 +182,10 @@ pub struct Style {
     pub joined: bool,
     /// The box drawn behind it (a key, a highlight).
     pub boxed: Option<Rc<TextBox>>,
+    /// The image drawn in its place (an inline image's placeholder).
+    pub image: Option<Rc<InlineImage>>,
+    /// Room added after each of its characters (Prawn's character spacing).
+    pub spacing: Option<f32>,
 }
 
 /// Text with styled ranges.
@@ -603,6 +623,7 @@ fn lay_out_once(
         link: None,
         script: None,
         boxed: None,
+        image: None,
     }));
     builder.push_default(StyleProperty::FontWeight(FontWeight::new(if base.bold {
         700.0
@@ -637,6 +658,7 @@ fn lay_out_once(
             || style.link.is_some()
             || style.script.is_some()
             || style.boxed.is_some()
+            || style.image.is_some()
         {
             builder.push(
                 StyleProperty::Brush(Brush {
@@ -644,6 +666,7 @@ fn lay_out_once(
                     link: style.link.clone(),
                     script: style.script,
                     boxed: style.boxed.clone(),
+                    image: style.image.clone(),
                 }),
                 range.clone(),
             );
@@ -663,6 +686,9 @@ fn lay_out_once(
                 }),
                 range.clone(),
             );
+        }
+        if let Some(spacing) = style.spacing {
+            builder.push(StyleProperty::LetterSpacing(spacing), range.clone());
         }
         if style.underline {
             builder.push(StyleProperty::Underline(true), range.clone());
@@ -851,6 +877,15 @@ fn lay_out_once(
                 None => 0.0,
             };
             if k >= counted {
+                continue;
+            }
+            // a tall image: as high as itself, its descender the font's
+            if let Some(image) = run.brush.image.as_ref().filter(|i| i.tall) {
+                ascent = ascent.max(image.height - image.descender);
+                if image.height > height {
+                    height = image.height;
+                    gap = 0.0;
+                }
                 continue;
             }
             ascent = ascent.max(m.ascender * run.size);

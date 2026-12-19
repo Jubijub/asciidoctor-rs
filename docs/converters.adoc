@@ -447,13 +447,23 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   known, with dot leaders and links; the PDF outline has the sections; cross references are
   internal links to their target, with its title when they have no text. Page numbers start at
   the body (after the title page and the table of contents of a book).
-* Images: block images that are PNG, JPEG, GIF or WebP files (`imagesdir`, from the document's
-  directory), sized by `pdfwidth`, `scaledwidth` or `width` (pixels at 96 dpi), else their own
-  size, within the column and the page, aligned (`align`, `image_align`), with their caption
-  below. Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
+* Images: block images that are PNG, JPEG, GIF, WebP or SVG files (`imagesdir`, from the
+  document's directory), sized as `resolve_explicit_width` says (`pdfwidth` in points, `%`,
+  `iw`, `vw`; `scale`; `scaledwidth`; the theme's `image_width`; `width` in pixels at 96 dpi
+  or `%`), else their own size (a raster image within the column), within the page, aligned
+  (`align`, `image_align`), with their caption below. An SVG is sized as prawn-svg's
+  `DocumentSizing` does (a pixel is a point; without `width` and `height`, a `viewBox` takes
+  the column's width; within the column when it gives its `width`) and drawn with krilla-svg
+  (usvg; its text in the system's fonts). Inline images (`InlineImageArranger`): as wide as
+  their explicit width (`%` of the column) or their own, within the column and the page (a
+  line's height with `fit=line`); one more than 1.5 times as high as the line's font makes the
+  line as high as itself and sits on the font's descender, else it is centred in the line.
+  Each takes the place of a private use character spaced to its width (Prawn's U+2063 spaced
+  so), which breaks lines as Prawn does. `crates/asciidoctor-pdf/fixtures/images` has block and
+  inline images, identical to Ruby's in positions and, rendered, in looks. Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Not yet: SVG and remote images, inline images, images in the running content,
+* Not yet: remote images (`allow-uri-read`) and `data:` URIs, images in the running content,
   icons of the `fi` and `mdi` sets, the table and
   admonition details (frame and grid, icons), keeping blocks together,
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A.

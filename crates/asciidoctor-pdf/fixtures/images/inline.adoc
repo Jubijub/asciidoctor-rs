@@ -1,0 +1,11 @@
+= Inline images
+
+A small image:small.png[Small] in a line of text, and another image:small.png[Small,width=32] wider one.
+
+A tall image:tall.png[Tall] in a paragraph that goes on long enough to wrap onto the next line so we see the line heights after it.
+
+An SVG image:px.svg[SVG,width=60] inline, and a fitted one image:tall.png[Fit,fit=line] here.
+
+A percentage image:photo.png[Photo,pdfwidth=20%] width.
+
+image:photo.png[Big]

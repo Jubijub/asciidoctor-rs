@@ -1,0 +1,32 @@
+= SVG images
+
+Before.
+
+image::px.svg[Pixels]
+
+After pixels.
+
+image::viewbox.svg[View box]
+
+After view box.
+
+image::units.svg[Units]
+
+After units.
+
+image::wide.svg[Wide]
+
+After wide.
+
+image::px.svg[Scaled,pdfwidth=50%]
+
+After pdfwidth.
+
+image::px.svg[Scale,scale=50]
+
+After scale.
+
+.A caption
+image::px.svg[Captioned,width=300,align=center]
+
+After caption.
