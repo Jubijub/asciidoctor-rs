@@ -5,7 +5,7 @@ use asciidoc_parser::model;
 use super::{Html5, LF, escape};
 
 /// The default stylesheet (`data/stylesheets/asciidoctor-default.css`), as Asciidoctor reads it.
-const DEFAULT_STYLESHEET: &str = include_str!("../../data/asciidoctor-default.css");
+pub(crate) const DEFAULT_STYLESHEET: &str = include_str!("../../data/asciidoctor-default.css");
 
 const WEBFONTS: &str = "Open+Sans:300,300italic,400,400italic,600,600italic%7CNoto+Serif:400,400italic,700,700italic%7CNoto+Sans+Mono:400,700";
 
@@ -140,6 +140,7 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
     // filled once the content is converted: whether a block was highlighted
     let highlighter_head_index = result.len();
     result.push(String::new());
+    result.extend(docinfo(html, "head"));
     result.push("</head>".to_owned());
     let sectioned = doc.blocks.iter().any(|b| b.name == "section");
     let doctype = attr("doctype").unwrap_or("article");
@@ -167,6 +168,7 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         .and_then(|h| h.id.as_ref())
         .map_or(String::new(), |id| format!(" id=\"{id}\""));
     result.push(format!("<body{body_id} class=\"{}\">", classes.join(" ")));
+    result.extend(docinfo(html, "header"));
     let toc = || {
         format!(
             "<div id=\"toc\" class=\"{}\">\n<div id=\"toctitle\">{}</div>\n{}\n</div>",
@@ -308,6 +310,7 @@ MathJax.Hub.Register.StartupHook("AsciiMath Jax Ready", function () {{
 <script src="{asset_uri_scheme}//cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.9/MathJax.js?config=TeX-MML-AM_CHTML"></script>"#
         ));
     }
+    result.extend(docinfo(html, "footer"));
     result.push("</body>".to_owned());
     result.push("</html>".to_owned());
     result.join(LF)
@@ -354,4 +357,71 @@ fn doctitle(html: &Html5, doc: &model::Document) -> String {
             .unwrap_or("Untitled")
             .to_owned(),
     }
+}
+
+/// `Document#docinfo`: the docinfo files of a location (`head`, `header`, `footer`), below
+/// the `secure` mode: the shared one (`docinfo<-location>.html`) and the document's own
+/// (`<docname>-docinfo<-location>.html`), as the `docinfo` attribute asks (`shared`,
+/// `private`, `shared-<location>`, `private-<location>`; empty for `private`; `docinfo1`,
+/// `docinfo2`), from `docinfodir` (else the document's directory), their lines stripped of
+/// trailing blanks and their attribute references substituted (`docinfosubs`: only
+/// `attributes` is applied, or none).
+fn docinfo(html: &Html5, location: &str) -> Option<String> {
+    let attr = |name: &str| html.doc_attr(name);
+    let level: u32 = attr("safe-mode-level")
+        .and_then(|l| l.parse().ok())
+        .unwrap_or(20);
+    if level >= 20 {
+        return None;
+    }
+    let keywords: Vec<String> = match attr("docinfo") {
+        Some(v) if !v.is_empty() => v.split(',').map(|k| k.trim().to_owned()).collect(),
+        given => {
+            if attr("docinfo2").is_some() {
+                vec!["private".into(), "shared".into()]
+            } else if attr("docinfo1").is_some() {
+                vec!["shared".into()]
+            } else if given.is_some() {
+                vec!["private".into()]
+            } else {
+                return None;
+            }
+        }
+    };
+    let has = |k: &str| keywords.iter().any(|w| w == k);
+    let qualifier = if location == "head" {
+        String::new()
+    } else {
+        format!("-{location}")
+    };
+    let suffix = attr("outfilesuffix").unwrap_or(".html");
+    let file = format!("docinfo{qualifier}{suffix}");
+    let dir = std::path::Path::new(attr("docdir").unwrap_or("."))
+        .join(attr("docinfodir").unwrap_or_default());
+    let subs = attr("docinfosubs");
+    let substitute = subs.is_none_or(|s| s.split(',').any(|s| s.trim() == "attributes"));
+    let read = |name: &str| -> Option<String> {
+        let text = std::fs::read_to_string(dir.join(name)).ok()?;
+        let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
+        let text = text
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(if substitute {
+            html.header_attributes().substitute(&text)
+        } else {
+            text
+        })
+    };
+    let mut content = Vec::new();
+    if has("shared") || has(&format!("shared-{location}")) {
+        content.extend(read(&file));
+    }
+    if let Some(docname) = attr("docname").filter(|d| !d.is_empty())
+        && (has("private") || has(&format!("private-{location}")))
+    {
+        content.extend(read(&format!("{docname}-{file}")));
+    }
+    (!content.is_empty()).then(|| content.join("\n"))
 }

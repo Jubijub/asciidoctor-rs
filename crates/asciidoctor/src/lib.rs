@@ -11,7 +11,7 @@
 pub mod highlight;
 pub mod html5;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use asciidoc_parser::{Attributes, FsLoader, Includes, parse_document_with_includes};
 
@@ -128,6 +128,74 @@ pub fn convert(src: &str, options: &Options) -> String {
     html5::convert(&parse(src, options), options.standalone)
 }
 
+/// `Asciidoctor.convert`'s copy of the stylesheet next to a document written to `outdir`
+/// with `linkcss` and `copycss` (below the `secure` mode): the default stylesheet as
+/// `asciidoctor.css`, or the document's own (`stylesheet`, read from `copycss` when it names a
+/// file), into `stylesdir` under `outdir`.
+pub fn copy_stylesheet(
+    parse: &asciidoc_parser::Parse,
+    options: &Options,
+    outdir: &Path,
+) -> std::io::Result<()> {
+    let end = parse.source.len() + 1;
+    let attr = |name: &str| parse.attributes.get(name, end);
+    let uriish = |s: &str| s.contains("://");
+    if options.safe >= SafeMode::Secure || attr("linkcss").is_none() {
+        return Ok(());
+    }
+    let Some(copycss) = attr("copycss") else {
+        return Ok(());
+    };
+    let stylesdir = attr("stylesdir").unwrap_or_default();
+    if uriish(stylesdir) {
+        return Ok(());
+    }
+    let Some(stylesheet) = attr("stylesheet") else {
+        return Ok(());
+    };
+    let out = outdir.join(stylesdir);
+    if stylesheet.is_empty() || stylesheet == "asciidoctor.css" {
+        std::fs::create_dir_all(&out)?;
+        return std::fs::write(
+            out.join("asciidoctor.css"),
+            html5::DEFAULT_STYLESHEET.trim_end(),
+        );
+    }
+    if uriish(stylesheet) {
+        return Ok(());
+    }
+    let docdir = options
+        .base_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("."));
+    let source = docdir.join(if copycss.is_empty() {
+        stylesheet
+    } else {
+        copycss
+    });
+    let dest = out.join(stylesheet);
+    if source.canonicalize().ok() == dest.canonicalize().ok() {
+        return Ok(());
+    }
+    match std::fs::read(&source) {
+        Ok(data) => {
+            if let Some(dir) = dest.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(dest, data)
+        }
+        Err(_) => {
+            if !dest.is_file() {
+                eprintln!(
+                    "asciidoctor: WARNING: stylesheet does not exist or cannot be read: {}",
+                    source.display()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Parses a document with the attributes the options give (the API's, the document's file,
 /// dates), its includes resolved: what a converter converts.
 pub fn parse(src: &str, options: &Options) -> asciidoc_parser::Parse {
@@ -144,6 +212,7 @@ pub fn parse(src: &str, options: &Options) -> asciidoc_parser::Parse {
         attributes.apply_api([
             // the document may set it
             ("notitle@", None),
+            ("copycss@", Some("")),
             ("iconfont-remote@", Some("")),
             ("stylesheet@", Some("")),
             ("webfonts@", Some("")),

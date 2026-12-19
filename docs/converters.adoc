@@ -114,12 +114,16 @@ ordered list styles, callout lists, description lists: horizontal, qanda), table
 widths, header and footer rows, cell styles, AsciiDoc cells), images, video, audio, breaks;
 inline: spans, links (window, role, bare), cross references (by id, reference text and title,
 to other documents), anchors, footnotes, images and icons, keyboard, buttons, menus, callouts,
-passthroughs.
+passthroughs. Docinfo files (`docinfo`: `shared`, `private`, `-head`, `-header`, `-footer`;
+`docinfo1`, `docinfo2`, `docinfodir`), below the `secure` mode. The CLI copies the stylesheet
+next to the output with `linkcss` and `copycss` (`asciidoctor.css`, or the document's own,
+into `stylesdir`).
 
 Not yet:
 
-* docinfo files; `linkcss` with a custom stylesheet;
-  `htmlsyntax=xml`;
+* `htmlsyntax=xml` (the `xhtml5` backend: void elements closed with `/>`, boolean
+  attributes with values); docinfo processor extensions and `docinfosubs` other than
+  `attributes`;
 * the remaining differences (`target/compare-html/{embedded,standalone}.json`), as of
   2026-12-19, none worth matching:
 ** spans that overlap in Asciidoctor (a strong span across two code spans: `` `a-*`, `b-*` ``),
@@ -134,8 +138,6 @@ Not yet:
 * section ids, numbers and captions are worked out by a first pass of the converter; the
   linter will want them in the model, with Ruby's id registration order (explicit ids of later
   blocks don't make a generated id unique, as in Ruby);
-* `meta name="description"` and other header attributes are output as the timeline holds
-  them, not escaped as Asciidoctor stores them.
 
 Tests: the converter has a doc test only; the corpus comparison is the check. Hand-written
 cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.

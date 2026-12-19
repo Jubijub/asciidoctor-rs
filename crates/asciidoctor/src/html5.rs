@@ -133,6 +133,11 @@ impl Html5<'_> {
     /// A document attribute, as the header leaves it (Asciidoctor plays the attribute
     /// entries of the body back as it converts, and reads the document's at the end of the
     /// header).
+    /// The document attributes as the header leaves them.
+    fn header_attributes(&self) -> asciidoc_parser::Attributes {
+        self.parse.attributes.at(self.body_start.get())
+    }
+
     fn doc_attr(&self, name: &str) -> Option<&str> {
         self.parse.attributes.get(name, self.body_start.get())
     }
@@ -2865,6 +2870,7 @@ impl Html5<'_> {
 }
 
 mod document;
+pub(crate) use document::DEFAULT_STYLESHEET;
 
 /// An anchor that starts a term without reference text of its own has the rest of the term as
 /// its reference text (`LeadingInlineAnchorRx`; not one that starts the text of a list item);

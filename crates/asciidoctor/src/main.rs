@@ -10,7 +10,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use asciidoctor::{Options, convert};
+use asciidoctor::Options;
 
 const USAGE: &str = "\
 Usage: asciidoctor-rs [OPTION]... FILE...
@@ -127,7 +127,8 @@ fn run(input: &str, out_file: Option<&str>, options: &Options) -> io::Result<()>
         options.path = Some(input.to_owned());
         std::fs::read_to_string(path)?
     };
-    let html = convert(&src, &options);
+    let parse = asciidoctor::parse(&src, &options);
+    let html = asciidoctor::html5::convert(&parse, options.standalone);
     let out = match out_file {
         Some(out) => out.to_owned(),
         None if input == "-" => "-".to_owned(),
@@ -142,6 +143,11 @@ fn run(input: &str, out_file: Option<&str>, options: &Options) -> io::Result<()>
         stdout.write_all(b"\n")?;
         stdout.flush()
     } else {
-        std::fs::write(out, format!("{html}\n"))
+        std::fs::write(&out, format!("{html}\n"))?;
+        let outdir = Path::new(&out)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        asciidoctor::copy_stylesheet(&parse, &options, outdir)
     }
 }
