@@ -515,6 +515,11 @@ the `MACRO_NAME`, target and brackets of a link, `MACRO_MARK`s for `((`, `))` an
 of a menu path, and a `LINK_TEXT` for the text that shows: an image's alt when it is the
 first positional attribute, a visible index term (without its `>> see` or `&> see also`),
 a footnote's text, a button's label, the keys and path of `kbd:` and `menu:`.
+The model keeps a concealed index term as `Inline::IndexTerms` (its terms split as
+`split_simple_csv` splits them, or as an attribute list when `indexterm:[...]` has a `=`; its
+`see` after ` >> `, its `see-also` after ` &> `), within the text around it as an anchor is,
+so the ASG and the HTML, which show nothing for it, keep that text in one piece; the PDF
+gathers it for the index.
 The model keeps a menu's path as text (for the ASG) and its items as inline markup, split at
 the same `>` or `,`: Asciidoctor converts the menu within the macros substitution, so a macro
 in an item (`"icon:apple[] > Software Update"`) is converted after it.
