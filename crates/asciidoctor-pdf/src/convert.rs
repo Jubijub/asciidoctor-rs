@@ -116,6 +116,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         next_name: None,
         float_box: None,
         unnormalized: false,
+        measuring: false,
         at: 0,
         pinned: false,
         after_text: false,
@@ -214,6 +215,8 @@ struct Layout<'a> {
     next_name: Option<String>,
     /// Whether the text keeps its runs of spaces (a table cell's), where prose has one.
     unnormalized: bool,
+    /// Whether a block is being laid out only to measure it (`dry_run`).
+    measuring: bool,
     /// Where the block being converted starts: the document attributes there are those the
     /// conversion has played back (`icons` set in the body).
     at: usize,
@@ -1338,6 +1341,29 @@ impl Layout<'_> {
         if let Some(location) = block.location {
             self.at = location.0;
         }
+        // `%unbreakable` (`arrange_block` with `keep_together`): a block that fits on a page
+        // starts on the next one unless it fits on this one
+        if !self.measuring
+            && block.metadata.has_option("unbreakable")
+            && matches!(
+                block.name.as_str(),
+                "admonition"
+                    | "listing"
+                    | "literal"
+                    | "example"
+                    | "open"
+                    | "quote"
+                    | "verse"
+                    | "sidebar"
+                    | "stem"
+                    | "table"
+            )
+            && !self.at_page_top()
+            && let Some(height) = self.measure_block(block)
+            && self.y + height > self.bottom()
+        {
+            self.new_page();
+        }
         self.record_dests(block);
         match block.name.as_str() {
             "section" if self.demoted_abstract(block) => self.abstract_block(block),
@@ -1985,6 +2011,31 @@ impl Layout<'_> {
             }
         }
         None
+    }
+
+    /// The height of a block laid out from the top of a page, without its bottom margin
+    /// (`dry_run`), if it fits on one page; what it changed is undone.
+    fn measure_block(&mut self, block: &Block) -> Option<f32> {
+        let pages = self.pages.pages.clone();
+        let (cursor, y) = (self.pages.cursor, self.y);
+        let (footnotes, sections) = (self.footnotes.len(), self.sections.len());
+        let float_box = self.float_box;
+        let (next_block, next_name, item_next) =
+            (self.next_block, self.next_name.clone(), self.item_next);
+        self.measuring = true;
+        self.new_page();
+        let start = self.pages.cursor;
+        self.next_block = false;
+        self.block(block);
+        let height = (self.pages.cursor == start).then(|| self.y - self.margin[0]);
+        self.measuring = false;
+        self.pages.pages = pages;
+        (self.pages.cursor, self.y) = (cursor, y);
+        self.footnotes.truncate(footnotes);
+        self.sections.truncate(sections);
+        self.float_box = float_box;
+        (self.next_block, self.next_name, self.item_next) = (next_block, next_name, item_next);
+        height
     }
 
     /// Whether the lines of a block's text end with hard line breaks (`%hardbreaks`,
