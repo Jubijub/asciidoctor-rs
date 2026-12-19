@@ -222,6 +222,7 @@ impl Layout<'_> {
         };
         let body_offset = self.body_start;
         let after = |n: i64, min: i64| body_offset + (n - 1).max(min) as usize;
+        let cover = self.has_front_cover;
         if !(book || self.title_page) {
             let running = match at("running_content_start_at") {
                 Ok(n) => after(n, 0),
@@ -229,20 +230,24 @@ impl Layout<'_> {
             };
             let numbering = match at("page_numbering_start_at") {
                 Ok(n) => after(n, 0),
+                Err(name) if name == "cover" && cover => 0,
                 Err(_) => body_offset,
             };
             return (running, numbering);
         }
         let has_title_page = self.title_page;
-        let first_page_offset = usize::from(has_title_page);
+        // the pages before the title page (the front cover) and before the table of contents
+        let zero = usize::from(cover);
+        let first_page_offset = zero + usize::from(has_title_page);
         let (mut uses_toc, mut uses_after_toc) = (false, false);
-        let mut resolve = |value: Result<i64, String>| -> (String, usize) {
+        let mut resolve = |value: Result<i64, String>, numbering: bool| -> (String, usize) {
             match value {
                 Ok(n) => ("body".to_owned(), after(n, 0)),
                 Err(name) => {
                     let name = match name.as_str() {
-                        // no front cover
-                        "cover" => "title".to_owned(),
+                        // page numbers from the front cover, if there is one
+                        "cover" if numbering && cover => return ("cover".to_owned(), 0),
+                        "cover" if numbering => "title".to_owned(),
                         "title" if !has_title_page => "toc".to_owned(),
                         "toc" => {
                             uses_toc = true;
@@ -264,17 +269,17 @@ impl Layout<'_> {
         };
         let running_value = at("running_content_start_at");
         let numbering_value = at("page_numbering_start_at");
-        let (running_at, running_offset) = resolve(running_value.clone());
-        let (numbering_at, numbering_offset) = resolve(numbering_value.clone());
+        let (running_at, running_offset) = resolve(running_value.clone(), false);
+        let (numbering_at, numbering_offset) = resolve(numbering_value.clone(), true);
         let mut front = match (running_at.as_str(), numbering_at.as_str()) {
-            ("title", "cover") | ("title", "body") => (0, numbering_offset),
-            ("title", "title") => (0, 0),
-            ("title", "toc") => (0, first_page_offset),
+            ("title", "cover") | ("title", "body") => (zero, numbering_offset),
+            ("title", "title") => (zero, zero),
+            ("title", "toc") => (zero, first_page_offset),
             ("toc", "cover") | ("toc", "body") => (first_page_offset, numbering_offset),
-            ("toc", "title") => (first_page_offset, 0),
+            ("toc", "title") => (first_page_offset, zero),
             ("toc", "toc") => (first_page_offset, first_page_offset),
             ("body", "cover") => (running_offset, numbering_offset),
-            ("body", "title") => (running_offset, 0),
+            ("body", "title") => (running_offset, zero),
             ("body", "toc") => (running_offset, first_page_offset),
             _ => (running_offset, numbering_offset),
         };

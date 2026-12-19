@@ -1,0 +1,7 @@
+extends: default
+page:
+  background_color: F0F0E0
+title_page:
+  background_color: 202040
+  title:
+    font_color: FFFFFF

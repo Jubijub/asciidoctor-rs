@@ -1,0 +1,6 @@
+= Article With a Cover
+:front-cover-image: image:photo.png[]
+
+== One
+
+Text.

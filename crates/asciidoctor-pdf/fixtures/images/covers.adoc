@@ -1,0 +1,13 @@
+= Book With Covers
+:doctype: book
+:front-cover-image: image:photo.png[]
+:back-cover-image: image:tall.png[fit=fill]
+:toc:
+
+== One
+
+Text.
+
+== Two
+
+More text.

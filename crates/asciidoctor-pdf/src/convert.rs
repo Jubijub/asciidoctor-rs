@@ -18,6 +18,7 @@ use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Script, Style};
 use crate::theme::{Color, Theme, Value};
 use asciidoctor::html5::ruby_to_i;
 
+mod covers;
 mod index;
 mod running;
 
@@ -120,6 +121,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         measuring: false,
         hyphens: None,
         index: Vec::new(),
+        has_front_cover: false,
         block_pages: Default::default(),
         column_flow: None,
         at: 0,
@@ -135,6 +137,9 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
     };
     layout.document(&doc);
     layout.running_content(&doc);
+    let front = layout.has_front_cover;
+    layout.page_backgrounds((front, false));
+    layout.back_cover();
     let title = doc
         .header
         .as_ref()
@@ -226,6 +231,8 @@ struct Layout<'a> {
     hyphens: Option<hypher::Lang>,
     /// The index terms of the document, in order (`IndexCatalog`).
     index: Vec<index::Occurrence>,
+    /// Whether the document starts with a front cover.
+    has_front_cover: bool,
     /// The page each block starts on, by where it starts in the source.
     block_pages: std::collections::HashMap<usize, usize>,
     /// The columns the content flows into (the index's).
@@ -644,6 +651,11 @@ impl Layout<'_> {
 
     fn document(&mut self, doc: &model::Document) {
         let book = self.parse.doctype == "book";
+        self.has_front_cover = self.front_cover();
+        if self.has_front_cover {
+            // the body starts after the cover (`body_start_page_number`)
+            self.body_start = self.pages.cursor;
+        }
         if let Some(header) = &doc.header
             && !header.title.is_empty()
             && self.doc_attr("notitle").is_none()

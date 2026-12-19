@@ -436,6 +436,19 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   to page. An `[index]` section without terms is left out, as is its entry in the table of
   contents. A term's page is the page its block starts on (Ruby's: the page of its line).
   `crates/asciidoctor-pdf/fixtures/index` is identical to Ruby's.
+* Covers and backgrounds (`ink_cover_page`, `init_page`, `stamp_foreground_image`): the front
+  cover (`front-cover-image`, `cover_front_image`; blank when empty) is the first page, which
+  the running content and the page numbers count as Ruby's `num_front_matter_pages` do
+  (`page_numbering_start_at: cover`); the back cover the last; the pages between have the page
+  background colour (`page_background_color`, not white) and image
+  (`page-background-image`, `-recto`, `-verso`), the title page its own
+  (`title_page_background_color`, `title-page-background-image`), and over them the foreground
+  image (`page-foreground-image`); each image fitted to the page (`fit`, else `contain`) and
+  centred (`resolve_background_image`). Not PDF files as covers or backgrounds (Ruby imports
+  their page), nor `position`.
+* Links show their URL after their text with `show-link-uri`, and by default when `media` isn't
+  `screen` (` [url]` in 0.85em; `hide-uri-scheme`); then an email whose text is its address is
+  bare.
 * Hyphenation (`hyphens`, else the theme's `base_hyphens`; the language from its value, else
   `lang`, else English): the words of paragraphs, list items, table cells and footnotes have
   soft hyphens where they may break (not those of a bare URL), which take no room; a line that
@@ -496,8 +509,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   (base64). Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Not yet: remote images (`allow-uri-read`), background images of the running content and
-  the page, front and back covers,
+* Not yet: remote images (`allow-uri-read`), the background image of the running content,
   icons of the `fi` and `mdi` sets, dashed and dotted borders, the
   orphans and widows, `media=prepress` recto/verso margins, PDF/A.
 
