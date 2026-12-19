@@ -141,6 +141,9 @@ pub struct Cell {
     pub colspan: Option<usize>,
     pub rowspan: Option<usize>,
     pub content: CellContent,
+    /// The document attribute `cellbgcolor` as the cell leaves it (a `{set:cellbgcolor:...}`
+    /// in it or a cell before it), which Asciidoctor reads as it converts the cell.
+    pub bgcolor: Option<String>,
 }
 
 /// What a cell holds.
@@ -1456,6 +1459,7 @@ impl Lowering<'_> {
                     colspan: source.spec.colspan,
                     rowspan: source.spec.rowspan,
                     content,
+                    bgcolor: attributes.get("cellbgcolor").map(str::to_owned),
                 });
             }
             rows.push(cells);
@@ -2003,6 +2007,44 @@ impl Lowering<'_> {
         subs::unmark(&subs::replacements(&raw, Edge::Tag, Edge::Tag))
     }
 
+    /// What is between the brackets of a macro, its attribute references replaced by their
+    /// values (Asciidoctor substitutes attributes before macros, so a `link={uri}` of an image
+    /// is the URI).
+    fn bracket_content(&self, m: &ast::InlineMacro) -> Option<String> {
+        use rowan::NodeOrToken;
+        let elements: Vec<_> = m.syntax().children_with_tokens().collect();
+        let open = elements.iter().position(|e| e.kind() == L_BRACKET)?;
+        let close = elements.iter().rposition(|e| e.kind() == R_BRACKET)?;
+        let mut out = String::new();
+        let mut push = |t: &SyntaxToken| {
+            if t.kind() == ATTRIBUTE_REFERENCE {
+                match self.reference_values.get(&start_of(t)) {
+                    Some(v) => out.push_str(v),
+                    None => out.push_str(t.text()),
+                }
+            } else if t.kind() == ATTRLIST
+                && t.text().contains('{')
+                && let Some(timeline) = self.attributes
+            {
+                // the attribute list is one token: its references substituted here
+                out.push_str(&timeline.at(start_of(t)).substitute(t.text()));
+            } else {
+                out.push_str(t.text());
+            }
+        };
+        for e in &elements[open + 1..close] {
+            match e {
+                NodeOrToken::Token(t) => push(t),
+                NodeOrToken::Node(n) => {
+                    for t in n.descendants_with_tokens().filter_map(|e| e.into_token()) {
+                        push(&t);
+                    }
+                }
+            }
+        }
+        Some(out.replace(DROP, ""))
+    }
+
     /// Lowers a link or cross reference to a `ref`, with the target Asciidoctor gives it.
     fn inline_macro(&self, m: &ast::InlineMacro, replace: bool) -> Inline {
         let tokens = m.target();
@@ -2352,7 +2394,10 @@ impl Lowering<'_> {
                 // `unescape_input`)
                 let target = self.macro_target(m);
                 let list = crate::attrlist::AttrList::parse(
-                    &m.bracket_content().unwrap_or_default().replace('\n', " "),
+                    &self
+                        .bracket_content(m)
+                        .unwrap_or_default()
+                        .replace('\n', " "),
                 );
                 let icon = m.name().is_some_and(|n| n.text() == "icon:");
                 let positional: &[&str] = if icon {

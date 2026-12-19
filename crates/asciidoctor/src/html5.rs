@@ -1733,6 +1733,34 @@ impl Html5<'_> {
                     "<iframe{width}{height} src=\"{src}\" frameborder=\"0\"{fullscreen}></iframe>"
                 )
             }
+            Some("wistia") => {
+                // the delimiters go to the parameters in the order Ruby works them out
+                // (start, end behaviour, autoplay, muted), which isn't their order in the URL
+                let mut delimiter = Some('?');
+                let mut param = |on: bool, p: String| -> String {
+                    if !on {
+                        return String::new();
+                    }
+                    format!(
+                        "{}{p}",
+                        delimiter.take().map_or("&amp;".to_owned(), String::from)
+                    )
+                };
+                let start = param(
+                    m.attr("start").is_some(),
+                    format!("time={}", m.attr("start").unwrap_or_default()),
+                );
+                let end_behavior = if opt("loop") {
+                    param(true, "endVideoBehavior=loop".to_owned())
+                } else {
+                    param(opt("reset"), "endVideoBehavior=reset".to_owned())
+                };
+                let autoplay = param(opt("autoplay"), "autoPlay=true".to_owned());
+                let muted = param(opt("muted"), "muted=true".to_owned());
+                format!(
+                    "<iframe{width}{height} src=\"{scheme}//fast.wistia.com/embed/iframe/{target}{start}{autoplay}{end_behavior}{muted}\" frameborder=\"0\"{fullscreen} class=\"wistia_embed\" name=\"wistia_embed\"></iframe>"
+                )
+            }
             Some("youtube") => {
                 let mut params = format!("?rel={}", if opt("related") { 1 } else { 0 });
                 if let Some(start) = m.attr("start") {
@@ -1921,9 +1949,6 @@ impl Html5<'_> {
                 }
             }
             result.push("</colgroup>".to_owned());
-            let cellbgcolor = self.attr(block, "cellbgcolor").map_or(String::new(), |c| {
-                format!(" style=\"background-color: {c};\"")
-            });
             for (tsec, rows) in [
                 ("head", &table.head),
                 ("body", &table.body),
@@ -1948,6 +1973,9 @@ impl Html5<'_> {
                         let rowspan = cell
                             .rowspan
                             .map_or(String::new(), |n| format!(" rowspan=\"{n}\""));
+                        let cellbgcolor = cell.bgcolor.as_ref().map_or(String::new(), |c| {
+                            format!(" style=\"background-color: {c};\"")
+                        });
                         result.push(format!(
                             "<{tag} class=\"tableblock halign-{} valign-{}\"{colspan}{rowspan}{cellbgcolor}>{content}</{tag}>",
                             cell.halign, cell.valign

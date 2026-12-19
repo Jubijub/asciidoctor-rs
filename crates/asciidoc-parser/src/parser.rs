@@ -513,8 +513,18 @@ impl<'s> Parser<'s> {
                 self.sink.finish();
                 self.sink.eol();
                 self.i += 1;
-                implicit = header::process_authors(l.text, false, true);
-                self.set_header_attributes(&implicit, l.offset);
+                let line = header::process_authors(l.text, false, true);
+                self.set_header_attributes(&line, l.offset);
+                // what the author line gave, as the header substitutions leave it
+                // (`implicit_author`...): an attribute entry that differs overrides it
+                implicit = ["author", "authorinitials", "authors"]
+                    .iter()
+                    .filter_map(|k| {
+                        self.attributes
+                            .get(k)
+                            .map(|v| ((*k).to_owned(), v.to_owned()))
+                    })
+                    .collect();
                 self.header_entries();
                 if self.peek().is_some_and(|l| !l.text.is_empty()) {
                     let l = self.peek().unwrap();

@@ -95,13 +95,13 @@ Open questions (for the user): should `rouge`/`pygments`/`coderay` highlight wit
 documents in the wild ask for them? Should `shiki-css: class` give CSS classes and a generated
 stylesheet (giallo can) rather than inline styles?
 
-=== Status (2026-12-16)
+=== Status (2026-12-19)
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
-`.adoc` of the sibling clones with both and compares the output: 890 of 905 identical embedded,
-889 of 905 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
-(as strings, from `../asciidoctor/test`): 3206 of 3214 identical embedded, 3200 standalone; most
-of the rest pass options to the API that the extracted inputs don't carry. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+`.adoc` of the sibling clones with both and compares the output: 908 of 915 identical embedded,
+908 of 915 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
+(as strings, from `../asciidoctor/test`): 3207 of 3214 identical embedded; the rest pass options
+to the API that the extracted inputs don't carry, or are edge cases listed below. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
@@ -121,16 +121,14 @@ Not yet:
 * docinfo files; `linkcss` with a custom stylesheet;
   `htmlsyntax=xml`;
 * the remaining differences (`target/compare-html/{embedded,standalone}.json`), as of
-  2026-12-16, each a one-off:
+  2026-12-19, none worth matching:
 ** spans that overlap in Asciidoctor (a strong span across two code spans: `` `a-*`, `b-*` ``),
-   which gives mis-nested HTML and which a tree can't hold (4 documents);
-** counters (`{counter:x}`) in table cells start again in each cell;
-** `{set:cellbgcolor:...}` in a cell;
-** a link whose target holds brackets; a menu whose name is an icon macro; an attribute
-   reference in the `link` of an image in a block title; `pass:normal[...]` with a character
-   reference in an attribute value (`[&#10004;]`); a nested table in an AsciiDoc cell;
-   an attribution paragraph with `--` in `data/reference/syntax.adoc`;
+   which gives mis-nested HTML and which a tree can't hold (6 documents);
+** a link whose target holds a passthrough (`link:++url++[text]`), which the tree doesn't take;
 ** `doctime-localtime.adoc` when the two conversions run in different seconds;
+** an included file that isn't AsciiDoc keeps the trailing blanks of its lines in Ruby
+   (`prepare_lines` with `:chomp`); its lines are stripped here;
+** an `encoding` of an include other than UTF-8 and ISO-8859-1;
 * footnotes are numbered as they are converted, not as they are parsed (a footnote converted
   twice, in the outline and in its section, keeps its number);
 * section ids, numbers and captions are worked out by a first pass of the converter; the

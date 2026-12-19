@@ -420,6 +420,7 @@ mod includes {
                     file: (*p).to_owned(),
                     path: (*p).to_owned(),
                     contents: (*c).to_owned(),
+                    bytes: None,
                 })
                 .ok_or(LoadError::NotFound(path))
         }

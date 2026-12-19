@@ -14,8 +14,8 @@
 //! mode.
 //!
 //! NOTE: not implemented: include processor extensions, URI targets (`allow-uri-read`), the
-//! `depth` attribute of an include, `skip-front-matter`, the `encoding` attribute (files are
-//! read as UTF-8), tab expansion for `indent`, and the jail of the `safe` mode (a target
+//! `depth` attribute of an include, `skip-front-matter`, an `encoding` other than UTF-8 and
+//! Latin-1, tab expansion for `indent`, and the jail of the `safe` mode (a target
 //! outside the base directory is read as is).
 
 use std::ops::Range;
@@ -116,6 +116,8 @@ pub struct Loaded {
     /// The path shown in messages and locations, relative to the base directory.
     pub path: String,
     pub contents: String,
+    /// The bytes read, when they aren't UTF-8 (to read them in the include's `encoding`).
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// Reads the targets of include directives.
@@ -199,6 +201,7 @@ impl Loader for FsLoader {
             file,
             path: shown,
             contents: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes: std::str::from_utf8(&bytes).is_err().then_some(bytes),
         })
     }
 }
@@ -466,10 +469,24 @@ fn resolve(
             return unresolved(&target);
         }
     };
-    let contents = loaded
-        .contents
-        .strip_prefix('\u{FEFF}')
-        .unwrap_or(&loaded.contents);
+    // the `encoding` of the file: ISO-8859-1 (Latin-1) read as such and transcoded; any
+    // other is read as UTF-8
+    let decoded = match (
+        &loaded.bytes,
+        parsed.get("encoding").map(|e| e.to_lowercase()),
+    ) {
+        (Some(bytes), Some(e))
+            if matches!(
+                e.as_str(),
+                "iso-8859-1" | "iso8859-1" | "latin1" | "latin-1"
+            ) =>
+        {
+            Some(bytes.iter().map(|&b| char::from(b)).collect::<String>())
+        }
+        _ => None,
+    };
+    let full = decoded.as_deref().unwrap_or(&loaded.contents);
+    let contents = full.strip_prefix('\u{FEFF}').unwrap_or(full);
     let selected = if let Some(lines) = parsed.get("lines") {
         select_lines(contents, lines)
     } else if let Some(tags) = parsed

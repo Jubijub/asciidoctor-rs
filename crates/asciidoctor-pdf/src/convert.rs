@@ -3491,13 +3491,20 @@ impl Layout<'_> {
                         }
                     }
                 };
-                cells.push((r, x, width, rowspan, body, cell.valign));
+                // `cellbgcolor` as the cell leaves it: a `#hex` colour, or `transparent` for the
+                // table's background
+                let bgcolor = match cell.bgcolor.as_deref() {
+                    Some("transparent") => self.color("table_background_color"),
+                    Some(c) if c.starts_with('#') => hex_color(&c[1..]),
+                    _ => None,
+                };
+                cells.push((r, x, width, rowspan, body, cell.valign, bgcolor));
             }
         }
         // the height of each row: that of its highest cell, a cell over several rows counting
         // for an even share in each (`Table#row_heights`)
         let mut heights = vec![0.0f32; rows.len()];
-        for (r, _, _, rowspan, body, _) in &cells {
+        for (r, _, _, rowspan, body, _, _) in &cells {
             let share = (body.height() + padding[0] + padding[2]) / *rowspan as f32;
             for height in &mut heights[*r..*r + rowspan] {
                 *height = height.max(share);
@@ -3556,7 +3563,7 @@ impl Layout<'_> {
                 next += 1;
             }
             while next < cells.len() && cells[next].0 == r {
-                let (_, x, width, rowspan, body, valign) = &cells[next];
+                let (_, x, width, rowspan, body, valign, bgcolor) = &cells[next];
                 next += 1;
                 let x = self.x + x;
                 let h: f32 = heights[r..r + rowspan].iter().sum();
@@ -3565,7 +3572,7 @@ impl Layout<'_> {
                     y: top,
                     w: *width,
                     h,
-                    fill: if striped { stripe } else { None },
+                    fill: bgcolor.or(if striped { stripe } else { None }),
                     stroke: Some((grid, grid_width)),
                     radius: 0.0,
                 });
