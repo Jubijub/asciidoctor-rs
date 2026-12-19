@@ -244,7 +244,16 @@ impl Settings {
 pub fn lint(src: &str, path: Option<&Path>, settings: &Settings) -> Vec<Diagnostic> {
     let index = LineIndex::new(src);
     let mut found = Vec::new();
-    style::check(src, settings, &mut found);
+    // the style rules leave front matter (`---` or `+++` lines at the top) alone
+    let (body, _) = asciidoc_parser::include::skip_front_matter(src);
+    let front = src.len() - body.len();
+    let mut style_found = Vec::new();
+    style::check(body, settings, &mut style_found);
+    found.extend(style_found.into_iter().map(|mut f| {
+        f.start += front;
+        f.end += front;
+        f
+    }));
     meaning::check(src, path, settings, &mut found);
     let mut diagnostics: Vec<Diagnostic> = found
         .into_iter()

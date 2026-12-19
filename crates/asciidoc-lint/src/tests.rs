@@ -25,6 +25,8 @@ fn style() {
     assert_eq!(found("a\n\n\n\nb\n"), [("AD002", 3), ("AD002", 4)]);
     assert_eq!(found("\n\na\n\n\n"), [("AD005", 1), ("AD005", 4)]);
     assert_eq!(found("a"), [("AD006", 1)]);
+    // front matter is left alone; the line after it is the first of the document
+    assert_eq!(found("---\nk: v  \n---\ntext  \n"), [("AD001", 4)]);
     assert_eq!(found("== S\ntext\n"), [("AD003", 2)]);
     assert_eq!(found("----\ncode // <1>\n----\n<1> The code.\n"), []);
     assert_eq!(found("Section\n-------\n\ntext\n"), [("AD004", 1)]);

@@ -5,6 +5,7 @@
 //! preprocessor directives and the lines they exclude, and changes only what Asciidoctor
 //! (Ruby) reads the same either way:
 //!
+//! * nothing in front matter (`---` or `+++` lines at the top), which stays as it is;
 //! * the whitespace at the end of lines (Asciidoctor's reader strips it from every line);
 //! * blank lines: none at the start and the end of the document, at most one in a row between
 //!   blocks and list items, and one between two blocks that touch (in the document, a
@@ -93,8 +94,22 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Formats `src`, checking that the result means the same.
+/// Formats `src`, checking that the result means the same. Front matter (lines between
+/// `---` or `+++` lines at the top, which `skip-front-matter` skips) stays as it is.
 pub fn format(src: &str, options: &Options) -> Result<Formatted, Error> {
+    let (body, _) = asciidoc_parser::include::skip_front_matter(src);
+    if body.len() < src.len() {
+        let front = &src[..src.len() - body.len()];
+        let formatted = format_body(body, options)?;
+        return Ok(Formatted {
+            text: format!("{front}{}", formatted.text),
+            ..formatted
+        });
+    }
+    format_body(src, options)
+}
+
+fn format_body(src: &str, options: &Options) -> Result<Formatted, Error> {
     let text = format_unchecked(src, options);
     if text == src {
         return Ok(Formatted {

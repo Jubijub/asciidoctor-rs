@@ -575,7 +575,7 @@ fn resolve(
 
 /// `Reader#skip_front_matter!`: the text without the front matter (lines between `---` or
 /// `+++` lines at the top), and the number of lines skipped.
-fn skip_front_matter(text: &str) -> (&str, usize) {
+pub fn skip_front_matter(text: &str) -> (&str, usize) {
     let mut lines = text.split_inclusive('\n');
     let Some(delim) = lines
         .next()

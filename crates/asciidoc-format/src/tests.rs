@@ -134,6 +134,15 @@ fn includes_are_not_joined() {
 }
 
 #[test]
+fn front_matter_stays() {
+    let src = "---\ntitle: A  \nlayout: post\n---\n= Title\n\n\nText\nhere.\n";
+    assert_eq!(
+        fmt_with(src, &width(80, ProseWrap::Never)),
+        "---\ntitle: A  \nlayout: post\n---\n= Title\n\nText here.\n"
+    );
+}
+
+#[test]
 fn crlf_is_kept() {
     assert_eq!(fmt("a  \r\n\r\n\r\nb\r\n"), "a\r\n\r\nb\r\n");
 }
