@@ -540,7 +540,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `<category>_border_width`: the first is used), PDF pages as covers, the `position` of a
   page background image.
 
-== Formatter and linter (after the PDF details)
+== Formatter and linter
 
 * Both work on the lossless syntax tree, which keeps comments, whitespace and directives.
   The linter can use the semantic model for rules about meaning (broken cross references,
@@ -557,3 +557,48 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `textWrap: maintain`).
 * Order of the work (the user chose, 2026-12-16): more PDF fidelity first, then the formatter and
   the linter.
+
+=== The formatter (`crates/asciidoc-format`)
+
+* `asciidoc-format [--check] [--line-width N] [--prose-wrap MODE] [--config FILE] [PATH]...`
+  formats the files given, and the `.adoc`, `.asciidoc`, `.asc` and `.ad` files of the
+  directories given, in place (`-`: the standard input to the standard output); `--check`
+  writes nothing, lists the files that would change and exits with 1. The configuration is
+  the nearest `asciidoc.toml` (or `.asciidoc.toml`) above the file (`config.rs`): top-level
+  `line-width`, `[format]` `prose-wrap`, `[lint]` `select`, `extend-select`, `ignore`.
+* It prints the syntax tree back, changing only what Asciidoctor reads the same:
+** whitespace at the end of lines (`prepare_source_array` strips it from every line);
+** blank lines: none at the start and end of the document, at most one in a row between
+   blocks and list items (not in verbatim content or tables), one between two blocks that
+   touch in the document, a section or a compound delimited block;
+** section titles and discrete headings in the `=` form, from setext and Markdown (`##`)
+   titles, one space after the marker, without a closing marker. A setext document title
+   stays: it turns on `compat-mode` (`Parser.parse_document_header`), which changes how
+   the body parses;
+** prose (the text of paragraphs and list items): `wrap` (at `line-width`), `sentence` (a
+   sentence per line: a word ending with `.`, `!` or `?` before one starting with a capital
+   or a digit, abbreviations and words with an inner period aside), `never` (on one line),
+   `keep`. Lines break only at the whitespace of plain text and spans, never inside a macro,
+   link, cross reference or passthrough. A paragraph whose style keeps its line breaks
+   (`verse`, `literal`, `listing`, `source`, `pass`, `stem`...), with `hardbreaks`, or
+   holding a comment line, a directive, a hard line break, a Markdown blockquote's `>` or a
+   multi-line macro keeps its lines. No line may start (or follow a line ending with ` +`)
+   as a line the block parser or the preprocessor recognizes (`lines.rs`: list items,
+   delimiters, titles, attribute lines and entries, comments, breaks, block macros,
+   directives, setext underlines...): the break moves; a first line that would read as a
+   description list term keeps the prose as written. Lines starting with a preprocessor
+   directive are never joined (the formatter doesn't expand includes, so an `include::`
+   line parses as text).
+* Every result is checked (`verify.rs`): parsed again, its semantic model (debug form,
+  without the `location` and `marks` offsets, each run of whitespace in a string one space)
+  and its verbatim lines (without trailing whitespace) must equal the source's. When they
+  don't, the formatter retries with the prose kept as written, and failing that leaves the
+  file as it is with an error. `tests/corpus.rs` formats the 915 `.adoc` of the clones and
+  the 3214 inputs of Asciidoctor's test suite in each mode: all format, and formatting the
+  result changes nothing. The prose of 8 inputs is kept as written, all rightly (a
+  `{set:...}` line, the spaces after a checkbox, an `image:` macro whose target holds a line
+  break, which joining the lines would make an image).
+* `cargo run -p asciidoc-format --example check -- FILE [MODE] [WIDTH]` shows where the
+  unchecked result of a file parts from the source.
+* Not yet: list markers and delimiter lengths (changing either can change nesting), spacing
+  in attribute lists.
