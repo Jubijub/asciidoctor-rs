@@ -580,11 +580,15 @@ impl Layout<'_> {
             self.block(&section);
         }
         match preamble {
-            Some(end) if placement == Some("preamble") => {
-                // the table of contents after the preamble (`convert_preamble`)
+            Some(end) => {
+                // `convert_preamble`: its last block has no margin of its own (the preamble
+                // encloses it), the preamble has a block's, then the table of contents placed
+                // after the preamble
                 self.body(&doc.blocks[..end], lead);
                 self.space(self.block_margin());
-                self.toc_start = Some(self.allocate_toc(&doc.blocks, self.title_as_page()));
+                if placement == Some("preamble") {
+                    self.toc_start = Some(self.allocate_toc(&doc.blocks, self.title_as_page()));
+                }
                 self.blocks_in(&doc.blocks[end..], false, None);
             }
             _ => self.body(&doc.blocks, lead),
@@ -1842,7 +1846,14 @@ impl Layout<'_> {
         let start = self.begin_box();
         self.y += padding[0];
         let x = self.x + padding[3];
-        self.draw_text_above(&laid, x, padding[2]);
+        if rich.text.is_empty() {
+            // no line: Prawn typesets nothing, and the box has the padding of the line metrics
+            // (`typeset_text`'s initial gap and `padding_bottom`): the leading and the line gap
+            let gap = laid.lines.first().map_or(0.0, |l| l.gap);
+            self.y += (base.line_height - 1.0) * base.size + gap;
+        } else {
+            self.draw_text_above(&laid, x, padding[2]);
+        }
         self.y += padding[2];
         let fill = match &highlighted {
             Some((_, Some(background))) => Some(*background),
@@ -2845,8 +2856,9 @@ impl Layout<'_> {
         if counted {
             self.list_depth -= 1;
         }
-        // a nested list has no margin below it
-        if nested.is_none() {
+        // a nested list has no margin below it (`node.nested?`), a callout list always has
+        // one when a block follows it (`convert_colist`)
+        if nested.is_none() || callout {
             self.next_block = list_next;
             self.margin_bottom(self.prose_margin());
         }
@@ -2881,6 +2893,9 @@ impl Layout<'_> {
             .as_deref()
             .map(|p| self.rich(p, base))
             .unwrap_or_default();
+        // an item without text but with blocks has no line of text: its marker is beside its
+        // first block (`traverse_list_item` inks no prose then)
+        let textless = text.text.is_empty() && !item.blocks.is_empty();
         let laid = self.lay_out(&text, base, self.width - indent);
         let mut marker_base = marker_base.clone();
         marker_base.align = Alignment::Start;
@@ -2897,9 +2912,11 @@ impl Layout<'_> {
             self.pages.draw_line(&marker_laid, 0, x, self.y);
         }
         let x = self.x + indent;
-        self.draw_text(&laid, x);
-        if item.principal.is_some() {
-            self.space(after_text);
+        if !textless {
+            self.draw_text(&laid, x);
+            if item.principal.is_some() {
+                self.space(after_text);
+            }
         }
         if !item.blocks.is_empty() {
             self.item_blocks(&item.blocks, indent, item_next);

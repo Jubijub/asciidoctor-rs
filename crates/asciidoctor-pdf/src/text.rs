@@ -874,6 +874,17 @@ fn lay_out_once(
         });
         top += metrics.line_height;
     }
+    // a hard break that ends the text ends its last line, without an empty line after it
+    // (Prawn prints a line after a newline only when text follows)
+    if text.ends_with('\u{2028}')
+        && lines.len() > 1
+        && lines
+            .last()
+            .is_some_and(|l| l.runs.iter().all(|r| r.glyphs.is_empty() || r.width == 0.0))
+    {
+        lines.pop();
+        finished.pop();
+    }
     let count = lines.len();
     for (k, line) in lines.iter_mut().enumerate() {
         let justify = base.align == Alignment::Justify && k + 1 < count && !finished[k];

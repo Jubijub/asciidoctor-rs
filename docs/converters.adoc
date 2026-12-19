@@ -293,6 +293,13 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    line breaking doesn't count but the line's alignment does (`Fragment#width`,
    `Arranger#line_width`): what follows moves right, a centred or right-aligned line moves
    back, a justified line's spaces are narrower.
+** An empty listing is as high as its padding and the leading and line gap of its font
+   (Prawn typesets no line). A list item without text but with blocks has no line for its
+   text: its marker is beside its first block (`traverse_list_item`). The blocks before the
+   first section (the preamble) keep their last margin to themselves, and the preamble has a
+   block's below it (`convert_preamble`), as a callout list in a list item has the prose
+   margin when a block follows (`convert_colist`, not a nested list's exception). A hard
+   break that ends a text has no empty line after it.
 ** Prose is normalized as asciidoctor-pdf's formatter does (`normalize_space`): a run of
    spaces is one space, and a text that follows a sibling text (or passthrough) ending with
    a space starts without one; not in table cells, which prawn-table doesn't normalize.
