@@ -1,0 +1,7 @@
+= Book With a Logo
+:doctype: book
+:title-logo-image: image:photo.png[Logo,pdfwidth=2in,align=left]
+
+== One
+
+Text.

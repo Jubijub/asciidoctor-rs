@@ -403,7 +403,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `for t in header-footer valign start-at start-at-number; do scripts/compare-pdf-with-ruby.py
   -a pdf-theme=$PWD/crates/asciidoctor-pdf/fixtures/running/$t-theme.yml
   crates/asciidoctor-pdf/fixtures/running/*.adoc; done`. Not yet: images in the running
-  content (`image:` as a column's content, background images).
+  content's background image (`<periphery>_background_image`).
 * A title page shows the title partitioned at the last `title-separator` (`:`) and a space:
   the title, then the subtitle (`title_page_subtitle_*`). An article with a title page
   (`title-page`) numbers its pages from its body, and its table of contents has pages of its
@@ -460,10 +460,17 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   line as high as itself and sits on the font's descender, else it is centred in the line.
   Each takes the place of a private use character spaced to its width (Prawn's U+2063 spaced
   so), which breaks lines as Prawn does. `crates/asciidoctor-pdf/fixtures/images` has block and
-  inline images, identical to Ruby's in positions and, rendered, in looks. Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
+  inline images, identical to Ruby's in positions and, rendered, in looks. Images in the
+  running content (`image:path[alt,width]`, from the theme's directory) and the logo of the
+  title page (`title-logo-image`, `title_page_logo_image`, at `title_page_logo_top`, aligned
+  by `title_page_logo_align`) are fitted as `resolve_image_options` does (`fit`: `contain`,
+  `none`, `fill`, `cover`, `scale-down`; else the explicit width, else contained); an image
+  of the running content that can't be read is its alt text. A `data:` URI target is decoded
+  (base64). Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Not yet: remote images (`allow-uri-read`) and `data:` URIs, images in the running content,
+* Not yet: remote images (`allow-uri-read`), background images of the running content and
+  the page, front and back covers,
   icons of the `fi` and `mdi` sets, the table and
   admonition details (frame and grid, icons), keeping blocks together,
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A.

@@ -764,7 +764,73 @@ impl Layout<'_> {
                 base.line_height = 1.0 + leading / base.size;
                 // `formatted_text_box` without the styles of the font
                 base.own_styles = true;
-                let rich = if content == "{page-number}" {
+                // an image (`image:path[alt,width]`, the path from the theme's directory), fitted
+                // in the column (`resolve_image_options`), placed by the column's alignment and
+                // `<periphery>_image_vertical_align`; one that can't be read is its alt text
+                let mut drawn = false;
+                if let Some((path, attrlist)) = image_macro(content) {
+                    let path = attributes.substitute(&path);
+                    let path = std::path::Path::new(&path);
+                    let full = if path.is_absolute() {
+                        path.to_owned()
+                    } else {
+                        self.theme
+                            .dir
+                            .clone()
+                            .unwrap_or_else(|| std::path::PathBuf::from("."))
+                            .join(path)
+                    };
+                    let list = asciidoc_parser::attrlist::AttrList::parse(&attrlist);
+                    let attr = |n: &str| -> Option<&str> {
+                        list.get(n).or_else(|| {
+                            let k = ["alt", "width"].iter().position(|p| *p == n)?;
+                            list.positional.get(k)?.as_deref()
+                        })
+                    };
+                    let fitted = std::fs::read(&full).ok().and_then(|data| {
+                        self.fit_image(&data, &attr, (width, content_height))
+                            .map(|size| (data, size))
+                    });
+                    if let Some((data, (w, h))) = fitted {
+                        let x = content_left
+                            + left
+                            + match column.align {
+                                Alignment::Center => (width - w) / 2.0,
+                                Alignment::Right | Alignment::End => width - w,
+                                _ => 0.0,
+                            };
+                        let top = layout.top + layout.padding[0] + content_offset;
+                        let image_valign = self
+                            .str(&format!("{periphery}_image_vertical_align"))
+                            .map_or(valign.as_str(), |v| v);
+                        let y = top
+                            + match image_valign {
+                                "middle" | "center" => (content_height - h) / 2.0,
+                                "bottom" => content_height - h,
+                                _ => 0.0,
+                            };
+                        page.push(Op::Image {
+                            x,
+                            y,
+                            w,
+                            h,
+                            data: Rc::new(data),
+                        });
+                        if let Some(link) = attr("link") {
+                            page.push(Op::Link {
+                                x,
+                                y,
+                                w,
+                                h,
+                                uri: Rc::from(link),
+                            });
+                        }
+                        drawn = true;
+                    }
+                }
+                let rich = if drawn {
+                    None
+                } else if content == "{page-number}" {
                     pagenums.then(|| Rich::plain(&label))
                 } else {
                     // the lines with an attribute that isn't set are left out
@@ -861,7 +927,7 @@ fn unresolved(line: &str, attributes: &asciidoc_parser::Attributes) -> bool {
 }
 
 /// A theme value as Ruby's `to_s` gives it (the content of a column may be a number).
-fn value_string(value: &Value) -> String {
+pub(super) fn value_string(value: &Value) -> String {
     match value {
         Value::Str(s) => s.clone(),
         Value::Bool(b) => b.to_string(),

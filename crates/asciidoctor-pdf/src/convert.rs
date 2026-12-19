@@ -116,6 +116,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         next_name: None,
         float_box: None,
         unnormalized: false,
+        pinned: false,
         after_text: false,
         header_end: doc
             .header
@@ -212,6 +213,8 @@ struct Layout<'a> {
     next_name: Option<String>,
     /// Whether the text keeps its runs of spaces (a table cell's), where prose has one.
     unnormalized: bool,
+    /// Whether the image being converted stays on the page (the title page's logo: `pinned`).
+    pinned: bool,
     /// Whether the inline being converted follows a text among its siblings.
     after_text: bool,
     /// The room beside a floated image, for the paragraphs after it (`init_float_box`).
@@ -1000,7 +1003,9 @@ impl Layout<'_> {
                 None => default,
             }
         };
-        self.y = self.margin[0] + top("title_page_title_top", 0.55 * self.pages.height);
+        let title_top = top("title_page_title_top", 0.55 * self.pages.height);
+        self.title_logo(align);
+        self.y = self.margin[0] + title_top;
         let mut base = self.base("title_page_title", Some("heading_h1"));
         base.align = align;
         let rich = self.rich(&header.title, &base);
@@ -1050,6 +1055,109 @@ impl Layout<'_> {
             self.text(&Rich::plain(&revision.join(", ")), &base, 0.0);
         }
         self.new_page();
+    }
+
+    /// The logo of the title page (`ink_title_page`): `title-logo-image` (from `imagesdir`)
+    /// or the theme's `title_page_logo_image` (from its directory), an image macro or a path,
+    /// converted as a block image kept on the page at `title_page_logo_top` (its `top`),
+    /// aligned by its `align`, `title_page_logo_align` or the title page's.
+    fn title_logo(&mut self, title_align: Alignment) {
+        if self.str("title_page_logo_display") == Some("none") {
+            return;
+        }
+        let (value, from_theme) = match self.doc_attr("title-logo-image") {
+            Some(v) => (v.to_owned(), false),
+            None => match self.str("title_page_logo_image") {
+                Some(v) => (v.to_owned(), true),
+                None => return,
+            },
+        };
+        let (path, attrlist) = image_macro(&value).unwrap_or((value.clone(), String::new()));
+        let list = asciidoc_parser::attrlist::AttrList::parse(&attrlist);
+        let mut attributes = std::collections::BTreeMap::new();
+        for (k, name) in ["alt", "width", "height"].iter().enumerate() {
+            if let Some(Some(v)) = list.positional.get(k) {
+                attributes.insert((*name).to_owned(), v.clone());
+            }
+        }
+        for (k, v) in &list.named {
+            attributes.insert(k.clone(), v.clone());
+        }
+        let path = if from_theme {
+            let attrs = self.parse.attributes.at(self.parse.source.len() + 1);
+            let path = attrs.substitute(&path);
+            let p = std::path::Path::new(&path);
+            if p.is_absolute() {
+                path
+            } else {
+                self.theme
+                    .dir
+                    .clone()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+                    .join(p)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        } else {
+            path
+        };
+        let named = |v: &str| matches!(v, "left" | "center" | "right");
+        let align = attributes
+            .get("align")
+            .filter(|a| named(a))
+            .cloned()
+            .or_else(|| {
+                self.str("title_page_logo_align")
+                    .filter(|a| named(a))
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| {
+                match title_align {
+                    Alignment::Center => "center",
+                    Alignment::Right | Alignment::End => "right",
+                    _ => "left",
+                }
+                .to_owned()
+            });
+        attributes.insert("align".into(), align);
+        let top = attributes.get("top").cloned().or_else(|| {
+            self.theme
+                .get("title_page_logo_top")
+                .map(running::value_string)
+        });
+        let mut block = Block {
+            name: "image".into(),
+            target: Some(path),
+            ..Default::default()
+        };
+        block.metadata.attributes = attributes.into_iter().collect();
+        if from_theme {
+            block
+                .metadata
+                .attributes
+                .insert("imagesdir".into(), String::new());
+        }
+        let before = self.y;
+        if let Some(top) = top {
+            let height = self.pages.height - self.margin[0] - self.margin[2];
+            self.y = if let Some(vh) = top.strip_suffix("vh") {
+                vh.trim().parse::<f32>().unwrap_or(0.0) / 100.0 * self.pages.height
+            } else if let Some(pct) = top.strip_suffix('%') {
+                self.margin[0] + pct.trim().parse::<f32>().unwrap_or(0.0) / 100.0 * height
+            } else {
+                self.margin[0] + self.measure(Some(&top)).unwrap_or(0.0)
+            };
+        }
+        let (x, width) = (self.x, self.width);
+        let left = self.num("title_page_logo_margin_left").unwrap_or(0.0);
+        let right = self.num("title_page_logo_margin_right").unwrap_or(0.0);
+        self.x += left;
+        self.width -= left + right;
+        let pinned = std::mem::replace(&mut self.pinned, true);
+        self.image(&block);
+        self.pinned = pinned;
+        (self.x, self.width) = (x, width);
+        self.y = before;
     }
 
     /// The footnotes, at the end of the document.
@@ -2430,13 +2538,68 @@ impl Layout<'_> {
         self.str("image_align").unwrap_or("left")
     }
 
-    /// The size of a block image (`convert_image`): its width from `pdfwidth`, `scaledwidth`,
-    /// `width` (in pixels) or its own (at 96 dpi), at most the available width.
+    /// The size of an image in a container (`resolve_image_options` and Prawn's `image`): by its
+    /// `fit` (`none`: its explicit or own width; `scale-down`: within the container only when
+    /// larger; `cover`: covering it; `fill`: it, an SVG contained; `contain`), else its explicit
+    /// width, else contained.
+    fn fit_image<'v>(
+        &self,
+        data: &[u8],
+        attr: &dyn Fn(&str) -> Option<&'v str>,
+        (cw, ch): (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let svg = crate::page::is_svg(data);
+        let (iw, ih) = if svg {
+            crate::page::svg_size(data, (cw, ch), None).map(|(w, h, _)| (w, h))?
+        } else {
+            crate::page::image_size(data).map(|(w, h)| (w as f32 * 0.75, h as f32 * 0.75))?
+        };
+        let ratio = ih / iw.max(0.001);
+        let contain = || {
+            let w = cw.min(ch / ratio);
+            (w, w * ratio)
+        };
+        let width = |w: f32| (w, w * ratio);
+        let explicit = || match self.explicit_width_of(attr, cw, false) {
+            Some(ExplicitWidth::Pt(w)) => Some(w),
+            Some(ExplicitWidth::Scale(s)) => Some(iw * s),
+            None => None,
+        };
+        Some(match attr("fit") {
+            Some("none") => width(explicit().unwrap_or(iw)),
+            Some("scale-down") => match explicit() {
+                Some(w) if w > cw || w * ratio > ch => contain(),
+                Some(w) => width(w),
+                None if iw > cw || ih > ch => contain(),
+                None => (iw, ih),
+            },
+            Some("cover") => {
+                if cw * ratio < ch {
+                    (ch / ratio, ch)
+                } else {
+                    width(cw)
+                }
+            }
+            Some("fill") if !svg => (cw, ch),
+            Some(_) => contain(),
+            None => explicit().map_or_else(contain, width),
+        })
+    }
+
+    /// The width a block image is given (`resolve_explicit_width` with the theme's fallback).
+    fn explicit_width(&self, block: &Block, bounds: f32) -> Option<ExplicitWidth> {
+        self.explicit_width_of(&|n| block.metadata.attr(n), bounds, true)
+    }
+
     /// The width an image is given (`resolve_explicit_width`): `pdfwidth` (`%` of `bounds`,
     /// `iw` a scale of its own width, `vw` of the page's), `scale`, `scaledwidth`, the theme's
-    /// `image_width`, else `width` (pixels, or `%`; at most `bounds`).
-    fn explicit_width(&self, block: &Block, bounds: f32) -> Option<ExplicitWidth> {
-        let attr = |n: &str| block.metadata.attr(n);
+    /// `image_width` (with `fallback`), else `width` (pixels, or `%`; at most `bounds`).
+    fn explicit_width_of<'v>(
+        &self,
+        attr: &dyn Fn(&str) -> Option<&'v str>,
+        bounds: f32,
+        fallback: bool,
+    ) -> Option<ExplicitWidth> {
         let pct = |v: &str| {
             v.strip_suffix('%')
                 .and_then(|p| p.trim().parse::<f32>().ok())
@@ -2467,7 +2630,7 @@ impl Layout<'_> {
                 None => ExplicitWidth::Pt(self.measure(Some(w)).unwrap_or(0.0)),
             });
         }
-        if let Some(w) = self.theme.get("image_width") {
+        if let Some(w) = self.theme.get("image_width").filter(|_| fallback) {
             return Some(match w {
                 Value::Str(v) if v.ends_with('%') => {
                     ExplicitWidth::Pt(pct(v).unwrap_or(100.0) / 100.0 * bounds)
@@ -2614,7 +2777,9 @@ impl Layout<'_> {
         } else {
             0.0
         };
-        self.ensure(height + caption);
+        if !self.pinned {
+            self.ensure(height + caption);
+        }
         let available = self.bottom() - self.y - caption;
         if height > available {
             height = available;
@@ -2685,7 +2850,9 @@ impl Layout<'_> {
             self.y = top;
             return;
         }
-        self.margin_bottom(self.block_margin());
+        if !self.pinned {
+            self.margin_bottom(self.block_margin());
+        }
     }
 
     /// `ink_paragraph_in_float_box`: the lines of a paragraph beside a floated image while they
@@ -2766,7 +2933,12 @@ impl Layout<'_> {
 
     /// The bytes of a local image: the target in `imagesdir`, from the document's directory.
     fn read_image(&self, target: &str, imagesdir: Option<&str>) -> Option<Vec<u8>> {
-        if target.contains("://") || target.starts_with("data:") {
+        // a data URI: its base64 data (`Base64Encoded`)
+        if let Some(rest) = target.strip_prefix("data:") {
+            let (_, data) = rest.split_once(";base64,")?;
+            return base64_decode(data);
+        }
+        if target.contains("://") {
             return None;
         }
         let docdir = std::path::PathBuf::from(self.doc_attr("docdir").unwrap_or("."));
@@ -4594,6 +4766,40 @@ fn expand_tabs(rich: &Rich) -> Rich {
         .map(|(r, st)| (map[r.start]..map[r.end], st.clone()))
         .collect();
     out
+}
+
+/// Base64 data, decoded (padding and whitespace ignored); `None` if it isn't base64.
+fn base64_decode(data: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in data.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// `ImageAttributeValueRx`: a theme or attribute value that is an image macro
+/// (`image:path[attrs]`), its path and attribute list.
+fn image_macro(value: &str) -> Option<(String, String)> {
+    let rest = value.strip_prefix("image:")?;
+    let rest = rest.strip_prefix(':').unwrap_or(rest);
+    let rest = rest.strip_suffix(']')?;
+    let open = rest.find('[')?;
+    Some((rest[..open].to_owned(), rest[open + 1..].to_owned()))
 }
 
 /// A page number in lower case roman numerals (front matter).

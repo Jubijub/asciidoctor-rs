@@ -1,0 +1,23 @@
+extends: default
+header:
+  height: 0.75in
+  vertical_align: middle
+  recto:
+    columns: <40% =20% >40%
+    left:
+      content: '{document-title}'
+    center:
+      content: image:logo.png[Logo,width=40]
+    right:
+      content: image:missing.png[Missing]
+  verso:
+    left:
+      content: image:logo.png[Logo]
+    right:
+      content: '{page-number}'
+footer:
+  recto:
+    left:
+      content: image:../images/px.svg[SVG,fit=contain]
+    right:
+      content: '{page-number}'
