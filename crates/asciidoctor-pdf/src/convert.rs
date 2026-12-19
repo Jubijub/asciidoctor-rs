@@ -118,6 +118,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         float_box: None,
         unnormalized: false,
         measuring: false,
+        hyphens: None,
         index: Vec::new(),
         block_pages: Default::default(),
         column_flow: None,
@@ -221,6 +222,8 @@ struct Layout<'a> {
     unnormalized: bool,
     /// Whether a block is being laid out only to measure it (`dry_run`).
     measuring: bool,
+    /// The language prose is hyphenated in (`hyphens`), if it is.
+    hyphens: Option<hypher::Lang>,
     /// The index terms of the document, in order (`IndexCatalog`).
     index: Vec<index::Occurrence>,
     /// The page each block starts on, by where it starts in the source.
@@ -664,6 +667,7 @@ impl Layout<'_> {
                 self.space(self.num("heading_margin_bottom").unwrap_or(10.8));
             }
         }
+        self.hyphens = self.hyphen_language();
         collect_titles(&doc.blocks, &mut self.titles);
         index::collect(&doc.blocks, &mut self.index);
         collect_title_ids(&doc.blocks, &mut self.title_ids);
@@ -1298,7 +1302,7 @@ impl Layout<'_> {
                 let mut rich = Rich::default();
                 rich.push(&format!("{}.", k + 1), Some(label_style.clone()));
                 rich.push(" ", None);
-                append(&mut rich, note);
+                append(&mut rich, &self.hyphenate(note.clone()));
                 self.lay_out(&rich, &base, self.width)
             })
             .collect();
@@ -1887,6 +1891,7 @@ impl Layout<'_> {
         let keep = self.hardbreaks(block);
         let before = std::mem::replace(&mut self.keep_newlines, keep);
         let rich = self.rich(inlines, &base);
+        let rich = self.hyphenate(rich);
         self.keep_newlines = before;
         if let Some(float) = self
             .float_box
@@ -2063,6 +2068,102 @@ impl Layout<'_> {
             }
         }
         None
+    }
+
+    /// The language of hyphenation (`init_pdf`): `hyphens` (else the theme's `base_hyphens`),
+    /// a language code, else `lang`, else English. `None` without either.
+    fn hyphen_language(&self) -> Option<hypher::Lang> {
+        let given = match self.doc_attr("hyphens") {
+            Some(v) => Some(v.to_owned()),
+            None if !self.parse.attributes.is_locked("hyphens") => self
+                .theme
+                .get("base_hyphens")
+                .map(|v| v.as_str().unwrap_or_default().to_owned()),
+            None => None,
+        }?;
+        let lang = if given.is_empty() {
+            self.doc_attr("lang").unwrap_or("en").to_owned()
+        } else {
+            given
+        };
+        let code = lang.to_ascii_lowercase();
+        let code: [u8; 2] = code.as_bytes().get(..2)?.try_into().ok()?;
+        hypher::Lang::from_iso(code).or(Some(hypher::Lang::English))
+    }
+
+    /// Prose with soft hyphens where its words may break (`hyphenate_words_pcdata`), when the
+    /// document is hyphenated: every word but those of a bare URL (`<a class="bare">`).
+    fn hyphenate(&self, rich: Rich) -> Rich {
+        let Some(lang) = self.hyphens else {
+            return rich;
+        };
+        let bare = |at: usize| {
+            rich.spans.iter().any(|(r, s)| {
+                r.contains(&at)
+                    && s.link
+                        .as_deref()
+                        .is_some_and(|l| rich.text.get(r.clone()) == Some(l))
+            })
+        };
+        let mut out = Rich::default();
+        let mut map = vec![0; rich.text.len() + 1];
+        let mut shys = Vec::new();
+        let mut k = 0;
+        let text = rich.text.as_str();
+        while k < text.len() {
+            let c = text[k..].chars().next().unwrap_or(' ');
+            if c.is_alphanumeric() || c == '_' {
+                let end = text[k..]
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .map_or(text.len(), |e| k + e);
+                let word = &text[k..end];
+                let pieces: Vec<&str> = if bare(k) {
+                    vec![word]
+                } else {
+                    hypher::hyphenate_bounded(word, lang, 2, 2).collect()
+                };
+                let mut at = k;
+                for (n, piece) in pieces.iter().enumerate() {
+                    if n > 0 {
+                        // as small as a break mark: no room, not drawn (a hyphen is drawn where
+                        // the line breaks)
+                        let at = out.text.len();
+                        out.text.push('\u{ad}');
+                        shys.push(at..out.text.len());
+                    }
+                    for (i, ch) in piece.char_indices() {
+                        for m in &mut map[at + i..at + i + ch.len_utf8()] {
+                            *m = out.text.len() + i;
+                        }
+                    }
+                    out.text.push_str(piece);
+                    at += piece.len();
+                }
+                k = end;
+            } else {
+                for m in &mut map[k..k + c.len_utf8()] {
+                    *m = out.text.len();
+                }
+                out.text.push(c);
+                k += c.len_utf8();
+            }
+        }
+        map[text.len()] = out.text.len();
+        out.spans = rich
+            .spans
+            .iter()
+            .map(|(r, st)| (map[r.start]..map[r.end], st.clone()))
+            .collect();
+        for range in shys {
+            out.spans.push((
+                range,
+                Style {
+                    size: Some(text::BREAK_MARK_SIZE),
+                    ..Default::default()
+                },
+            ));
+        }
+        out
     }
 
     /// The height of a block laid out from the top of a page, without its bottom margin
@@ -3326,6 +3427,7 @@ impl Layout<'_> {
             .principal
             .as_deref()
             .map(|p| self.rich(p, base))
+            .map(|r| self.hyphenate(r))
             .unwrap_or_default();
         // an item without text but with blocks has no line of text: its marker is beside its
         // first block (`traverse_list_item` inks no prose then)
@@ -4502,6 +4604,10 @@ impl Layout<'_> {
         let outer = std::mem::replace(&mut self.unnormalized, true);
         let rich = self.cell_rich_in(cell, base);
         self.unnormalized = outer;
+        let rich = match cell.content {
+            CellContent::Literal(_) => rich,
+            _ => self.hyphenate(rich),
+        };
         // `guard_indentation` of the cell's text
         expand_tabs(&rich)
     }

@@ -436,6 +436,13 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   to page. An `[index]` section without terms is left out, as is its entry in the table of
   contents. A term's page is the page its block starts on (Ruby's: the page of its line).
   `crates/asciidoctor-pdf/fixtures/index` is identical to Ruby's.
+* Hyphenation (`hyphens`, else the theme's `base_hyphens`; the language from its value, else
+  `lang`, else English): the words of paragraphs, list items, table cells and footnotes have
+  soft hyphens where they may break (not those of a bare URL), which take no room; a line that
+  ends at one ends with a hyphen, and may end there only if the hyphen fits too (Prawn counts
+  it). The breaks are hypher's (TeX patterns of hyph-utf8, at least two letters on each side);
+  Ruby's are those of the text-hyphen gem (Knuth's and Kuiken's older patterns, under a licence
+  limited to non-commercial use, so not taken here): some words break elsewhere.
 * `%unbreakable` blocks (admonitions, listings, examples, open blocks, quotes, sidebars,
   stem blocks, tables) start on the next page when they fit on a page but not on what is left
   of this one (`arrange_block`'s `keep_together`, measured by laying them out on a scratch
@@ -492,7 +499,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 * Not yet: remote images (`allow-uri-read`), background images of the running content and
   the page, front and back covers,
   icons of the `fi` and `mdi` sets, dashed and dotted borders, the
-  orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A.
+  orphans and widows, `media=prepress` recto/verso margins, PDF/A.
 
 == Formatter and linter (after the PDF details)
 

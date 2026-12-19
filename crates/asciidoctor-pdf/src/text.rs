@@ -330,6 +330,53 @@ fn pad_boxes(line: &mut Line, align: Alignment) {
     }
 }
 
+/// A hyphen at the end of a line broken at a soft hyphen: a glyph run after its last run, in
+/// its font, size and colour.
+fn add_hyphen(line: &mut Line, text: &str, fonts: &Fonts) {
+    let Some(end) = line
+        .runs
+        .iter()
+        .filter(|r| r.size > BREAK_MARK_SIZE)
+        .flat_map(|r| r.glyphs.iter())
+        .map(|g| g.range.end)
+        .max()
+    else {
+        return;
+    };
+    // the soft hyphen right after the line's last visible glyph, with text after it
+    let after = text[end..].trim_start_matches(MARK);
+    let Some(rest) = after.strip_prefix('\u{ad}') else {
+        return;
+    };
+    if rest.trim_start_matches(MARK).is_empty() {
+        return;
+    }
+    let Some(last) = line.runs.iter().rposition(|r| r.size > BREAK_MARK_SIZE) else {
+        return;
+    };
+    let run = &line.runs[last];
+    let Some(id) = fonts.glyph(&run.font, '-') else {
+        return;
+    };
+    let advance = fonts.advance(&run.font, id).unwrap_or(0.0) * run.size;
+    let shy = text.len() - after.len();
+    let hyphen = GlyphRun {
+        x: run.x + run.width,
+        width: advance,
+        glyphs: vec![Glyph {
+            id,
+            x: 0.0,
+            y: 0.0,
+            advance,
+            range: shy..shy + '\u{ad}'.len_utf8(),
+        }],
+        underline: false,
+        strikethrough: false,
+        ..run.clone()
+    };
+    line.runs.insert(last + 1, hyphen);
+}
+
 /// Justifies a line as Prawn does (`word_spacing_for_this_line`): the room left between its
 /// last visible character (by its own advance) and `width` shared by its spaces (not those
 /// that end it), each glyph after them moved right.
@@ -486,6 +533,72 @@ impl Laid {
 
 /// Lays out `rich` text in `width`.
 pub fn lay_out(
+    fonts: &mut Fonts,
+    lcx: &mut LayoutContext<Brush>,
+    rich: &Rich,
+    base: &Base,
+    width: f32,
+) -> Laid {
+    if !rich.text.contains('\u{ad}') {
+        return lay_out_fragments(fonts, lcx, rich, base, width);
+    }
+    // a line may end at a soft hyphen only if its hyphen fits too (Prawn's line wrap counts
+    // the soft hyphen's width at the end of a line): one that doesn't is taken out, and the
+    // text laid out again
+    let mut rich = rich.clone();
+    for _ in 0..16 {
+        let laid = lay_out_fragments(fonts, lcx, &rich, base, width);
+        let mut over = None;
+        for line in &laid.lines {
+            let Some(hyphen) = line.runs.iter().rposition(|r| {
+                r.glyphs.len() == 1
+                    && laid.text.get(r.glyphs[0].range.clone()) == Some("\u{ad}")
+                    && r.size > BREAK_MARK_SIZE
+            }) else {
+                continue;
+            };
+            let run = &line.runs[hyphen];
+            if run.x + run.width > width + 0.001 {
+                // the soft hyphen in the text (the laid out text may hold marks)
+                let at = run.glyphs[0].range.start;
+                let marks = laid.marks.iter().filter(|&&m| m < at).count() * MARK.len();
+                over = Some(at - marks);
+                break;
+            }
+        }
+        let Some(at) = over else {
+            return laid;
+        };
+        let shy = '\u{ad}'.len_utf8();
+        let mut next = rich_without(&rich, at..at + shy);
+        std::mem::swap(&mut rich, &mut next);
+    }
+    lay_out_fragments(fonts, lcx, &rich, base, width)
+}
+
+/// `rich` without the text in `range`, its styles kept on the rest.
+fn rich_without(rich: &Rich, range: Range<usize>) -> Rich {
+    let shift = |p: usize| {
+        if p >= range.end {
+            p - range.len()
+        } else {
+            p.min(range.start)
+        }
+    };
+    let mut text = rich.text.clone();
+    text.replace_range(range.clone(), "");
+    Rich {
+        text,
+        spans: rich
+            .spans
+            .iter()
+            .map(|(r, s)| (shift(r.start)..shift(r.end), s.clone()))
+            .collect(),
+    }
+}
+
+/// [`lay_out`] once the soft hyphens are settled.
+fn lay_out_fragments(
     fonts: &mut Fonts,
     lcx: &mut LayoutContext<Brush>,
     rich: &Rich,
@@ -919,6 +1032,10 @@ fn lay_out_once(
     {
         lines.pop();
         finished.pop();
+    }
+    // a line broken at a soft hyphen ends with a hyphen (Prawn prints the soft hyphen there)
+    for line in &mut lines {
+        add_hyphen(line, text, fonts);
     }
     let count = lines.len();
     for (k, line) in lines.iter_mut().enumerate() {

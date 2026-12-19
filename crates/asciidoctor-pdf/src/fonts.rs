@@ -355,6 +355,16 @@ impl Fonts {
         }
     }
 
+    /// The glyph of a character in a font laid out with (its `cmap`), if it has one.
+    pub fn glyph(&self, font: &parley::FontData, c: char) -> Option<u32> {
+        use skrifa::MetadataProvider;
+        let font = skrifa::FontRef::from_index(font.data.data(), font.index).ok()?;
+        font.charmap()
+            .map(c)
+            .map(|g| g.to_u32())
+            .filter(|&g| g != 0)
+    }
+
     /// The advance of a glyph of a font laid out with, in ems, without kerning (its `hmtx`).
     pub fn advance(&self, font: &parley::FontData, glyph: u32) -> Option<f32> {
         glyph_advance(font.data.data(), glyph)

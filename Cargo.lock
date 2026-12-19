@@ -67,11 +67,13 @@ version = "0.1.0"
 dependencies = [
  "asciidoc-parser",
  "asciidoctor",
+ "hypher",
  "krilla",
  "krilla-svg",
  "parley",
  "saphyr",
  "serde_json",
+ "skrifa",
  "usvg",
 ]
 
@@ -450,6 +452,12 @@ checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
  "hashbrown 0.17.2",
 ]
+
+[[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
 
 [[package]]
 name = "icu_collections"
