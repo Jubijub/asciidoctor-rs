@@ -602,3 +602,35 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   unchecked result of a file parts from the source.
 * Not yet: list markers and delimiter lengths (changing either can change nesting), spacing
   in attribute lists.
+
+=== The linter (`crates/asciidoc-lint`)
+
+* `asciidoc-lint [--select RULES] [--extend-select RULES] [--ignore RULES] [--line-width N]
+  [-a NAME] [--output-format text|json] [--config FILE] [--list-rules] [PATH]...` prints
+  `file:line:column: CODE [*] message` (`[*]`: `asciidoc-format` fixes it) and exits with 1
+  when it finds something. Rules are named by code or name (`AD001`, `trailing-whitespace`,
+  `ALL`), in `[lint]` of `asciidoc.toml` too, where `attributes` lists the attributes the
+  documents are converted with (`-a`).
+* Style rules, on the tree of the file alone, all but `line-too-long` fixed by the
+  formatter: AD001 `trailing-whitespace`, AD002 `multiple-blank-lines`, AD003
+  `blocks-without-blank-line` (a callout list under its block aside), AD004 `heading-style`
+  (setext section titles, Markdown `#`, closing markers, several spaces after the marker;
+  a setext document title is left, as by the formatter), AD005 `blank-lines-at-edges`,
+  AD006 `missing-final-newline`, AD007 `line-too-long` (prose lines that could break; off by
+  default).
+* Rules about meaning, on the document as Asciidoctor reads it (`asciidoctor::parse`: the
+  attributes of the API, the includes expanded from the file's directory), reporting only
+  what is in the file (expanded offsets mapped back past the inclusions): AD101
+  `section-level-skip` (Ruby's "section title out of sequence"), AD102 `level-0-section`
+  (outside a book), AD103 `duplicate-id` (block anchors, `#id` and `id=`, inline anchors),
+  AD104 `unresolved-xref` (an internal cross reference to no id, title or reference text,
+  with the ids Asciidoctor generates, `html5::prepare`), AD105 `undefined-attribute` (a
+  reference to an attribute not set where it is: the timeline, the intrinsic attributes,
+  those Asciidoctor sets at run time, `attributes` of the configuration), AD106
+  `unterminated-block`, AD107 `preprocessor` (the preprocessor's errors: includes not
+  found, URIs without `allow-uri-read`, unterminated conditionals), AD108 `image-alt` (off by
+  default).
+* `tests/formatted.rs`: formatting any document of the clones leaves nothing for the rules
+  the formatter fixes. Over the clones, the rules about meaning find real problems (a broken
+  cross reference in the specification's `header.adoc`, example fragments meant to be
+  included elsewhere).

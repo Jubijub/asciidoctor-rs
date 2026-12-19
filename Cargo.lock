@@ -46,6 +46,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "asciidoc-lint"
+version = "0.1.0"
+dependencies = [
+ "asciidoc-format",
+ "asciidoc-parser",
+ "asciidoctor",
+ "rowan",
+ "serde_json",
+]
+
+[[package]]
 name = "asciidoc-parser"
 version = "0.1.0"
 dependencies = [

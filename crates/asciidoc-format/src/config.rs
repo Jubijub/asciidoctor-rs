@@ -10,6 +10,7 @@
 //! [lint]
 //! select = ["ALL"]           # rule codes or names, or ALL (default: the default rules)
 //! ignore = ["AD007"]
+//! attributes = ["product"]   # set when converting (`-a product=...`)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -51,6 +52,10 @@ pub struct LintConfig {
     #[serde(default)]
     pub ignore: Vec<String>,
     pub line_width: Option<usize>,
+    /// Attributes the documents are converted with (`-a name`), which `undefined-attribute`
+    /// takes as defined.
+    #[serde(default)]
+    pub attributes: Vec<String>,
 }
 
 impl Config {

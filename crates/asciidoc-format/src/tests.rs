@@ -41,6 +41,12 @@ fn blocks_that_touch_get_a_blank_line() {
 }
 
 #[test]
+fn callout_lists_stay_under_their_block() {
+    let src = "----\ncode // <1>\n----\n<1> The code.\n";
+    assert_eq!(fmt(src), src);
+}
+
+#[test]
 fn headings_in_the_equals_form() {
     assert_eq!(
         fmt("Doc Title\n=========\n\nSection\n-------\n\ntext\n"),

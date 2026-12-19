@@ -8,7 +8,7 @@
 //! * the whitespace at the end of lines (Asciidoctor's reader strips it from every line);
 //! * blank lines: none at the start and the end of the document, at most one in a row between
 //!   blocks and list items, and one between two blocks that touch (in the document, a
-//!   section or a compound delimited block);
+//!   section or a compound delimited block), a callout list under its block aside;
 //! * headings: the `=` form (`== Title`) for setext (underlined) and Markdown (`##`) titles,
 //!   one space after the marker, no closing marker (a setext document title stays: it turns
 //!   on `compat-mode`);
@@ -161,6 +161,16 @@ fn finish(out: &str, src: &str) -> String {
     }
 }
 
+/// Whether a node is a callout list (`<1> ...`), which sits right under its verbatim block.
+fn is_callout_list(node: &SyntaxNode) -> bool {
+    node.kind() == LIST
+        && node
+            .descendants_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .find(|t| t.kind() == LIST_MARKER)
+            .is_some_and(|m| m.text().starts_with('<'))
+}
+
 /// Whether a node is a block in a list of blocks.
 fn is_block(kind: SyntaxKind) -> bool {
     matches!(
@@ -268,6 +278,7 @@ impl Printer<'_> {
                     let kind = child.kind();
                     if separate
                         && is_block(kind)
+                        && !is_callout_list(child)
                         && after_block
                         && self.out.ends_with('\n')
                         && !self.at_blank_line()

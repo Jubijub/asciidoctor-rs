@@ -43,6 +43,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 - `scripts/compare-asg-revisions.py REV` compares the whole ASG (with locations) of the adapter at git revision `REV` with the working tree's, over the corpus: run it before committing a parser or model refactoring.
 - `crates/asciidoctor`: the HTML 5 converter (`html5.rs`, one function per `convert_*` method of Ruby's `html5.rb`) and the `asciidoctor-rs` CLI (`cargo run -p asciidoctor -- -s -o - doc.adoc`). `scripts/compare-html-with-ruby.py [--standalone] [--tests]` compares its output with Ruby's over the corpus (`--tests`: over the AsciiDoc inputs of Asciidoctor's test suite) (differences in `target/compare-html/`); rerun it after converter or model changes.
 - `crates/asciidoc-format`: the formatter and the `asciidoc-format` CLI (`cargo run -p asciidoc-format -- --check FILE`), and the `asciidoc.toml` configuration shared with the linter; `tests/corpus.rs` formats the whole corpus. Design in `docs/converters.adoc`.
+- `crates/asciidoc-lint`: the linter and the `asciidoc-lint` CLI (`--list-rules`); `tests/formatted.rs` checks that it agrees with the formatter.
 - `crates/asciidoctor-pdf`: the PDF converter (in progress), following `../asciidoctor-pdf`. `scripts/compare-pdf-themes-with-ruby.py` compares its theme loader with Ruby's over the bundled and fixture themes.
 - `cargo run --example dump_tree -- $'= T\n\ntext'` prints the syntax tree.
 
