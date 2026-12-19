@@ -4848,8 +4848,29 @@ impl Layout<'_> {
                 } else {
                     target.clone()
                 }));
-                let role = attributes.get("role").map(String::as_str);
+                let mut role = attributes.get("role").cloned();
+                let media = self.doc_attr("media").unwrap_or("screen").to_owned();
+                // for print, an email whose text is its address is bare (`convert_inline_anchor`)
+                let mut shown = target.clone();
+                if media != "screen"
+                    && *variant == RefVariant::Link
+                    && let Some(address) = target.strip_prefix("mailto:")
+                {
+                    if address == model::plain_text(inlines) {
+                        role = Some(role.map_or("bare".to_owned(), |r| format!("{r} bare")));
+                    }
+                    if self.attr_here("hide-uri-scheme").is_some() {
+                        shown = address.to_owned();
+                    }
+                }
+                let role = role.as_deref();
                 let bare = role.is_some_and(|r| r.split(' ').any(|r| r == "bare"));
+                // the URL after the text (`show-link-uri`, by default for print)
+                let show_uri = *variant == RefVariant::Link
+                    && !bare
+                    && (self.attr_here("show-link-uri").is_some()
+                        || (media != "screen"
+                            && !self.parse.attributes.is_locked("show-link-uri")));
                 if *variant == RefVariant::Link
                     && bare
                     && (role == Some("bare") || !role.is_some_and(|r| r.contains("nobreak")))
@@ -4865,6 +4886,18 @@ impl Layout<'_> {
                     self.inlines(rich, &title, &s, base);
                 } else {
                     rich.push(&format!("[{target}]"), styled(&s));
+                }
+                if show_uri {
+                    if self.attr_here("hide-uri-scheme").is_some()
+                        && let Some((_, rest)) = shown.split_once("://")
+                    {
+                        shown = rest.to_owned();
+                    }
+                    rich.push(" [", styled(style));
+                    let mut small = style.clone();
+                    small.size = Some(style.size.unwrap_or(base.size) * 0.85);
+                    rich.push(&breakable_uri(&shown), Some(small));
+                    rich.push("]", styled(style));
                 }
             }
             // inline stem, and `[x-]+text+`, as code (`convert_inline_quoted`)
