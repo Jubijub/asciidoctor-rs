@@ -1,0 +1,39 @@
+extends: default
+thematic_break:
+  border_style: dashed
+  border_width: 1
+table:
+  border_style: [dotted, dashed]
+  border_width: 1.5
+  grid_style: dashed
+  head:
+    border_bottom_style: dotted
+sidebar:
+  border_style: double
+  border_width: 3
+  border_color: 336699
+example:
+  border_style: dashed
+  border_width: 1
+admonition:
+  column_rule_style: dotted
+  column_rule_width: 1
+  background_color: FFF8E0
+footer:
+  border_style: dashed
+  border_width: 1
+  column_rule_style: dotted
+  column_rule_width: 1
+  column_rule_color: 999999
+  recto:
+    columns: <50% >50%
+    left:
+      content: left
+    right:
+      content: '{page-number}'
+  verso:
+    columns: <50% >50%
+    left:
+      content: left
+    right:
+      content: '{page-number}'

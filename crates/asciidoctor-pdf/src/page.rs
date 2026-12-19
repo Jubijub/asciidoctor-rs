@@ -37,6 +37,8 @@ pub enum Op {
         stroke: Option<(Rgb, f32)>,
         /// The radius of the corners.
         radius: f32,
+        /// The dash and the gap of a dashed or dotted border.
+        dash: Option<(f32, f32)>,
     },
     Line {
         x1: f32,
@@ -45,6 +47,8 @@ pub enum Op {
         y2: f32,
         color: Rgb,
         width: f32,
+        /// The dash and the gap of a dashed or dotted line.
+        dash: Option<(f32, f32)>,
     },
     Link {
         x: f32,
@@ -291,6 +295,7 @@ impl Pages {
                     fill: b.fill,
                     stroke: b.border,
                     radius: b.radius,
+                    dash: None,
                 });
             }
             open = boxed;
@@ -339,6 +344,7 @@ impl Pages {
                     y2: y,
                     color: run.brush.color,
                     width: thickness,
+                    dash: None,
                 });
             }
             if let Some(uri) = &run.brush.link {
@@ -441,6 +447,7 @@ impl Pages {
                             fill: f,
                             stroke,
                             radius,
+                            dash,
                         } => {
                             let Some(rect) = Rect::from_xywh(*x, *y, w.max(0.01), h.max(0.01))
                             else {
@@ -462,6 +469,15 @@ impl Pages {
                                 path.line_to(x0, y0 + r);
                                 path.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
                                 path.close();
+                            } else if dash.is_some() {
+                                // from the bottom left corner, as Prawn's `re`, so the dashes
+                                // fall where its do
+                                let (x0, y0, x1, y1) = (*x, *y, x + w, y + h);
+                                path.move_to(x0, y1);
+                                path.line_to(x1, y1);
+                                path.line_to(x1, y0);
+                                path.line_to(x0, y0);
+                                path.close();
                             } else {
                                 path.push_rect(rect);
                             }
@@ -470,6 +486,10 @@ impl Pages {
                             surface.set_stroke(stroke.map(|(color, width)| Stroke {
                                 paint: rgb::Color::new(color[0], color[1], color[2]).into(),
                                 width,
+                                dash: dash.map(|(on, off)| krilla::paint::StrokeDash {
+                                    array: vec![on, off],
+                                    offset: 0.0,
+                                }),
                                 ..Default::default()
                             }));
                             surface.draw_path(&path);
@@ -482,6 +502,7 @@ impl Pages {
                             y2,
                             color,
                             width,
+                            dash,
                         } => {
                             let mut path = PathBuilder::new();
                             path.move_to(*x1, *y1);
@@ -491,6 +512,10 @@ impl Pages {
                             surface.set_stroke(Some(Stroke {
                                 paint: rgb::Color::new(color[0], color[1], color[2]).into(),
                                 width: *width,
+                                dash: dash.map(|(on, off)| krilla::paint::StrokeDash {
+                                    array: vec![on, off],
+                                    offset: 0.0,
+                                }),
                                 ..Default::default()
                             }));
                             surface.draw_path(&path);

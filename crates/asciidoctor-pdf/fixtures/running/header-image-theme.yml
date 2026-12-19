@@ -1,0 +1,7 @@
+extends: default
+header:
+  height: 0.75in
+  background_image: image:logo.png[]
+  recto:
+    right:
+      content: "{page-number}"

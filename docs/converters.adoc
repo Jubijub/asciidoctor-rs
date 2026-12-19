@@ -360,7 +360,21 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `_width`, for rows and columns, else the frame's top and left), the frame on the edges
    (`table_border_color`, `_width`, per side), the line under the header
    (`table_head_border_bottom_*`, else 2.5 times the grid's rows), as `grid` and `frame` (or
-   `table-grid`, `table-frame`) keep them; only solid lines (not `dashed`, `dotted`).
+   `table-grid`, `table-frame`) keep them; solid, `dashed` or `dotted`
+   (`table_border_style`, `table_grid_style`, `table_head_border_bottom_style`: a dash and a
+   gap of four times the width, or of the width), as `Cell#draw_borders`; `double`, which
+   prawn-table refuses, is solid.
+** Line styles elsewhere as `stroke_horizontal_rule` and `stroke_vertical_rule` draw them:
+   `thematic_break_border_style`, `admonition_column_rule_style`, `<periphery>_border_style`
+   and `<periphery>_column_rule_style` (`double`: two lines a third of the width each for a
+   horizontal rule, two lines a width either side for a vertical one), and the border of a
+   block box (`<category>_border_style` of code, example, sidebar, admonition, quote and
+   verse: `double` as two rectangles, the inner one two thirds of the width inside). Where
+   a block box breaks across pages, a dashed line 1.2 times the border wide covers its edge
+   in the colour of the page or of the block (`theme_fill_and_stroke_block`). Admonitions,
+   quotes and verses take `<category>_background_color` and `_border_width`; a verse reads
+   the `verse_*` keys. `crates/asciidoctor-pdf/fixtures/styles` exercises them, identical to
+   Ruby's in text, positions and, rendered, looks.
 ** Tables: the columns of an `autowidth` table are as Prawn's `ColumnWidthCalculator` makes
    them (each as wide as its widest cell on one line, the rows holding part of a cell over
    several columns or rows counted last; at least an `M` wide; shrunk towards those minimums
@@ -408,8 +422,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   documents and themes that exercise it, all identical to Ruby's in text and positions:
   `for t in header-footer valign start-at start-at-number; do scripts/compare-pdf-with-ruby.py
   -a pdf-theme=$PWD/crates/asciidoctor-pdf/fixtures/running/$t-theme.yml
-  crates/asciidoctor-pdf/fixtures/running/*.adoc; done`. Not yet: images in the running
-  content's background image (`<periphery>_background_image`).
+  crates/asciidoctor-pdf/fixtures/running/*.adoc; done`. The running content's background
+  image (`<periphery>_background_image`) is fitted to the periphery as Ruby's.
 * A title page shows the title partitioned at the last `title-separator` (`:`) and a space:
   the title, then the subtitle (`title_page_subtitle_*`). An article with a title page
   (`title-page`) numbers its pages from its body, and its table of contents has pages of its
@@ -521,9 +535,10 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   (base64). Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Not yet: remote images (`allow-uri-read`), the background image of the running content,
-  icons of the `fi` and `mdi` sets, dashed and dotted borders, the
-  orphans and widows, PDF/A.
+* Edge cases not covered: remote images (`allow-uri-read`), icons of the `fi` and `mdi`
+  sets, orphans and widows, PDF/A, per-side widths of a block's border (an array
+  `<category>_border_width`: the first is used), PDF pages as covers, the `position` of a
+  page background image.
 
 == Formatter and linter (after the PDF details)
 

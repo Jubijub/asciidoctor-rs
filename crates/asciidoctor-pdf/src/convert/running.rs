@@ -569,6 +569,10 @@ impl Layout<'_> {
         let rule_color = (rule_width > 0.0)
             .then(|| self.color(&format!("{periphery}_column_rule_color")))
             .flatten();
+        let border_style =
+            super::LineStyle::from_name(self.str(&format!("{periphery}_border_style")));
+        let rule_style =
+            super::LineStyle::from_name(self.str(&format!("{periphery}_column_rule_style")));
         let rule_spacing = self
             .num(&format!("{periphery}_column_rule_spacing"))
             .unwrap_or(0.0);
@@ -647,6 +651,16 @@ impl Layout<'_> {
             }
         };
         let layouts = [side_layout("recto"), side_layout("verso")];
+        // `<periphery>_background_image`, fitted to the box of each side, centred in it
+        let backgrounds = [&layouts[0], &layouts[1]].map(|l| {
+            self.fitted_image(
+                "",
+                &format!("{periphery}_background_image"),
+                false,
+                (l.width, height),
+            )
+            .flatten()
+        });
         let text_transform = self
             .str(&format!("{periphery}_text_transform"))
             .map(str::to_owned);
@@ -703,7 +717,8 @@ impl Layout<'_> {
 
             // drawn on a page of its own, then moved to that page
             let mut page = Pages::new(self.pages.width, self.pages.height);
-            if fill.is_some() || border_color.is_some() {
+            let background = &backgrounds[usize::from(side == "verso")];
+            if fill.is_some() || border_color.is_some() || background.is_some() {
                 if let Some(fill) = fill {
                     page.push(Op::Rect {
                         x: layout.left,
@@ -713,21 +728,32 @@ impl Layout<'_> {
                         fill: Some(fill),
                         stroke: None,
                         radius: 0.0,
+                        dash: None,
                     });
                 }
                 if let Some(color) = border_color {
+                    // the border before the background image (`create_stamp`)
                     let y = if periphery == "header" {
                         layout.top + height
                     } else {
                         layout.top
                     };
-                    page.push(Op::Line {
-                        x1: layout.left,
-                        y1: y,
-                        x2: layout.left + layout.width,
-                        y2: y,
+                    for op in super::rule(
+                        (layout.left, y, layout.left + layout.width, y),
                         color,
-                        width: border_width,
+                        border_width,
+                        border_style,
+                    ) {
+                        page.push(op);
+                    }
+                }
+                if let Some(image) = background {
+                    page.push(Op::Image {
+                        x: layout.left + (layout.width - image.width) / 2.0,
+                        y: layout.top + (height - image.height) / 2.0,
+                        w: image.width,
+                        h: image.height,
+                        data: Rc::new(image.data.clone()),
                     });
                 }
             }
@@ -888,14 +914,11 @@ impl Layout<'_> {
                 {
                     let x = content_left + column.x;
                     let y = layout.top + layout.padding[0] + content_offset;
-                    page.push(Op::Line {
-                        x1: x,
-                        y1: y,
-                        x2: x,
-                        y2: y + content_height,
-                        color,
-                        width: rule_width,
-                    });
+                    for op in
+                        super::rule((x, y, x, y + content_height), color, rule_width, rule_style)
+                    {
+                        page.push(op);
+                    }
                 }
                 previous = true;
             }

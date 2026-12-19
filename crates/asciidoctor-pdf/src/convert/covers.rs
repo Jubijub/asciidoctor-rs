@@ -6,9 +6,9 @@ use super::*;
 /// An image covering a page (a cover, a background): its data and the size it is drawn at,
 /// centred on the page.
 pub(super) struct PageImage {
-    data: Vec<u8>,
-    width: f32,
-    height: f32,
+    pub data: Vec<u8>,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl Layout<'_> {
@@ -23,7 +23,23 @@ impl Layout<'_> {
         theme_key: &str,
         symbolic: bool,
     ) -> Option<Option<PageImage>> {
-        let (value, from_theme) = match self.doc_attr(key) {
+        self.fitted_image(
+            key,
+            theme_key,
+            symbolic,
+            (self.pages.width, self.pages.height),
+        )
+    }
+
+    /// [`Self::page_image`] fitted to a container of the given size.
+    pub(super) fn fitted_image(
+        &self,
+        key: &str,
+        theme_key: &str,
+        symbolic: bool,
+        container: (f32, f32),
+    ) -> Option<Option<PageImage>> {
+        let (value, from_theme) = match self.doc_attr(key).filter(|_| !key.is_empty()) {
             Some(v) => (v.to_owned(), false),
             None => (running::value_string(self.theme.get(theme_key)?), true),
         };
@@ -77,7 +93,7 @@ impl Layout<'_> {
             })
         };
         let fit = |n: &str| attr(n).or(if n == "fit" { Some("contain") } else { None });
-        let (width, height) = self.fit_image(&data, &fit, (self.pages.width, self.pages.height))?;
+        let (width, height) = self.fit_image(&data, &fit, container)?;
         Some(Some(PageImage {
             data,
             width,
@@ -191,6 +207,7 @@ impl Layout<'_> {
                         fill: Some(fill),
                         stroke: None,
                         radius: 0.0,
+                        dash: None,
                     },
                 );
             }

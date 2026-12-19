@@ -263,9 +263,9 @@ const IMAGE_PLACEHOLDER: &str = "\u{F8FF}";
 /// The borders of a table: its frame (top, right, bottom, left), its grid (rows, columns) and
 /// the line under its header, each a colour (none when transparent) and a width.
 struct TableBorders {
-    frame: [(Option<Rgb>, f32); 4],
-    grid: [(Option<Rgb>, f32); 2],
-    head: Option<(Option<Rgb>, f32)>,
+    frame: [(Option<Rgb>, f32, LineStyle); 4],
+    grid: [(Option<Rgb>, f32, LineStyle); 2],
+    head: Option<(Option<Rgb>, f32, LineStyle)>,
     /// Neither a grid nor a frame: only the line under the header.
     none: bool,
 }
@@ -283,8 +283,8 @@ impl TableBorders {
         rows: usize,
         cols: usize,
         head_rows: usize,
-    ) -> [Option<(Rgb, f32)>; 4] {
-        let none = (None, 0.0);
+    ) -> [Option<(Rgb, f32, LineStyle)>; 4] {
+        let none = (None, 0.0, LineStyle::Solid);
         let mut sides = if self.none {
             [none; 4]
         } else {
@@ -314,7 +314,7 @@ impl TableBorders {
                 sides[3] = self.frame[3];
             }
         }
-        sides.map(|(c, w)| c.filter(|_| w > 0.0).map(|c| (c, w)))
+        sides.map(|(c, w, style)| c.filter(|_| w > 0.0).map(|c| (c, w, style)))
     }
 }
 
@@ -352,6 +352,78 @@ struct BoxPaint {
     /// A rule down the box's left side (a quote's), its colour and width.
     left_rule: Option<(Rgb, f32)>,
     radius: f32,
+    /// The style of the border (`<category>_border_style`).
+    style: LineStyle,
+    /// Where the box breaks across pages, the dashed line over its edge that marks the
+    /// continuation (`theme_fill_and_stroke_block`): its colour, width, how far it is moved
+    /// into the box and how far it is kept from the sides.
+    gap: Option<(Rgb, f32, f32, f32)>,
+}
+
+/// The style of a border or a rule (`*_border_style`, `*_column_rule_style`, `table_*_style`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum LineStyle {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+}
+
+impl LineStyle {
+    pub(crate) fn from_name(name: Option<&str>) -> Self {
+        match name {
+            Some("dashed") => LineStyle::Dashed,
+            Some("dotted") => LineStyle::Dotted,
+            Some("double") => LineStyle::Double,
+            _ => LineStyle::Solid,
+        }
+    }
+
+    /// The dash and the gap of a line `width` wide in this style, as Prawn's `dash`: four
+    /// times the width when dashed, the width when dotted.
+    pub(crate) fn dash(self, width: f32) -> Option<(f32, f32)> {
+        match self {
+            LineStyle::Dashed => Some((width * 4.0, width * 4.0)),
+            LineStyle::Dotted => Some((width, width)),
+            _ => None,
+        }
+    }
+}
+
+/// A horizontal or vertical rule in a style (`stroke_horizontal_rule`, `stroke_vertical_rule`):
+/// a double one is two lines, a third of the width each and as far apart for a horizontal
+/// rule, the full width each and a width either side of the line for a vertical one.
+pub(crate) fn rule(
+    (x1, y1, x2, y2): (f32, f32, f32, f32),
+    color: Rgb,
+    width: f32,
+    style: LineStyle,
+) -> Vec<Op> {
+    let line = |x1, y1, x2, y2, width| Op::Line {
+        x1,
+        y1,
+        x2,
+        y2,
+        color,
+        width,
+        dash: style.dash(width),
+    };
+    if style != LineStyle::Double {
+        return vec![line(x1, y1, x2, y2, width)];
+    }
+    if y1 == y2 {
+        let single = width / 3.0;
+        vec![
+            line(x1, y1 - single, x2, y2 - single, single),
+            line(x1, y1 + single, x2, y2 + single, single),
+        ]
+    } else {
+        vec![
+            line(x1 - width, y1, x2 - width, y2, width),
+            line(x1 + width, y1, x2 + width, y2, width),
+        ]
+    }
 }
 
 /// Whether an item is compound (`ListItem#compound?`): it has blocks other than one nested
@@ -435,6 +507,7 @@ enum Marker {
 }
 
 /// Where a box starts, to draw it once its content is laid out.
+#[derive(Clone, Copy)]
 struct BoxStart {
     page: usize,
     op: usize,
@@ -678,6 +751,47 @@ impl Layout<'_> {
         }
     }
 
+    /// The paint of a block's box from the theme (`theme_fill_and_stroke_block`): `fill` and
+    /// `border` as the block resolved them (its background colour, its border colour and
+    /// width), the style and radius of `<category>_border_*`, and the continuation line where
+    /// it breaks across pages.
+    fn block_paint(
+        &self,
+        category: &str,
+        fill: Option<Rgb>,
+        border: Option<(Rgb, f32)>,
+    ) -> BoxPaint {
+        let radius = self
+            .num(&format!("{category}_border_radius"))
+            .unwrap_or(0.0);
+        let page_bg = self
+            .color("page_background_color")
+            .unwrap_or([255, 255, 255]);
+        let gap = match (border, fill) {
+            (None, None) => None,
+            // the page background cuts into the block's background
+            (None, Some(_)) => Some((page_bg, 0.5, 0.25, radius + 0.5)),
+            (Some((color, width)), fill) => {
+                let (gap, shift) = if color == page_bg {
+                    (page_bg, width / 2.0)
+                } else if let Some(fill) = fill.filter(|f| *f != color) {
+                    (fill, 0.0)
+                } else {
+                    (page_bg, 0.0)
+                };
+                Some((gap, width, shift, radius + width))
+            }
+        };
+        BoxPaint {
+            fill,
+            stroke: border,
+            left_rule: None,
+            radius,
+            style: LineStyle::from_name(self.str(&format!("{category}_border_style"))),
+            gap,
+        }
+    }
+
     /// Draws the box of content laid out since `start`, behind it, on each page it spans.
     fn end_box(&mut self, start: BoxStart, x: f32, w: f32, paint: BoxPaint) {
         let BoxPaint {
@@ -685,6 +799,8 @@ impl Layout<'_> {
             stroke,
             left_rule,
             radius,
+            style,
+            gap,
         } = paint;
         let last = self.pages.cursor;
         for page in start.page..=last {
@@ -698,8 +814,34 @@ impl Layout<'_> {
                 continue;
             }
             let mut ops = Vec::new();
-            if fill.is_some() || stroke.is_some() {
-                ops.push(Op::Rect {
+            match stroke {
+                // `fill_and_stroke_bounds`: two rectangles a third of the width each, the
+                // inner one two thirds of the width inside
+                Some((color, width)) if style == LineStyle::Double => {
+                    let single = width / 3.0;
+                    let inset = single * 2.0;
+                    ops.push(Op::Rect {
+                        x,
+                        y: top,
+                        w,
+                        h: bottom - top,
+                        fill,
+                        stroke: Some((color, single)),
+                        radius,
+                        dash: None,
+                    });
+                    ops.push(Op::Rect {
+                        x: x + inset,
+                        y: top + inset,
+                        w: w - inset * 2.0,
+                        h: bottom - top - inset * 2.0,
+                        fill: None,
+                        stroke: Some((color, single)),
+                        radius,
+                        dash: None,
+                    });
+                }
+                _ if fill.is_some() || stroke.is_some() => ops.push(Op::Rect {
                     x,
                     y: top,
                     w,
@@ -707,7 +849,27 @@ impl Layout<'_> {
                     fill,
                     stroke,
                     radius,
-                });
+                    dash: stroke.and_then(|(_, width)| style.dash(width)),
+                }),
+                _ => {}
+            }
+            // the dashed line over the edge where the box goes on from or to another page
+            if let Some((color, width, shift, indent)) = gap {
+                let width = width * 1.2;
+                let mut continued = |y: f32| {
+                    ops.extend(rule(
+                        (x + indent, y, x + w - indent, y),
+                        color,
+                        width,
+                        LineStyle::Dashed,
+                    ))
+                };
+                if page != start.page {
+                    continued(top + shift);
+                }
+                if page != last {
+                    continued(bottom - shift);
+                }
             }
             if let Some((color, width)) = left_rule {
                 ops.push(Op::Rect {
@@ -718,6 +880,7 @@ impl Layout<'_> {
                     fill: Some(color),
                     stroke: None,
                     radius: 0.0,
+                    dash: None,
                 });
             }
             let at = if page == start.page { start.op } else { 0 };
@@ -2401,18 +2564,8 @@ impl Layout<'_> {
             .filter(|_| border_width > 0.0)
             .map(|c| (c, border_width));
         let (x, w) = (self.x, self.width);
-        let radius = self.num("code_border_radius").unwrap_or(0.0);
-        self.end_box(
-            start,
-            x,
-            w,
-            BoxPaint {
-                fill,
-                stroke,
-                left_rule: None,
-                radius,
-            },
-        );
+        let paint = self.block_paint("code", fill, stroke);
+        self.end_box(start, x, w, paint);
         self.margin_bottom(self.block_margin());
     }
 
@@ -2585,31 +2738,30 @@ impl Layout<'_> {
             .color(&format!("{category}_border_color"))
             .filter(|_| border_width > 0.0)
             .map(|c| (c, border_width));
-        let radius = self
-            .num(&format!("{category}_border_radius"))
-            .unwrap_or(0.0);
-        self.end_box(
-            start,
-            x,
-            width,
-            BoxPaint {
-                fill,
-                stroke,
-                left_rule: None,
-                radius,
-            },
-        );
+        let paint = self.block_paint(category, fill, stroke);
+        self.end_box(start, x, width, paint);
         self.margin_bottom(self.block_margin());
     }
 
     fn quote(&mut self, block: &Block) {
-        let padding = expand_box(self.theme.get("quote_padding"), [3.0, 12.0, 3.0, 14.0]);
+        // `verse_*` for a verse, `quote_*` for a quote
+        let category = if block.name == "verse" {
+            "verse"
+        } else {
+            "quote"
+        };
+        let padding = expand_box(
+            self.theme.get(&format!("{category}_padding")),
+            [3.0, 12.0, 3.0, 14.0],
+        );
         let line = self.base_line();
         self.keep_caption(block, padding[0] + line);
         self.block_title(block);
-        let rule = self.num("quote_border_left_width").unwrap_or(4.0);
-        let rule_color = self
-            .color("quote_border_color")
+        let left_width = self
+            .num(&format!("{category}_border_left_width"))
+            .unwrap_or(4.0);
+        let border_color = self
+            .color(&format!("{category}_border_color"))
             .or(self.color("base_border_color"))
             .unwrap_or([238, 238, 238]);
         let start = self.begin_box();
@@ -2617,12 +2769,6 @@ impl Layout<'_> {
         let (x, width) = (self.x, self.width);
         self.x += padding[3];
         self.width -= padding[1] + padding[3];
-        // `verse_*` for a verse (left aligned), `quote_*` for a quote
-        let category = if block.name == "verse" {
-            "verse"
-        } else {
-            "quote"
-        };
         let mut base = self.base(category, Some("quote"));
         if block.name == "verse" {
             base.align = Alignment::Left;
@@ -2688,15 +2834,19 @@ impl Layout<'_> {
         self.y += padding[2];
         self.x = x;
         self.width = width;
-        self.end_box(
-            start,
-            x,
-            width,
+        // a rule on the left (`<category>_border_left_width`), else a border all round
+        let fill = self.color(&format!("{category}_background_color"));
+        let paint = if left_width > 0.0 {
             BoxPaint {
-                left_rule: Some((rule_color, rule)),
-                ..BoxPaint::default()
-            },
-        );
+                left_rule: Some((border_color, left_width)),
+                ..self.block_paint(category, fill, None)
+            }
+        } else {
+            let border_width = self.num(&format!("{category}_border_width")).unwrap_or(0.0);
+            let border = (border_width > 0.0).then_some((border_color, border_width));
+            self.block_paint(category, fill, border)
+        };
+        self.end_box(start, x, width, paint);
         self.margin_bottom(self.block_margin());
     }
 
@@ -2762,6 +2912,18 @@ impl Layout<'_> {
         self.y += cpad[2];
         self.x = x;
         self.width = width;
+        // its background and border, if the theme gives them
+        let fill = self.color("admonition_background_color");
+        let border_width = self.num("admonition_border_width").unwrap_or(0.0);
+        let border = (border_width > 0.0).then(|| {
+            let color = self
+                .color("admonition_border_color")
+                .or(self.color("base_border_color"))
+                .unwrap_or([238, 238, 238]);
+            (color, border_width)
+        });
+        let paint = self.block_paint("admonition", fill, border);
+        self.end_box(start, x, width, paint);
         // the label, centred on the block (on its first page)
         let first_bottom = if self.pages.cursor == start.page {
             self.y
@@ -2831,14 +2993,13 @@ impl Layout<'_> {
                 } else {
                     self.bottom()
                 };
-                self.pages.pages[page].ops.push(Op::Line {
-                    x1: rule_x,
-                    y1: top,
-                    x2: rule_x,
-                    y2: bottom,
-                    color: rule_color,
-                    width: rule_width,
-                });
+                let style = LineStyle::from_name(self.str("admonition_column_rule_style"));
+                self.pages.pages[page].ops.extend(rule(
+                    (rule_x, top, rule_x, bottom),
+                    rule_color,
+                    rule_width,
+                    style,
+                ));
             }
         }
         self.margin_bottom(self.block_margin());
@@ -2912,14 +3073,15 @@ impl Layout<'_> {
         let width = self.num("thematic_break_border_width").unwrap_or(0.5);
         self.ensure(padding[0] + padding[2] + width);
         self.y += padding[0];
-        self.pages.push(Op::Line {
-            x1: self.x,
-            y1: self.y,
-            x2: self.x + self.width,
-            y2: self.y,
+        let style = LineStyle::from_name(self.str("thematic_break_border_style"));
+        for op in rule(
+            (self.x, self.y, self.x + self.width, self.y),
             color,
             width,
-        });
+            style,
+        ) {
+            self.pages.push(op);
+        }
         self.y += padding[2];
         self.margin_bottom(self.block_margin());
     }
@@ -4373,6 +4535,7 @@ impl Layout<'_> {
                         fill,
                         stroke: None,
                         radius: 0.0,
+                        dash: None,
                     });
                 }
                 // its borders (`Cell#draw_borders`): the left and right ones half a border
@@ -4392,7 +4555,7 @@ impl Layout<'_> {
                     (x, top - top_w / 2.0, x, top + h + bottom_w / 2.0),
                 ];
                 for (side, (x1, y1, x2, y2)) in sides.iter().zip(lines) {
-                    if let Some((color, width)) = side {
+                    if let Some((color, width, style)) = side {
                         self.pages.push(Op::Line {
                             x1,
                             y1,
@@ -4400,6 +4563,7 @@ impl Layout<'_> {
                             y2,
                             color: *color,
                             width: *width,
+                            dash: style.dash(*width),
                         });
                     }
                 }
@@ -4483,6 +4647,15 @@ impl Layout<'_> {
             _ => None,
         };
         let width = |v: &Option<Value>| v.as_ref().and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        // prawn-table draws solid, dashed and dotted lines only
+        let style =
+            |v: &Option<Value>| match LineStyle::from_name(v.as_ref().and_then(Value::as_str)) {
+                LineStyle::Double => LineStyle::Solid,
+                style => style,
+            };
+        let frame_styles = rect(sides("table_border_style")).map(|s| style(&s));
+        let grid_styles = axes(sides("table_grid_style"))
+            .map_or([frame_styles[0], frame_styles[3]], |a| a.map(|s| style(&s)));
         let frame_colors = rect(sides("table_border_color")).map(|c| color(&c));
         let mut frame_widths = rect(sides("table_border_width")).map(|w| width(&w));
         let grid_colors = axes(sides("table_grid_color"))
@@ -4495,6 +4668,8 @@ impl Layout<'_> {
                     .or(grid_colors[0]),
                 self.num("table_head_border_bottom_width")
                     .unwrap_or(grid_widths[0] * 2.5),
+                self.str("table_head_border_bottom_style")
+                    .map_or(grid_styles[0], |s| style(&Some(Value::Str(s.to_owned())))),
             )
         });
         let grid = block
@@ -4522,10 +4697,10 @@ impl Layout<'_> {
             _ => frame_widths = [0.0; 4],
         }
         TableBorders {
-            frame: std::array::from_fn(|k| (frame_colors[k], frame_widths[k])),
+            frame: std::array::from_fn(|k| (frame_colors[k], frame_widths[k], frame_styles[k])),
             grid: [
-                (grid_colors[0], grid_widths[0]),
-                (grid_colors[1], grid_widths[1]),
+                (grid_colors[0], grid_widths[0], grid_styles[0]),
+                (grid_colors[1], grid_widths[1], grid_styles[1]),
             ],
             head,
             none: !matches!(grid.as_str(), "all" | "cols" | "rows")
