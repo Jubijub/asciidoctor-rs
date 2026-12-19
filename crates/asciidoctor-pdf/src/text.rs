@@ -357,7 +357,8 @@ fn justify_line(line: &mut Line, text: &str, width: f32, fonts: &Fonts) {
         })
         .filter(|&(at, gl)| at < last && is_space(gl))
         .count();
-    if spaces == 0 || end >= width {
+    // narrower when the line is too wide (boxes the line breaking didn't count)
+    if spaces == 0 {
         return;
     }
     let more = (width - end) / spaces as f32;

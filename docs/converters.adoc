@@ -199,7 +199,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   neither default font has are left out of the comparison, see below). Over the corpus
   (2026-12-19, the clones synced): 588 documents, 588 with the same page count, 583 with the
   same text on every page, 1725 of 1730 pages with the same lines; where the lines start and
-  end (compared from then on, from their first to their last visible character), 583 and 575
+  end (compared from then on, from their first to their last visible character), 584 and 583
   documents within 0.5 pt of Ruby on every line. pdf-reader truncates the widths of a `W`
   array's `first last width` form, which krilla writes with fractions (fonts of 2048 units per
   em): the script keeps them, or the glyphs would seem to drift. What makes this agree:
@@ -293,10 +293,20 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    line breaking doesn't count but the line's alignment does (`Fragment#width`,
    `Arranger#line_width`): what follows moves right, a centred or right-aligned line moves
    back, a justified line's spaces are narrower.
+** Prose is normalized as asciidoctor-pdf's formatter does (`normalize_space`): a run of
+   spaces is one space, and a text that follows a sibling text (or passthrough) ending with
+   a space starts without one; not in table cells, which prawn-table doesn't normalize.
+** Verbatim text (listings, literals, verses, passthrough blocks, table cells) has its tabs
+   as spaces to the next multiple of 4 columns (`expand_tabs`).
+** A section's subtitle is on a line of its own after a newline (not a hard break: the line
+   is as high as its own font), italic and still bold: `update_fragment` deletes `:normal`
+   from the theme's own set of the `subtitle` role's styles the first time it applies, in
+   the heading's dry run, so it never clears the heading's bold where it is drawn.
 ** Justified lines are justified as Prawn does (`word_spacing_for_this_line`): laid out to
    the left, then the room between the end of the last visible glyph (by its own advance,
    without kerning with the space after it) and the width shared by the spaces before it;
-   not the last line of a paragraph, nor a line that ends with a hard break.
+   not the last line of a paragraph, nor a line that ends with a hard break; the spaces
+   narrower when boxes make the line wider than the column.
 ** A menu's items are inline markup (the model keeps them, so a macro or icon in an item is
    converted, in HTML too), separated by `menu_caret_content`.
 ** A floated image (`float=left` or `right`) narrower than the column, before a paragraph,

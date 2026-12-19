@@ -115,6 +115,8 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         first_line: None,
         next_name: None,
         float_box: None,
+        unnormalized: false,
+        after_text: false,
         header_end: doc
             .header
             .as_ref()
@@ -208,6 +210,10 @@ struct Layout<'a> {
     first_line: Option<Base>,
     /// The name of the block after the one being laid out, in its enclosure.
     next_name: Option<String>,
+    /// Whether the text keeps its runs of spaces (a table cell's), where prose has one.
+    unnormalized: bool,
+    /// Whether the inline being converted follows a text among its siblings.
+    after_text: bool,
     /// The room beside a floated image, for the paragraphs after it (`init_float_box`).
     float_box: Option<FloatBox>,
 }
@@ -1478,7 +1484,9 @@ impl Layout<'_> {
             return rich;
         };
         let mut out = rich_slice(&rich, 0..k);
-        out.push("\u{2028}", None);
+        // a newline in the title (`title\n<em class="subtitle">`), not a hard line break: the
+        // subtitle's line has its own font's height
+        out.push("\n", None);
         let mut subtitle = rich_slice(&rich, k + sep.len()..rich.text.len());
         let size = match self.theme.get("role_subtitle_font_size") {
             Some(Value::Str(v)) if v.ends_with("em") => v
@@ -1492,11 +1500,14 @@ impl Layout<'_> {
         let font_style = self
             .str("role_subtitle_font_style")
             .unwrap_or("normal_italic");
+        // the `<em class="subtitle">` (italic) of a heading, which keeps its bold: a role's
+        // `normal_*` style clears it only the first time it applies (`update_fragment` deletes
+        // `:normal` from the theme's own set), which is in the heading's dry run
         let style = Style {
             size,
             color: self.color("role_subtitle_font_color"),
-            italic: Some(font_style.contains("italic")),
-            bold: Some(font_style.contains("bold")),
+            italic: Some(true),
+            bold: (font_style.contains("bold")).then_some(true),
             ..Default::default()
         };
         subtitle.spans.insert(0, (0..subtitle.text.len(), style));
@@ -1806,6 +1817,7 @@ impl Layout<'_> {
                 rich
             }
         };
+        let rich = expand_tabs(&rich);
         let padding = expand_box(self.theme.get("code_padding"), [11.0; 4]);
         let border_width = self.num("code_border_width").unwrap_or(0.75);
         let laid = self.lay_out(
@@ -2072,6 +2084,11 @@ impl Layout<'_> {
         match &block.content {
             Content::Inlines(inlines) => {
                 let rich = self.rich(inlines, &base);
+                let rich = if block.name == "verse" {
+                    expand_tabs(&rich)
+                } else {
+                    rich
+                };
                 self.text(&rich, &base, 0.0);
             }
             Content::Blocks(blocks) => {
@@ -2332,7 +2349,7 @@ impl Layout<'_> {
         base.align = Alignment::Left;
         // as it is: the formatter doesn't read its markup
         let text = asciidoc_parser::subs::unmark(&model::plain_text(inlines));
-        self.text(&Rich::plain(&text), &base, 0.0);
+        self.text(&expand_tabs(&Rich::plain(&text)), &base, 0.0);
         self.margin_bottom(self.block_margin());
     }
 
@@ -3800,6 +3817,14 @@ impl Layout<'_> {
     }
 
     fn cell_rich(&mut self, cell: &model::Cell, base: &Base) -> Rich {
+        let outer = std::mem::replace(&mut self.unnormalized, true);
+        let rich = self.cell_rich_in(cell, base);
+        self.unnormalized = outer;
+        // `guard_indentation` of the cell's text
+        expand_tabs(&rich)
+    }
+
+    fn cell_rich_in(&mut self, cell: &model::Cell, base: &Base) -> Rich {
         let mut rich = Rich::default();
         match &cell.content {
             CellContent::Text(inlines) => {
@@ -3850,7 +3875,11 @@ impl Layout<'_> {
     }
 
     fn inlines(&mut self, rich: &mut Rich, inlines: &[Inline], style: &Style, base: &Base) {
-        for inline in inlines {
+        for (k, inline) in inlines.iter().enumerate() {
+            // whether the text before is a sibling's (`Transform#apply` strips the space that
+            // starts a text after one that ends with a space, among siblings)
+            self.after_text =
+                k > 0 && matches!(inlines[k - 1], Inline::Text { .. } | Inline::Pass { .. });
             let markup = matches!(inline, Inline::Text { value, raw: true, .. }
                 if markup(&asciidoc_parser::subs::unmark(value)).is_some());
             if markup || self.open_tags.is_empty() {
@@ -3908,6 +3937,17 @@ impl Layout<'_> {
                         value.remove(0);
                     }
                     value = value.replace('\n', " ");
+                    // prose is normalized (`Transform#apply` with `normalize_space`): a run of
+                    // spaces is one, and text after a space starts without one (not in a
+                    // table cell, which prawn-table doesn't normalize)
+                    if !self.unnormalized {
+                        while value.contains("  ") {
+                            value = value.replace("  ", " ");
+                        }
+                        if self.after_text && rich.text.ends_with(' ') {
+                            value = value.trim_start_matches(' ').to_owned();
+                        }
+                    }
                 }
                 rich.push(&value, styled(style));
             }
@@ -4265,6 +4305,45 @@ fn toc_entries_at<'b>(
             toc_entries_at(children, levels, depth + 1, out);
         }
     }
+}
+
+/// The tabs of verbatim text as spaces to the next multiple of 4 columns on their line
+/// (`expand_tabs`, asciidoctor-pdf's when `tabsize` isn't set), the styles kept on the same
+/// characters.
+fn expand_tabs(rich: &Rich) -> Rich {
+    if !rich.text.contains('\t') {
+        return rich.clone();
+    }
+    let mut out = Rich::default();
+    let mut map = vec![0; rich.text.len() + 1];
+    let mut column = 0;
+    for (k, c) in rich.text.char_indices() {
+        for m in &mut map[k..k + c.len_utf8()] {
+            *m = out.text.len();
+        }
+        match c {
+            '\t' => {
+                let spaces = 4 - column % 4;
+                out.text.push_str(&" ".repeat(spaces));
+                column += spaces;
+            }
+            '\n' => {
+                out.text.push(c);
+                column = 0;
+            }
+            _ => {
+                out.text.push(c);
+                column += 1;
+            }
+        }
+    }
+    map[rich.text.len()] = out.text.len();
+    out.spans = rich
+        .spans
+        .iter()
+        .map(|(r, st)| (map[r.start]..map[r.end], st.clone()))
+        .collect();
+    out
 }
 
 /// A page number in lower case roman numerals (front matter).
