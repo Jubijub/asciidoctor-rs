@@ -11,6 +11,7 @@
 //! [`RULES`] lists them; [`Settings`] selects them from the `[lint]` table of an
 //! `asciidoc.toml`.
 
+mod builtin;
 mod meaning;
 mod style;
 
@@ -19,152 +20,7 @@ use std::path::Path;
 
 use asciidoc_format::config::LintConfig;
 
-/// A rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rule {
-    pub code: &'static str,
-    pub name: &'static str,
-    /// Whether it runs when the configuration doesn't select rules.
-    pub default: bool,
-    /// Whether `asciidoc-format` fixes what it finds.
-    pub fixable: bool,
-    pub summary: &'static str,
-}
-
-const fn rule(
-    code: &'static str,
-    name: &'static str,
-    default: bool,
-    fixable: bool,
-    summary: &'static str,
-) -> Rule {
-    Rule {
-        code,
-        name,
-        default,
-        fixable,
-        summary,
-    }
-}
-
-/// The rules, by code.
-pub const RULES: &[Rule] = &[
-    rule(
-        "AD001",
-        "trailing-whitespace",
-        true,
-        true,
-        "Whitespace at the end of a line (Asciidoctor ignores it)",
-    ),
-    rule(
-        "AD002",
-        "multiple-blank-lines",
-        true,
-        true,
-        "More than one blank line in a row between blocks",
-    ),
-    rule(
-        "AD003",
-        "blocks-without-blank-line",
-        true,
-        true,
-        "Two blocks with no blank line between them",
-    ),
-    rule(
-        "AD004",
-        "heading-style",
-        true,
-        true,
-        "A section title that isn't in the `== Title` form (setext, Markdown `#`, a closing \
-         marker, several spaces after the marker)",
-    ),
-    rule(
-        "AD005",
-        "blank-lines-at-edges",
-        true,
-        true,
-        "Blank lines at the start or the end of the document",
-    ),
-    rule(
-        "AD006",
-        "missing-final-newline",
-        true,
-        true,
-        "The document doesn't end with a line terminator",
-    ),
-    rule(
-        "AD007",
-        "line-too-long",
-        false,
-        false,
-        "A line of prose longer than the line width",
-    ),
-    rule(
-        "AD101",
-        "section-level-skip",
-        true,
-        false,
-        "A section more than one level below its parent (Asciidoctor: section title out of \
-         sequence)",
-    ),
-    rule(
-        "AD102",
-        "level-0-section",
-        true,
-        false,
-        "A level-0 section (`= Title`) in a document that isn't a book",
-    ),
-    rule(
-        "AD103",
-        "duplicate-id",
-        true,
-        false,
-        "An id given to more than one element",
-    ),
-    rule(
-        "AD104",
-        "unresolved-xref",
-        true,
-        false,
-        "A cross reference to an id the document doesn't have",
-    ),
-    rule(
-        "AD105",
-        "undefined-attribute",
-        true,
-        false,
-        "A reference to an attribute that isn't set where it is",
-    ),
-    rule(
-        "AD106",
-        "unterminated-block",
-        true,
-        false,
-        "A delimited block without its closing delimiter",
-    ),
-    rule(
-        "AD107",
-        "preprocessor",
-        true,
-        false,
-        "An error of the preprocessor (an include that can't be read, an unterminated \
-         conditional...)",
-    ),
-    rule(
-        "AD108",
-        "image-alt",
-        false,
-        false,
-        "An image without alt text",
-    ),
-];
-
-/// The rule with this code or name.
-pub fn find_rule(key: &str) -> Option<&'static Rule> {
-    RULES
-        .iter()
-        .find(|r| r.code.eq_ignore_ascii_case(key) || r.name == key)
-}
+pub use asciidoc_format::rules::{RULES, Rule, find_rule};
 
 /// A problem found in a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,21 +60,7 @@ impl Settings {
     /// `extend-select`, minus `ignore`. A rule is named by its code or name; `ALL` is every
     /// rule.
     pub fn from_config(config: &LintConfig, line_width: usize) -> Result<Settings, String> {
-        let resolve = |keys: &[String]| -> Result<Vec<&'static str>, String> {
-            let mut codes = Vec::new();
-            for key in keys {
-                if key == "ALL" {
-                    codes.extend(RULES.iter().map(|r| r.code));
-                } else {
-                    codes.push(
-                        find_rule(key)
-                            .ok_or_else(|| format!("unknown rule: {key}"))?
-                            .code,
-                    );
-                }
-            }
-            Ok(codes)
-        };
+        let resolve = asciidoc_format::rules::resolve;
         let mut rules: BTreeSet<&'static str> = match &config.select {
             Some(select) => resolve(select)?.into_iter().collect(),
             None => Settings::default().rules,
@@ -255,9 +97,11 @@ pub fn lint(src: &str, path: Option<&Path>, settings: &Settings) -> Vec<Diagnost
         f
     }));
     meaning::check(src, path, settings, &mut found);
+    let comments = Comments::read(src);
     let mut diagnostics: Vec<Diagnostic> = found
         .into_iter()
         .filter(|f| settings.on(f.code))
+        .filter(|f| !comments.suppress(index.position(f.start).0, f.code))
         .map(|f| {
             let (line, column) = index.position(f.start);
             Diagnostic {
@@ -327,3 +171,87 @@ impl<'s> LineIndex<'s> {
 
 #[cfg(test)]
 mod tests;
+
+/// What the comments of a document turn off: rules, by line (`// asciidoc-lint-disable`,
+/// `-enable`, `-disable-next-line`, `-disable-file`, each followed by rule codes or names,
+/// or by none for every rule), and the style rules the formatter fixes between
+/// `// asciidoc-format off` and `// asciidoc-format on`.
+#[derive(Debug, Default)]
+pub(crate) struct Comments {
+    /// For each 1-based line (index 0 unused): the rules off on it (`None`: all).
+    lines: Vec<Vec<Option<&'static str>>>,
+}
+
+impl Comments {
+    pub fn read(src: &str) -> Comments {
+        let codes = |rest: &str| -> Vec<Option<&'static str>> {
+            let keys: Vec<&str> = rest
+                .split([' ', ',', '\t'])
+                .filter(|k| !k.is_empty())
+                .collect();
+            if keys.is_empty() {
+                vec![None]
+            } else {
+                keys.iter()
+                    .filter_map(|k| find_rule(k).map(|r| Some(r.code)))
+                    .collect()
+            }
+        };
+        let fixable: Vec<Option<&'static str>> = RULES
+            .iter()
+            .filter(|r| r.fixable)
+            .map(|r| Some(r.code))
+            .collect();
+        let mut lines = vec![Vec::new()];
+        let mut active: Vec<Option<&'static str>> = Vec::new();
+        let mut whole_file: Vec<Option<&'static str>> = Vec::new();
+        let mut next_line: Vec<Option<&'static str>> = Vec::new();
+        let mut format_off = false;
+        for line in src.lines() {
+            let mut off = active.clone();
+            off.append(&mut next_line);
+            if format_off {
+                off.extend(fixable.iter().copied());
+            }
+            let comment = line
+                .trim()
+                .strip_prefix("//")
+                .filter(|_| !line.trim().starts_with("///"))
+                .map(str::trim);
+            if let Some(comment) = comment {
+                if let Some(rest) = comment.strip_prefix("asciidoc-lint-disable-next-line") {
+                    next_line = codes(rest);
+                } else if let Some(rest) = comment.strip_prefix("asciidoc-lint-disable-file") {
+                    whole_file.extend(codes(rest));
+                } else if let Some(rest) = comment.strip_prefix("asciidoc-lint-disable") {
+                    active.extend(codes(rest));
+                } else if let Some(rest) = comment.strip_prefix("asciidoc-lint-enable") {
+                    let on = codes(rest);
+                    if on == [None] {
+                        active.clear();
+                    } else {
+                        active.retain(|c| !on.contains(c));
+                    }
+                } else if comment == "asciidoc-format off" {
+                    format_off = true;
+                } else if comment == "asciidoc-format on" {
+                    format_off = false;
+                }
+            }
+            lines.push(off);
+        }
+        for line in &mut lines {
+            line.extend(whole_file.iter().copied());
+        }
+        Comments { lines }
+    }
+
+    /// Whether the rule `code` is off on a 1-based line.
+    pub fn suppress(&self, line: usize, code: &str) -> bool {
+        // a finding at the very end of the document is on its last line
+        self.lines
+            .get(line)
+            .or(self.lines.last())
+            .is_some_and(|off| off.iter().any(|c| c.is_none_or(|c| c == code)))
+    }
+}

@@ -6,11 +6,15 @@
 //!
 //! [format]
 //! prose-wrap = "wrap"        # wrap, keep, sentence, never
+//! ignore = ["list-markers"]  # changes not to make (rule codes or names)
 //!
 //! [lint]
 //! select = ["ALL"]           # rule codes or names, or ALL (default: the default rules)
 //! ignore = ["AD007"]
 //! attributes = ["product"]   # set when converting (`-a product=...`)
+//!
+//! [lint.per-file-ignores]
+//! "docs/legacy/**" = ["AD004", "heading-style"]
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -38,6 +42,9 @@ pub struct Config {
 pub struct FormatConfig {
     pub line_width: Option<usize>,
     pub prose_wrap: Option<ProseWrap>,
+    /// The rules whose changes are not made.
+    #[serde(default)]
+    pub ignore: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -56,6 +63,10 @@ pub struct LintConfig {
     /// takes as defined.
     #[serde(default)]
     pub attributes: Vec<String>,
+    /// Rules not to run on the files a glob matches (relative to the configuration file's
+    /// directory: `*` within a directory, `**` across them).
+    #[serde(default)]
+    pub per_file_ignores: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl Config {
@@ -95,17 +106,20 @@ impl Config {
         }
     }
 
-    /// The formatting options it gives.
-    pub fn format_options(&self) -> Options {
+    /// The formatting options it gives (an error for an unknown rule in `ignore`).
+    pub fn format_options(&self) -> Result<Options, String> {
         let defaults = Options::default();
-        Options {
+        Ok(Options {
             line_width: self
                 .format
                 .line_width
                 .or(self.line_width)
                 .unwrap_or(defaults.line_width),
             prose_wrap: self.format.prose_wrap.unwrap_or(defaults.prose_wrap),
-        }
+            disabled: crate::rules::resolve(&self.format.ignore)?
+                .into_iter()
+                .collect(),
+        })
     }
 
     /// The line width of the linter.
@@ -147,4 +161,30 @@ pub fn documents(path: &Path) -> Vec<PathBuf> {
     }
     found.sort();
     found
+}
+
+/// Whether `path` (with `/` separators) matches a glob: `*` and `?` within a path
+/// component, `**` across components.
+pub fn glob_match(glob: &str, path: &str) -> bool {
+    fn matches(g: &[u8], p: &[u8]) -> bool {
+        match g.first() {
+            None => p.is_empty(),
+            Some(b'*') if g.get(1) == Some(&b'*') => {
+                // `**/` also matches nothing
+                let rest = if g.get(2) == Some(&b'/') {
+                    &g[3..]
+                } else {
+                    &g[2..]
+                };
+                (0..=p.len()).any(|k| (k == 0 || p[k - 1] == b'/') && matches(rest, &p[k..]))
+                    || matches(&g[2..], p)
+            }
+            Some(b'*') => (0..=p.len())
+                .take_while(|&k| k == 0 || p[k - 1] != b'/')
+                .any(|k| matches(&g[1..], &p[k..])),
+            Some(b'?') => !p.is_empty() && p[0] != b'/' && matches(&g[1..], &p[1..]),
+            Some(&c) => p.first() == Some(&c) && matches(&g[1..], &p[1..]),
+        }
+    }
+    matches(glob.as_bytes(), path.as_bytes())
 }

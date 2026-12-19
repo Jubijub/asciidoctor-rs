@@ -18,6 +18,7 @@ fn main() {
         &Options {
             line_width,
             prose_wrap,
+            ..Options::default()
         },
     );
     match equivalent(&src, &out) {

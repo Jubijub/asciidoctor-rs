@@ -96,7 +96,7 @@ fn options(args: &Args, path: &Path) -> Result<Options, String> {
         Some(file) => Config::load(file)?,
         None => Config::for_path(path)?,
     };
-    let mut options = config.format_options();
+    let mut options = config.format_options()?;
     if let Some(width) = args.line_width {
         options.line_width = width;
     }
@@ -176,7 +176,12 @@ fn main() -> ExitCode {
                     continue;
                 }
             };
-            if formatted.prose_kept {
+            if formatted.blocks_kept {
+                eprintln!(
+                    "asciidoc-format: {}: prose, delimiters, list markers and tables kept as written (changing them would change the document)",
+                    file.display()
+                );
+            } else if formatted.prose_kept {
                 eprintln!(
                     "asciidoc-format: {}: prose kept as written (wrapping it would change the document)",
                     file.display()

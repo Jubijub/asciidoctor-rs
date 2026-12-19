@@ -98,7 +98,14 @@ pub(crate) fn check(src: &str, path: Option<&Path>, settings: &Settings, found: 
     let root = parse.syntax();
     lint.sections(&root, found);
     lint.duplicate_ids(&root, found);
-    lint.xrefs(found);
+    lint.model_rules(found);
+    lint.list_indexes(&root, found);
+    lint.dropped_cells(found);
+    lint.footnoterefs(&root, found);
+    lint.style_shorthands(&root, found);
+    lint.empty_sections(&root, found);
+    lint.unused_attributes(&root, found);
+    lint.empty_links(&root, found);
     lint.attribute_references(&root, settings, found);
     lint.unterminated(&root, found);
     lint.preprocessor(found);
@@ -262,8 +269,10 @@ impl Lint<'_> {
         }
     }
 
-    /// AD104: cross references to ids the document doesn't have.
-    fn xrefs(&self, found: &mut Vec<Finding>) {
+    /// The rules on the model: AD104 (cross references to ids the document doesn't have),
+    /// AD110 (callouts and their lists), AD112 (references to footnotes that don't exist),
+    /// AD114 (sections with the same title).
+    fn model_rules(&self, found: &mut Vec<Finding>) {
         // with the ids Asciidoctor generates for sections and discrete headings
         let doc = asciidoctor::html5::prepare(self.parse);
         let mut targets = Targets::default();
@@ -274,6 +283,38 @@ impl Lint<'_> {
             }
         }
         targets.blocks(&doc.blocks, false);
+        targets.finish();
+        for (message, (s, e)) in &targets.callout_problems {
+            found.extend(self.at("AD110", *s, *e, message.clone()));
+        }
+        for (id, (s, e)) in &targets.unresolved_footnotes {
+            found.extend(self.at(
+                "AD112",
+                *s,
+                *e,
+                format!("Reference to the footnote `{id}`, which no footnote defines"),
+            ));
+        }
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        for (title, (s, e)) in &targets.sections {
+            match seen.get(title.as_str()) {
+                Some(&first) => {
+                    let place = match to_source(&self.parse.source_map, first) {
+                        Some(o) => format!("line {}", self.index.position(o).0),
+                        None => "an included file".to_owned(),
+                    };
+                    found.extend(self.at(
+                        "AD114",
+                        *s,
+                        *e,
+                        format!("Another section has the title `{title}` ({place})"),
+                    ));
+                }
+                None => {
+                    seen.insert(title, *s);
+                }
+            }
+        }
         for (id, _, _) in self.explicit_ids(&self.parse.syntax()) {
             targets.ids.insert(id);
         }
@@ -432,12 +473,26 @@ struct Targets {
     titles: HashSet<String>,
     /// The fragment of each cross reference inside the document, and where it is.
     xrefs: Vec<(String, (usize, usize))>,
+    /// The references to footnotes that don't exist, and where they are.
+    unresolved_footnotes: Vec<(String, (usize, usize))>,
+    /// The callouts of verbatim blocks since the last callout list: their number, where.
+    pending_callouts: Vec<(usize, (usize, usize))>,
+    /// What is wrong with callouts, and where.
+    callout_problems: Vec<(String, (usize, usize))>,
+    /// The titles of the sections, and where they are.
+    sections: Vec<(String, (usize, usize))>,
 }
 
 impl Targets {
     /// `nested`: in an AsciiDoc table cell, whose locations aren't in the source.
     fn blocks(&mut self, blocks: &[Block], nested: bool) {
         for block in blocks {
+            if block.name == "section"
+                && !nested
+                && let (Some(title), Some(location)) = (&block.title, block.location)
+            {
+                self.sections.push((model::plain_text(title), location));
+            }
             if let Some(id) = &block.id {
                 self.ids.insert(id.clone());
             }
@@ -452,6 +507,9 @@ impl Targets {
                 Content::Inlines(inlines) => self.inlines(inlines, nested),
                 Content::Blocks(blocks) => self.blocks(blocks, nested),
                 Content::Items(items) => {
+                    if block.variant.as_deref() == Some("callout") && !nested {
+                        self.callout_list(items);
+                    }
                     for item in items {
                         for term in &item.terms {
                             self.inlines(term, nested);
@@ -515,6 +573,12 @@ impl Targets {
                     }
                     self.inlines(inlines, nested);
                 }
+                Inline::Footnote {
+                    id: Some(id),
+                    unresolved: true,
+                    location: Some(location),
+                    ..
+                } if !nested => self.unresolved_footnotes.push((id.clone(), *location)),
                 Inline::Span { inlines, .. }
                 | Inline::Pass { inlines, .. }
                 | Inline::Footnote { inlines, .. }
@@ -526,7 +590,422 @@ impl Targets {
                         self.inlines(item, nested);
                     }
                 }
+                Inline::Callout {
+                    number,
+                    location: Some(location),
+                    ..
+                } if !nested => {
+                    if let Ok(number) = number.parse() {
+                        self.pending_callouts.push((number, *location));
+                    }
+                }
                 _ => {}
+            }
+        }
+    }
+}
+
+impl Targets {
+    /// A callout list: each item has its callouts (`no callout found for <N>`), and each
+    /// callout since the last list has its item.
+    fn callout_list(&mut self, items: &[model::ListItem]) {
+        for (k, item) in items.iter().enumerate() {
+            if !item.metadata.attributes.contains_key("coids")
+                && let Some(location) = item.location
+            {
+                self.callout_problems
+                    .push((format!("No callout found for <{}>", k + 1), location));
+            }
+        }
+        for (number, location) in std::mem::take(&mut self.pending_callouts) {
+            if number > items.len() {
+                self.callout_problems.push((
+                    format!("Callout <{number}> has no item in the callout list after it"),
+                    location,
+                ));
+            }
+        }
+    }
+
+    /// The callouts no callout list follows.
+    fn finish(&mut self) {
+        for (number, location) in std::mem::take(&mut self.pending_callouts) {
+            self.callout_problems.push((
+                format!("Callout <{number}> has no callout list after it"),
+                location,
+            ));
+        }
+    }
+}
+
+/// The value of an ordered list marker (`3.` 3, `c.` 3, `iii)` 3) and how to write a value
+/// in its style; `None` for `.` markers, which have no value, and anything else.
+/// Writes a list item value in the style of a marker.
+type WriteValue = fn(usize) -> String;
+
+fn ordered_value(marker: &str) -> Option<(usize, WriteValue)> {
+    fn roman(n: usize) -> String {
+        let mut n = n;
+        let mut out = String::new();
+        for (value, digits) in [
+            (1000, "m"),
+            (900, "cm"),
+            (500, "d"),
+            (400, "cd"),
+            (100, "c"),
+            (90, "xc"),
+            (50, "l"),
+            (40, "xl"),
+            (10, "x"),
+            (9, "ix"),
+            (5, "v"),
+            (4, "iv"),
+            (1, "i"),
+        ] {
+            while n >= value {
+                out.push_str(digits);
+                n -= value;
+            }
+        }
+        out
+    }
+    fn from_roman(s: &str) -> Option<usize> {
+        (1..4000).find(|&n| roman(n) == s)
+    }
+    if let Some(body) = marker.strip_suffix('.') {
+        if let Ok(n) = body.parse::<usize>() {
+            return Some((n, |n| n.to_string()));
+        }
+        let mut chars = body.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            if c.is_ascii_lowercase() {
+                return Some((c as usize - 'a' as usize + 1, |n| {
+                    char::from(b'a' + (n as u8).wrapping_sub(1)).to_string()
+                }));
+            }
+            if c.is_ascii_uppercase() {
+                return Some((c as usize - 'A' as usize + 1, |n| {
+                    char::from(b'A' + (n as u8).wrapping_sub(1)).to_string()
+                }));
+            }
+        }
+        return None;
+    }
+    let body = marker.strip_suffix(')')?;
+    if body.chars().all(|c| "ivxlcdm".contains(c)) {
+        return Some((from_roman(body)?, roman));
+    }
+    if body.chars().all(|c| "IVXLCDM".contains(c)) {
+        return Some((from_roman(&body.to_lowercase())?, |n| {
+            roman(n).to_uppercase()
+        }));
+    }
+    None
+}
+
+impl Lint<'_> {
+    fn markers(list: &SyntaxNode) -> Vec<asciidoc_parser::SyntaxToken> {
+        list.children()
+            .filter(|c| c.kind() == LIST_ITEM)
+            .filter_map(|item| {
+                item.children_with_tokens()
+                    .filter_map(SyntaxElement::into_token)
+                    .find(|t| t.kind() == LIST_MARKER)
+            })
+            .collect()
+    }
+
+    /// AD109 and the index part of AD110: items numbered out of sequence
+    /// (`resolve_ordered_list_marker`, `parse_callout_list`).
+    fn list_indexes(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        for list in root.descendants().filter(|n| n.kind() == LIST) {
+            let markers = Self::markers(&list);
+            let Some(first) = markers.first() else {
+                continue;
+            };
+            if first.text().starts_with('<') {
+                // a callout list: <1>, <2>... or <.> numbered in turn
+                let mut auto = 0;
+                for (k, m) in markers.iter().enumerate() {
+                    let body = m.text().trim_start_matches('<').trim_end_matches('>');
+                    let number = if body == "." {
+                        auto += 1;
+                        auto.to_string()
+                    } else {
+                        body.to_owned()
+                    };
+                    if number != (k + 1).to_string() {
+                        let range = m.text_range();
+                        found.extend(self.at(
+                            "AD110",
+                            range.start().into(),
+                            range.end().into(),
+                            format!("Callout list item index: expected {}, got {number}", k + 1),
+                        ));
+                    }
+                }
+                continue;
+            }
+            let Some((first_value, _)) = ordered_value(first.text()) else {
+                continue;
+            };
+            let start = list
+                .children()
+                .filter(|c| c.kind() == BLOCK_ATTRIBUTE_LINE)
+                .filter_map(|line| {
+                    line.children_with_tokens()
+                        .filter_map(SyntaxElement::into_token)
+                        .find(|t| t.kind() == ATTRLIST)
+                })
+                .find_map(|list| {
+                    AttrList::parse(list.text())
+                        .get("start")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                });
+            let base = start.unwrap_or(first_value);
+            for (k, m) in markers.iter().enumerate() {
+                if k == 0 && start.is_none() {
+                    continue;
+                }
+                let Some((value, write)) = ordered_value(m.text()) else {
+                    continue;
+                };
+                let expected = base + k;
+                if value != expected {
+                    let got = m.text().trim_end_matches(['.', ')']);
+                    let range = m.text_range();
+                    found.extend(self.at(
+                        "AD109",
+                        range.start().into(),
+                        range.end().into(),
+                        format!("List item index: expected {}, got {got}", write(expected)),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// AD111: the cells of tables Asciidoctor drops (in no row it keeps).
+    fn dropped_cells(&self, found: &mut Vec<Finding>) {
+        for table in self.parse.tables.values() {
+            let kept: HashSet<usize> = table.rows.iter().flatten().copied().collect();
+            for (k, cell) in table.cells.iter().enumerate() {
+                if !kept.contains(&k) {
+                    let end = cell.separator.as_ref().map_or(cell.start + 1, |s| s.end);
+                    found.extend(self.at(
+                        "AD111",
+                        cell.start,
+                        end,
+                        "Asciidoctor drops this cell: its row has more cells than the table \
+                         has columns, or the table ends before the row is complete",
+                    ));
+                }
+            }
+        }
+    }
+
+    /// AD112: the deprecated `footnoteref` macro (outside `compat-mode`).
+    fn footnoterefs(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        for node in root.descendants().filter(|n| n.kind() == FOOTNOTE) {
+            let offset = start(&node);
+            if node.text().to_string().starts_with("footnoteref:")
+                && self.parse.attributes.get("compat-mode", offset).is_none()
+            {
+                found.extend(self.at(
+                    "AD112",
+                    offset,
+                    offset + "footnoteref:".len(),
+                    "`footnoteref` is deprecated: write `footnote:id[text]`, then `footnote:id[]`",
+                ));
+            }
+        }
+    }
+
+    /// AD113: empty `#id`, `.role` or `%option`, or several ids, in the first positional
+    /// value of a block attribute list (`parse_style_attribute`).
+    fn style_shorthands(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        for line in root
+            .descendants()
+            .filter(|n| n.kind() == BLOCK_ATTRIBUTE_LINE)
+        {
+            let Some(list) = line
+                .children_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .find(|t| t.kind() == ATTRLIST)
+            else {
+                continue;
+            };
+            let first = list.text().split(',').next().unwrap_or("");
+            // a quoted value, a named one or one with a space isn't a shorthand
+            if first.starts_with(['"', '\'']) || first.contains([' ', '=']) {
+                continue;
+            }
+            let mut ids = 0;
+            let mut problem = None;
+            let mut current: Option<char> = None;
+            let mut value = String::new();
+            for c in first.chars().chain(std::iter::once('\0')) {
+                if matches!(c, '#' | '.' | '%' | '\0') {
+                    if let Some(kind) = current {
+                        if value.is_empty() {
+                            let name = match kind {
+                                '#' => "id",
+                                '.' => "role",
+                                _ => "option",
+                            };
+                            problem.get_or_insert(format!(
+                                "Empty {name} in the block attribute list (`{first}`)"
+                            ));
+                        }
+                        if kind == '#' {
+                            ids += 1;
+                        }
+                    }
+                    current = (c != '\0').then_some(c);
+                    value.clear();
+                } else {
+                    value.push(c);
+                }
+            }
+            if ids > 1 {
+                problem.get_or_insert(format!(
+                    "Several ids in the block attribute list (`{first}`): Asciidoctor keeps the last"
+                ));
+            }
+            if let Some(message) = problem {
+                let range = line.text_range();
+                found.extend(self.at("AD113", range.start().into(), range.end().into(), message));
+            }
+        }
+    }
+
+    /// AD115: sections with no content before their first subsection (or their end), parts
+    /// (level 0) aside.
+    fn empty_sections(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        for section in root.descendants().filter(|n| n.kind() == SECTION) {
+            let has_content = section.children().any(|c| {
+                !matches!(
+                    c.kind(),
+                    SECTION | SECTION_TITLE | BLOCK_ATTRIBUTE_LINE | BLOCK_ANCHOR | BLOCK_TITLE
+                ) && c.kind() != ATTRIBUTE_ENTRY
+            });
+            if has_content {
+                continue;
+            }
+            if let Some(title) = section.children().find(|c| c.kind() == SECTION_TITLE) {
+                // a part (level 0) holds chapters
+                let part = title
+                    .children_with_tokens()
+                    .filter_map(SyntaxElement::into_token)
+                    .any(|t| {
+                        (t.kind() == HEADING_MARKER && t.text().len() == 1)
+                            || (t.kind() == HEADING_UNDERLINE && t.text().starts_with('='))
+                    });
+                if part {
+                    continue;
+                }
+                let range = title.text_range();
+                found.extend(self.at(
+                    "AD115",
+                    range.start().into(),
+                    range.end().into(),
+                    "Section with no content before its first subsection or its end",
+                ));
+            }
+        }
+    }
+
+    /// AD116: attributes the document sets but never refers to (in a reference, a
+    /// conditional directive or a `ifeval`), and that Asciidoctor doesn't read.
+    fn unused_attributes(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        let mut used: HashSet<String> = HashSet::new();
+        for token in root
+            .descendants_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+        {
+            let text = token.text();
+            match token.kind() {
+                ATTRIBUTE_REFERENCE => {
+                    let body = text.trim_start_matches('{').trim_end_matches('}');
+                    // `{counter:name}`, `{set:name:value}` name it after the colon
+                    let name = body
+                        .split(':')
+                        .nth(usize::from(body.contains(':')))
+                        .unwrap_or("");
+                    used.insert(name.to_lowercase());
+                }
+                // directives and the text of verbatim blocks, attribute values: any `{name}`
+                // or `ifdef::a,b+c[]`
+                _ => {
+                    for (k, _) in text.match_indices('{') {
+                        let rest = &text[k + 1..];
+                        if let Some(end) = rest.find('}') {
+                            used.insert(rest[..end].to_lowercase());
+                        }
+                    }
+                    if token.kind() == DIRECTIVE
+                        && let Some(rest) = text
+                            .trim_start()
+                            .strip_prefix("ifdef::")
+                            .or_else(|| text.trim_start().strip_prefix("ifndef::"))
+                            .or_else(|| text.trim_start().strip_prefix("endif::"))
+                    {
+                        let names = rest.split('[').next().unwrap_or("");
+                        for name in names.split([',', '+']) {
+                            used.insert(name.trim().to_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        for entry in root.descendants().filter(|n| n.kind() == ATTRIBUTE_ENTRY) {
+            let tokens: Vec<_> = entry
+                .children_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .collect();
+            if tokens.iter().any(|t| t.kind() == BANG) {
+                continue;
+            }
+            let Some(name) = tokens.iter().find(|t| t.kind() == ATTRIBUTE_NAME) else {
+                continue;
+            };
+            let lower = name.text().to_lowercase();
+            if used.contains(&lower) || crate::builtin::is_builtin(&lower) {
+                continue;
+            }
+            let range = entry.text_range();
+            found.extend(self.at(
+                "AD116",
+                range.start().into(),
+                range.end().into(),
+                format!("Attribute `{}` is set but never used", name.text()),
+            ));
+        }
+    }
+
+    /// AD117: `link:` and `mailto:` macros with empty text.
+    fn empty_links(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        for link in root.descendants().filter(|n| n.kind() == LINK) {
+            let name = link
+                .children_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .find(|t| t.kind() == MACRO_NAME);
+            let Some(name) = name else {
+                continue;
+            };
+            let has_text = link.children().any(|c| c.kind() == LINK_TEXT)
+                || link
+                    .children_with_tokens()
+                    .filter_map(SyntaxElement::into_token)
+                    .any(|t| t.kind() == ATTRLIST && !t.text().trim().is_empty());
+            if !has_text {
+                let range = link.text_range();
+                found.extend(self.at(
+                    "AD117",
+                    range.start().into(),
+                    range.end().into(),
+                    format!("`{}` link with no text: it shows its target", name.text()),
+                ));
             }
         }
     }

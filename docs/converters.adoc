@@ -604,6 +604,24 @@ and `@elastic/docs-lint` could not be read).
   remark-lint (undefined and unused definitions, duplicate headings, several top-level
   headings, heading increments, empty URLs, empty sections).
 
+=== Rules, numbered for both tools (`asciidoc-format/src/rules.rs`)
+
+Decided 2026-12-19 (the user): every rule has a code and a name, shared by the formatter and
+the linter, and each can be turned off. `AD0xx` are style rules: the formatter makes their
+changes, the linter reports what is left (`[*]`); `AD1xx` are about meaning, the linter's
+only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose-wrap`
+(`wrap`, the default, or `sentence`, `never`, `keep`), not a rule.
+
+* The formatter: `[format] ignore = ["AD010", "table-alignment"]` in `asciidoc.toml`; and
+  `// asciidoc-format off` ... `// asciidoc-format on` lines, between which nothing changes
+  (to the end of the document without `on`).
+* The linter: `[lint] select`, `extend-select`, `ignore`, `[lint.per-file-ignores]` (globs,
+  relative to the configuration file: `*`, `?` in a path component, `**` across them);
+  comments `// asciidoc-lint-disable [RULES]` ... `// asciidoc-lint-enable [RULES]`,
+  `// asciidoc-lint-disable-next-line [RULES]`, `// asciidoc-lint-disable-file [RULES]`
+  (no rules: all of them). Between `asciidoc-format off` and `on`, the linter doesn't report
+  the rules the formatter fixes.
+
 === The formatter (`crates/asciidoc-format`)
 
 * `asciidoc-format [--check] [--line-width N] [--prose-wrap MODE] [--config FILE] [PATH]...`
@@ -611,16 +629,36 @@ and `@elastic/docs-lint` could not be read).
   directories given, in place (`-`: the standard input to the standard output); `--check`
   writes nothing, lists the files that would change and exits with 1. The configuration is
   the nearest `asciidoc.toml` (or `.asciidoc.toml`) above the file (`config.rs`): top-level
-  `line-width`, `[format]` `prose-wrap`, `[lint]` `select`, `extend-select`, `ignore`.
+  `line-width`, `[format]` `prose-wrap`, `ignore`, `[lint]` `select`, `extend-select`,
+  `ignore`, `attributes`, `per-file-ignores`. Front matter (`---` or `+++` lines at the
+  top, which `skip-front-matter` skips) stays as it is.
 * It prints the syntax tree back, changing only what Asciidoctor reads the same:
-** whitespace at the end of lines (`prepare_source_array` strips it from every line);
-** blank lines: none at the start and end of the document, at most one in a row between
-   blocks and list items (not in verbatim content or tables), one between two blocks that
-   touch in the document, a section or a compound delimited block;
-** section titles and discrete headings in the `=` form, from setext and Markdown (`##`)
+** AD001: whitespace at the end of lines (`prepare_source_array` strips it from every
+   line);
+** AD002, AD003, AD005, AD006: blank lines: none at the start and end of the document, at
+   most one in a row between blocks and list items (not in verbatim content or tables),
+   one between two blocks that touch in the document, a section or a compound delimited
+   block (a callout list may stay right under its block); a final line terminator;
+** AD004: section titles and discrete headings in the `=` form, from setext and Markdown (`##`)
    titles, one space after the marker, without a closing marker. A setext document title
    stays: it turns on `compat-mode` (`Parser.parse_document_header`), which changes how
    the body parses;
+** AD009: delimiters as short as they can be (the recommended practice): four characters
+   (`|===` for tables), more only where a line of the block's content would read as the
+   shorter delimiter, a nested block of the same kind's included (Asciidoctor ends a block
+   at the first line equal to its opening delimiter, whatever is nested): so the outer of
+   two nested examples is `=====`, the inner `====`. Worked out innermost first. The open
+   block's `--` and Markdown fences stay;
+** AD010: list markers: `*`, `**`, `***`... for unordered lists by how deep they are among
+   the unordered lists they are in (`-` and `•` too); `.` for an ordered list numbered 1, 2,
+   3... with no `start`, not nested in another ordered list (it stays arabic). Other
+   ordered markers stay: the number of dots gives a list its style (`..` is loweralpha),
+   and letters and roman numerals theirs. Nesting restarts in a delimited block;
+** AD011: tables in the default format and separator whose lines each hold the same
+   number of plain cells (no cell spec, no cell over several lines, no comment, no column
+   style `a`, `l` or `v` in `cols`, which keep the spaces of cells): `| ` before each cell,
+   cells padded to align in columns, unless a line would get wider than 120 characters.
+   Asciidoctor strips the text of cells, so the spaces mean nothing;
 ** prose (the text of paragraphs and list items): `wrap` (at `line-width`), `sentence` (a
    sentence per line: a word ending with `.`, `!` or `?` before one starting with a capital
    or a digit, abbreviations and words with an inner period aside), `never` (on one line),
@@ -636,23 +674,25 @@ and `@elastic/docs-lint` could not be read).
    directive are never joined (the formatter doesn't expand includes, so an `include::`
    line parses as text).
 * Every result is checked (`verify.rs`): parsed again, its semantic model (debug form,
-  without the `location` and `marks` offsets, each run of whitespace in a string one space)
-  and its verbatim lines (without trailing whitespace) must equal the source's. When they
-  don't, the formatter retries with the prose kept as written, and failing that leaves the
-  file as it is with an error. `tests/corpus.rs` formats the 915 `.adoc` of the clones and
+  without the `location` and `marks` offsets nor the `delimiter` and `marker` fields as
+  written, each run of whitespace in a string one space) and its verbatim lines (without
+  trailing whitespace) must equal the source's. When they don't, the formatter retries
+  with the prose kept as written, then also without AD009-AD011, and failing that leaves
+  the file as it is with an error. `tests/corpus.rs` formats the 915 `.adoc` of the clones and
   the 3214 inputs of Asciidoctor's test suite in each mode: all format, and formatting the
   result changes nothing. The prose of 8 inputs is kept as written, all rightly (a
   `{set:...}` line, the spaces after a checkbox, an `image:` macro whose target holds a line
   break, which joining the lines would make an image).
 * `cargo run -p asciidoc-format --example check -- FILE [MODE] [WIDTH]` shows where the
   unchecked result of a file parts from the source.
-* Not yet: list markers and delimiter lengths (changing either can change nesting), spacing
-  in attribute lists.
+* The changes of AD009-AD011 are recorded (`changes()`), which the linter reports.
+* Not yet: spacing in attribute lists.
 
 === The linter (`crates/asciidoc-lint`)
 
 * `asciidoc-lint [--select RULES] [--extend-select RULES] [--ignore RULES] [--line-width N]
-  [-a NAME] [--output-format text|json] [--config FILE] [--list-rules] [PATH]...` prints
+  [-a NAME] [--fix] [--output-format text|json] [--config FILE] [--list-rules] [PATH]...`
+  (`--fix`: formats the files first, with their configuration) prints
   `file:line:column: CODE [*] message` (`[*]`: `asciidoc-format` fixes it) and exits with 1
   when it finds something. Rules are named by code or name (`AD001`, `trailing-whitespace`,
   `ALL`), in `[lint]` of `asciidoc.toml` too, where `attributes` lists the attributes the
@@ -663,7 +703,8 @@ and `@elastic/docs-lint` could not be read).
   (setext section titles, Markdown `#`, closing markers, several spaces after the marker;
   a setext document title is left, as by the formatter), AD005 `blank-lines-at-edges`,
   AD006 `missing-final-newline`, AD007 `line-too-long` (prose lines that could break; off by
-  default).
+  default), AD009 `delimiter-length`, AD010 `list-markers`, AD011 `table-alignment` (what the
+  formatter's `changes()` gives for them).
 * Rules about meaning, on the document as Asciidoctor reads it (`asciidoctor::parse`: the
   attributes of the API, the includes expanded from the file's directory), reporting only
   what is in the file (expanded offsets mapped back past the inclusions): AD101
@@ -675,7 +716,17 @@ and `@elastic/docs-lint` could not be read).
   those Asciidoctor sets at run time, `attributes` of the configuration), AD106
   `unterminated-block`, AD107 `preprocessor` (the preprocessor's errors: includes not
   found, URIs without `allow-uri-read`, unterminated conditionals), AD108 `image-alt` (off by
-  default).
+  default). Ruby's warnings, each checked to come with the same input: AD109
+  `list-item-index` ("list item index: expected b, got c", the `start` attribute or the
+  first item giving the first number), AD110 `callouts` ("callout list item index", "no
+  callout found for <N>", and a callout no list item matches), AD111 `dropped-table-cell`
+  (cells in no row the table keeps), AD112 `footnote` ("invalid footnote reference", the
+  deprecated `footnoteref` outside `compat-mode`), AD113 `style-shorthand` (an empty `#id`,
+  `.role` or `%option`, several ids). Off by default (from markdownlint, remark-lint, Vale):
+  AD114 `duplicate-section-title`, AD115 `empty-section` (parts aside), AD116
+  `unused-attribute` (set, never referred to in a reference, a conditional or `ifeval`, and
+  not read by Asciidoctor, asciidoctor-pdf or Antora: `src/builtin.rs`, from the attributes
+  reference of asciidoc-lang), AD117 `empty-link-text`.
 * `tests/formatted.rs`: formatting any document of the clones leaves nothing for the rules
   the formatter fixes. Over the clones, the rules about meaning find real problems (a broken
   cross reference in the specification's `header.adoc`, example fragments meant to be

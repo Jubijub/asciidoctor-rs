@@ -15,6 +15,7 @@ fn width(line_width: usize, prose_wrap: ProseWrap) -> Options {
     Options {
         line_width,
         prose_wrap,
+        ..Options::default()
     }
 }
 
@@ -154,12 +155,88 @@ fn config() {
     )
     .unwrap();
     assert_eq!(
-        config.format_options(),
+        config.format_options().unwrap(),
         Options {
             line_width: 72,
-            prose_wrap: ProseWrap::Sentence
+            prose_wrap: ProseWrap::Sentence,
+            ..Options::default()
         }
     );
     assert_eq!(config.lint.ignore, ["AD001"]);
     assert!(config::Config::parse("unknown = 1").is_err());
+}
+
+#[test]
+fn delimiters_are_as_short_as_they_can_be() {
+    assert_eq!(
+        fmt("[source,ruby]\n--------\nputs 1\n--------\n\n|=====\n|a\n|=====\n"),
+        "[source,ruby]\n----\nputs 1\n----\n\n|===\n| a\n|===\n"
+    );
+    // nested blocks of the same kind stay apart: the outer one is longer
+    assert_eq!(
+        fmt("==========\nOuter.\n\n======\nInner.\n======\n==========\n"),
+        "=====\nOuter.\n\n====\nInner.\n====\n=====\n"
+    );
+    // a line of the content that would read as the shorter delimiter
+    assert_eq!(
+        fmt("......\n....\n......\n"),
+        "......\n....\n......\n".replace("......", ".....")
+    );
+    // the open block and fences stay
+    let src = "--\ntext\n--\n\n```ruby\nx\n```\n";
+    assert_eq!(fmt(src), src);
+}
+
+#[test]
+fn list_markers_are_canonical() {
+    assert_eq!(
+        fmt("- one\n- two\n** nested\n*** deeper\n"),
+        "* one\n* two\n** nested\n*** deeper\n"
+    );
+    assert_eq!(fmt("1. one\n2. two\n3. three\n"), ". one\n. two\n. three\n");
+    // numbers not from 1 in sequence, a start, or dots giving a style, stay
+    for src in [
+        "2. two\n3. three\n",
+        "1. one\n3. three\n",
+        "[start=1]\n1. one\n2. two\n",
+        ". one\n... deep\n",
+        "a. one\nb. two\n",
+    ] {
+        assert_eq!(fmt(src), src);
+    }
+}
+
+#[test]
+fn tables_are_aligned() {
+    assert_eq!(
+        fmt("|===\n|Name|Value\n\n|a|1\n|longer name|22\n|===\n"),
+        "|===\n| Name        | Value\n\n| a           | 1\n| longer name | 22\n|===\n"
+    );
+    // a row over several lines, or cell specs, stay as written
+    for src in [
+        "|===\n|a\n|b\n\n|c\n|d\n|===\n",
+        "|===\n2+|wide\n|a |b\n|===\n",
+    ] {
+        let out = fmt(src);
+        assert!(!out.contains("| wide  "), "{out:?}");
+    }
+}
+
+#[test]
+fn rules_can_be_turned_off() {
+    let options = Options {
+        disabled: ["AD009", "AD010", "AD001"].into_iter().collect(),
+        ..Options::default()
+    };
+    let src = "- item  \n\n------\ncode\n------\n";
+    assert_eq!(fmt_with(src, &options), src);
+}
+
+#[test]
+fn regions_can_be_turned_off() {
+    let src = "a  \n\n// asciidoc-format off\n- kept  \n\n\n\n|===\n|x|yy\n|===\n// asciidoc-format on\n\n\n- changed\n";
+    assert_eq!(
+        fmt(src),
+        "a\n\n// asciidoc-format off\n- kept  \n\n\n\n|===\n|x|yy\n|===\n// asciidoc-format on\n\n* changed\n"
+    );
 }

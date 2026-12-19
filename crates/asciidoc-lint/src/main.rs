@@ -19,6 +19,8 @@ Options:
       --ignore <RULES>         Don't run these rules
       --line-width <N>         The width of line-too-long (default 80)
   -a, --attribute <NAME>       Take this attribute as set (as `-a` when converting)
+      --fix                    Format the files first (asciidoc-format, with their
+                               configuration), which fixes the rules marked [*]
       --output-format <FORMAT> text (default) or json
       --config <FILE>          Use this configuration file rather than the nearest
                                asciidoc.toml
@@ -37,6 +39,7 @@ struct Args {
     line_width: Option<usize>,
     attributes: Vec<String>,
     json: bool,
+    fix: bool,
     config: Option<PathBuf>,
     paths: Vec<PathBuf>,
 }
@@ -93,6 +96,7 @@ fn parse_args() -> Result<Args, String> {
                 }
                 std::process::exit(0);
             }
+            "--fix" => args.fix = true,
             "--select" => args.select = Some(split(&value("rules")?)),
             "--extend-select" => args.extend_select.extend(split(&value("rules")?)),
             "--ignore" => args.ignore.extend(split(&value("rules")?)),
@@ -122,11 +126,32 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
-fn settings(args: &Args, path: &Path) -> Result<Settings, String> {
-    let mut config = match &args.config {
-        Some(file) => Config::load(file)?,
-        None => Config::for_path(path)?,
+/// The settings of the linter and the formatting options for a file: its configuration
+/// (`--config`, else the nearest `asciidoc.toml`), its `per-file-ignores`, the command line.
+fn settings(args: &Args, path: &Path) -> Result<(Settings, asciidoc_format::Options), String> {
+    let file = match &args.config {
+        Some(file) => Some(file.clone()),
+        None => Config::find(path),
     };
+    let mut config = match &file {
+        Some(file) => Config::load(file)?,
+        None => Config::default(),
+    };
+    if let Some(base) = file.as_deref().and_then(Path::parent) {
+        let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Ok(relative) = path.strip_prefix(&base) {
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            let ignored: Vec<String> = config
+                .lint
+                .per_file_ignores
+                .iter()
+                .filter(|(glob, _)| config::glob_match(glob, &relative))
+                .flat_map(|(_, rules)| rules.iter().cloned())
+                .collect();
+            config.lint.ignore.extend(ignored);
+        }
+    }
     if let Some(select) = &args.select {
         config.lint.select = Some(select.clone());
     }
@@ -140,7 +165,11 @@ fn settings(args: &Args, path: &Path) -> Result<Settings, String> {
         .attributes
         .extend(args.attributes.iter().cloned());
     let width = args.line_width.unwrap_or(config.lint_line_width());
-    Settings::from_config(&config.lint, width)
+    let mut options = config.format_options()?;
+    if let Some(width) = args.line_width {
+        options.line_width = width;
+    }
+    Ok((Settings::from_config(&config.lint, width)?, options))
 }
 
 fn json(file: &str, d: &Diagnostic, src: &str) -> serde_json::Value {
@@ -206,6 +235,13 @@ fn main() -> ExitCode {
     };
     for path in &args.paths {
         if path.as_os_str() == "-" {
+            if args.fix {
+                eprintln!(
+                    "asciidoc-lint: --fix works on files (asciidoc-format - formats the standard input)"
+                );
+                errors += 1;
+                continue;
+            }
             let mut src = String::new();
             if let Err(e) = std::io::stdin().read_to_string(&mut src) {
                 eprintln!("asciidoc-lint: cannot read the standard input: {e}");
@@ -213,7 +249,7 @@ fn main() -> ExitCode {
                 continue;
             }
             match settings(&args, Path::new(".")) {
-                Ok(settings) => report("-", &src, lint(&src, None, &settings)),
+                Ok((settings, _)) => report("-", &src, lint(&src, None, &settings)),
                 Err(e) => {
                     eprintln!("asciidoc-lint: {e}");
                     errors += 1;
@@ -239,7 +275,22 @@ fn main() -> ExitCode {
                 }
             };
             match settings(&args, &file) {
-                Ok(settings) => {
+                Ok((settings, options)) => {
+                    let mut src = src;
+                    if args.fix {
+                        match asciidoc_format::format(&src, &options) {
+                            Ok(formatted) if formatted.text != src => {
+                                if let Err(e) = std::fs::write(&file, &formatted.text) {
+                                    eprintln!("asciidoc-lint: {}: {e}", file.display());
+                                    errors += 1;
+                                } else {
+                                    src = formatted.text;
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => eprintln!("asciidoc-lint: {}: {e}", file.display()),
+                        }
+                    }
                     let shown = file.display().to_string();
                     report(&shown, &src, lint(&src, Some(&file), &settings));
                 }

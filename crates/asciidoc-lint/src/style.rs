@@ -20,6 +20,15 @@ pub(crate) fn check(src: &str, settings: &Settings, found: &mut Vec<Finding>) {
             _ => {}
         }
     }
+    // AD009, AD010, AD011: what the formatter changes for them
+    for change in asciidoc_format::changes(src, &asciidoc_format::Options::default()) {
+        found.push(Finding::new(
+            change.code,
+            change.start,
+            change.end,
+            change.message,
+        ));
+    }
     if settings.on("AD007") {
         long_lines(src, &root, settings.line_width, found);
     }

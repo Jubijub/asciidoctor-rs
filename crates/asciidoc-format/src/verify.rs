@@ -104,13 +104,15 @@ fn flush(out: &mut String, space: &mut bool) {
     }
 }
 
-/// Removes the fields of a debug form that hold source offsets: `location` and `marks`
-/// (`None`, or `Some(...)`).
+/// Removes the fields of a debug form that hold source offsets (`location`, `marks`) or
+/// record syntax the formatter may rewrite without changing what it means: the
+/// `delimiter` of a block (its length) and the `marker` of a list and its items (`*` or
+/// `-`, `1.` or `.` for an arabic list). The value is `None`, `Some(...)` or a string.
 fn strip_locations(debug: &str) -> String {
     let mut out = String::with_capacity(debug.len());
     let mut rest = debug;
     loop {
-        let next = ["location: ", "marks: "]
+        let next = ["location: ", "marks: ", "delimiter: ", "marker: "]
             .iter()
             .filter_map(|field| rest.find(field).map(|k| (k, field.len())))
             .min();
@@ -134,6 +136,23 @@ fn strip_locations(debug: &str) -> String {
                             }
                         }
                         _ => {}
+                    }
+                    None
+                })
+                .unwrap_or(after.len())
+        } else if after.starts_with('"') {
+            // to the closing quote, past escaped characters
+            let mut escaped = false;
+            after
+                .char_indices()
+                .skip(1)
+                .find_map(|(i, c)| {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        return Some(i + 1);
                     }
                     None
                 })

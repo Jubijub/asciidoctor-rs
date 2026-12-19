@@ -72,6 +72,7 @@ fn corpus_formats_and_is_idempotent() {
         let options = Options {
             line_width: 80,
             prose_wrap,
+            ..Options::default()
         };
         let (mut changed, mut kept) = (0, 0);
         for (label, src) in &cases {
