@@ -487,7 +487,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   ends at one ends with a hyphen, and may end there only if the hyphen fits too (Prawn counts
   it). The breaks are hypher's (TeX patterns of hyph-utf8, at least two letters on each side);
   Ruby's are those of the text-hyphen gem (Knuth's and Kuiken's older patterns, under a licence
-  limited to non-commercial use, so not taken here): some words break elsewhere.
+  limited to non-commercial use, so not taken here): some words break elsewhere. Decided
+  2026-12-19 (the user): these slight differences are accepted.
 * `%unbreakable` blocks (admonitions, listings, examples, open blocks, quotes, sidebars,
   stem blocks, tables) start on the next page when they fit on a page but not on what is left
   of this one (`arrange_block`'s `keep_together`, measured by laying them out on a scratch
@@ -563,6 +564,45 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    `textWrap: maintain`).
 * Order of the work (the user chose, 2026-12-16): more PDF fidelity first, then the formatter and
   the linter.
+
+=== Survey of existing tools (2026-12-19)
+
+What existing linters and formatters do, to choose what to add (read online, 2026-12-19;
+npm pages of `dprint-plugin-asciidoc`, `prettier-plugin-asciidoc`, `textlint-plugin-asciidoc`
+and `@elastic/docs-lint` could not be read).
+
+* AsciiDoc formatters. `adocfmt` (Java, the most complete): setext titles to `=` form,
+  closing `=` removed, one blank line around section titles, blank lines collapsed,
+  trailing whitespace, one sentence per line (on by default), delimiters normalized to four
+  characters, tables aligned (`table-layout`, `table-max-line-width`); off by default: list
+  bullets to `*` or `-`, ordered markers to `.`, title case, `----` added under a `[source]`
+  paragraph. `// adocfmt-off` ... `// adocfmt-on` regions, YAML front matter kept. Equivalence
+  of the rendered HTML checked in its tests only (AsciidoctorJ), not at run time. Eclipse
+  Austen issue #1 asks for a gofmt-like standard style, without rules.
+* Asciidoctor's recommended practices (draft): sentence per line rather than a fixed width;
+  asymmetric `=` titles (setext "a bad practice"); delimiters of the minimum length; `*` for
+  nested lists, `-` only at the top level; `//-` between adjacent lists; attribute entries
+  grouped and alphabetized, namespaced names (`url-`); `.adoc`, not `.asc`.
+* Markdown formatters: Prettier (`proseWrap` `preserve` by default, `<!-- prettier-ignore -->`
+  and ignore ranges), mdformat (CommonMark AST checked at run time, refuses to write
+  otherwise; `1.` for every ordered item), dprint (`textWrap` `maintain`, `always`, `never`,
+  `sentence`; `maxBlankLines`; marker kinds; `dprint-ignore` directives). Black checks the
+  AST before and after by default (`--safe`), with a short list of accepted differences.
+* AsciiDoc linters. Vale's `AsciiDoc` style (14 rules): unclosed attribute lists and id
+  quotes, image alt text, link text, callouts without their match (dot and numbered),
+  callouts out of sequence, `:x:` without `:x!:` (suggestion), unterminated admonition,
+  listing, open and table blocks, unbalanced conditionals, shell redirection in code without
+  `subs=verbatim`. `OpenShiftAsciiDoc` (16, house rules): hard-wrapped lines, xrefs to
+  `.html`, xrefs without text, line ranges in includes, ids without `_{context}`...
+  `dataliquid/asciidoc-linter` (Java): declarative YAML rules on the document's shape
+  (required attributes and sections, allowed blocks, lengths, patterns), and author
+  guidelines generated from them. The VS Code extension's specification: Asciidoctor's
+  warnings, missing xref targets, includes and images, deprecated syntax, SARIF output.
+* Markdown linters: markdownlint (MD001-MD059), rumdl (Rust, 94 rules, Ruff-like
+  `enable`/`disable`/`extend-*`, `per-file-ignores`, `severity`, `--fail-on`, inline
+  `<!-- rumdl-disable-next-line MD013 -->` comments, `fixable`/`unfixable`, `check --fix`),
+  remark-lint (undefined and unused definitions, duplicate headings, several top-level
+  headings, heading increments, empty URLs, empty sections).
 
 === The formatter (`crates/asciidoc-format`)
 
