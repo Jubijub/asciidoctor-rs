@@ -122,6 +122,8 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         hyphens: None,
         index: Vec::new(),
         has_front_cover: false,
+        prepress: false,
+        margins: [margin, margin],
         block_pages: Default::default(),
         column_flow: None,
         at: 0,
@@ -136,6 +138,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
             .unwrap_or(0),
     };
     layout.document(&doc);
+    layout.shift_sides();
     layout.running_content(&doc);
     let front = layout.has_front_cover;
     layout.page_backgrounds((front, false));
@@ -233,6 +236,11 @@ struct Layout<'a> {
     index: Vec<index::Occurrence>,
     /// Whether the document starts with a front cover.
     has_front_cover: bool,
+    /// `media=prepress`: recto and verso pages have their own margins (`page_margin_inner`,
+    /// `page_margin_outer`), and a book's chapters start on a recto page.
+    prepress: bool,
+    /// The margins of recto and verso pages.
+    margins: [[f32; 4]; 2],
     /// The page each block starts on, by where it starts in the source.
     block_pages: std::collections::HashMap<usize, usize>,
     /// The columns the content flows into (the index's).
@@ -519,6 +527,47 @@ impl Layout<'_> {
         self.y <= top + 0.01
     }
 
+    /// The margins of a page by its index (recto: odd physical numbers).
+    fn side_margin(&self, page: usize) -> [f32; 4] {
+        self.margins[usize::from(page % 2 == 1)]
+    }
+
+    /// Goes to a page.
+    fn go_to(&mut self, page: usize) {
+        self.pages.cursor = page;
+    }
+
+    /// For prepress, the content of the pages laid out with the recto margins moved to their
+    /// own: verso pages by the difference of their left margins, a title page on the first page
+    /// to the cover's (the page's own margins).
+    fn shift_sides(&mut self) {
+        if !self.prepress {
+            return;
+        }
+        let recto = self.margins[0][3];
+        let verso = self.margins[1][3] - recto;
+        let cover =
+            expand_box(self.theme.get("page_margin"), [36.0, 48.24, 48.24, 48.24])[3] - recto;
+        let title = (self.title_page && !self.has_front_cover).then_some(0);
+        for (k, page) in self.pages.pages.iter_mut().enumerate() {
+            let dx = if title == Some(k) {
+                cover
+            } else if k % 2 == 1 {
+                verso
+            } else {
+                continue;
+            };
+            for op in std::mem::take(&mut page.ops) {
+                page.ops.push(op.translated(dx, 0.0));
+            }
+        }
+    }
+
+    /// Whether the current page is a verso page (even physical number).
+    fn verso(&self) -> bool {
+        self.pages.cursor % 2 == 1
+    }
+
     /// The next page, or in a column flow the next column (`ColumnBox#move_past_bottom`).
     fn new_page(&mut self) {
         if let Some(flow) = &mut self.column_flow {
@@ -558,6 +607,40 @@ impl Layout<'_> {
         text::lay_out(&mut self.fonts, &mut self.lcx, rich, base, width.max(1.0))
     }
 
+    /// [`Self::lay_out`] for text drawn at the cursor. When its first line doesn't fit on this
+    /// page, Prawn tries it there, then repacks what it took for that line from the fragments'
+    /// processed text, without their zero-width spaces (`Fragment#process_text`,
+    /// `Arranger#repack_unretrieved`): the text is laid out again for the next page without
+    /// those of the fragments the first line reached (a URL no longer breaks there).
+    fn lay_out_here(&mut self, rich: &Rich, base: &Base, width: f32) -> Laid {
+        let laid = self.lay_out(rich, base, width);
+        let Some(first) = laid.lines.first() else {
+            return laid;
+        };
+        if self.at_page_top()
+            || self.y + first.fit <= self.bottom()
+            || !rich.text.contains('\u{200b}')
+        {
+            return laid;
+        }
+        // the end of the fragment the first line ends in
+        let line_end = laid.line_start(1).unwrap_or(rich.text.len());
+        let end = rich
+            .spans
+            .iter()
+            .flat_map(|(r, _)| [r.start, r.end])
+            .filter(|&b| b > line_end)
+            .min()
+            .unwrap_or(rich.text.len());
+        let mut stripped = rich.clone();
+        let mut at = end.min(stripped.text.len());
+        while let Some(k) = stripped.text[..at].rfind('\u{200b}') {
+            stripped = text::rich_without(&stripped, k..k + '\u{200b}'.len_utf8());
+            at = k;
+        }
+        self.lay_out(&stripped, base, width)
+    }
+
     /// Draws laid out text at the cursor, going to the next page between lines as needed.
     fn draw_text(&mut self, laid: &Laid, x: f32) {
         self.draw_text_above(laid, x, 0.0);
@@ -581,7 +664,7 @@ impl Layout<'_> {
 
     /// Lays out and draws text in the current column, with an indent on the left.
     fn text(&mut self, rich: &Rich, base: &Base, indent: f32) {
-        let laid = self.lay_out(rich, base, self.width - indent);
+        let laid = self.lay_out_here(rich, base, self.width - indent);
         let x = self.x + indent;
         self.draw_text(&laid, x);
     }
@@ -651,6 +734,23 @@ impl Layout<'_> {
 
     fn document(&mut self, doc: &model::Document) {
         let book = self.parse.doctype == "book";
+        // `media=prepress`: the inner and outer margins of recto and verso pages
+        if self.doc_attr("media") == Some("prepress") {
+            self.prepress = true;
+            let mut recto = self.margin;
+            let mut verso = self.margin;
+            if let Some(outer) = self.num("page_margin_outer") {
+                (recto[1], verso[3]) = (outer, outer);
+            }
+            if let Some(inner) = self.num("page_margin_inner") {
+                (recto[3], verso[1]) = (inner, inner);
+            }
+            self.margins = [recto, verso];
+            // laid out with the recto margins, verso pages moved after (`shift_sides`)
+            self.margin = recto;
+            self.x = recto[3];
+            self.width = self.pages.width - recto[1] - recto[3];
+        }
         self.has_front_cover = self.front_cover();
         if self.has_front_cover {
             // the body starts after the cover (`body_start_page_number`)
@@ -685,10 +785,28 @@ impl Layout<'_> {
         collect_title_ids(&doc.blocks, &mut self.title_ids);
         let has_sections = doc.blocks.iter().any(|b| b.name == "section");
         let placement = self.toc_placement();
+        let ppbook = self.prepress && book;
         if placement == Some("auto") && has_sections {
+            if ppbook && self.verso() {
+                self.new_page();
+            }
             self.toc_at_top = true;
             let break_after = self.title_as_page() && self.str("toc_break_after") != Some("auto");
             self.toc_start = Some(self.allocate_toc(&doc.blocks, break_after));
+        }
+        // a book's body starts on a recto page for prepress, unless its first block is
+        // `nonfacing`
+        if ppbook && self.verso() {
+            let first = match doc.blocks.first() {
+                Some(b) if b.name == "preamble" => match &b.content {
+                    Content::Blocks(blocks) => blocks.first(),
+                    _ => None,
+                },
+                first => first,
+            };
+            if !first.is_some_and(|b| b.metadata.has_option("nonfacing")) {
+                self.new_page();
+            }
         }
         if book || self.title_page {
             self.body_start = self.pages.cursor;
@@ -735,7 +853,7 @@ impl Layout<'_> {
         if let Some(start) = self.toc_start {
             let end = (self.pages.cursor, self.y);
             self.ink_toc(start, &doc.blocks);
-            self.pages.cursor = end.0;
+            self.go_to(end.0);
             self.y = end.1;
         }
     }
@@ -931,7 +1049,7 @@ impl Layout<'_> {
         let end = (self.pages.cursor, self.y);
         self.toc_pages = Some((start.0, end.0));
         self.pages.pages = saved_pages;
-        self.pages.cursor = start.0;
+        self.go_to(start.0);
         self.y = start.1;
         // reserve the pages it takes
         while self.pages.cursor < end.0 {
@@ -949,7 +1067,7 @@ impl Layout<'_> {
     /// `ink_toc`: the title of the table of contents, then an entry per section: its title, a dot
     /// leader and its page number, linked to the section.
     fn ink_toc(&mut self, start: (usize, f32), blocks: &[Block]) {
-        self.pages.cursor = start.0;
+        self.go_to(start.0);
         self.y = start.1;
         if let Some(title) = self.doc_attr("toc-title").map(str::to_owned) {
             let mut base = self.base("toc_title", Some("heading_h2"));
@@ -1112,6 +1230,7 @@ impl Layout<'_> {
     /// The title page of a book: the title, the authors and the revision.
     fn title_page(&mut self, header: &model::Header) {
         self.title_page = true;
+
         let align = alignment(
             self.str("title_page_text_align")
                 .or(self.str("base_text_align")),
@@ -1679,6 +1798,15 @@ impl Layout<'_> {
             // a chapter or part starts a page
             self.new_page();
         }
+        // a recto page for prepress (`start_new_chapter`), unless `nonfacing`
+        if self.prepress
+            && book
+            && level <= 1
+            && self.verso()
+            && !block.metadata.has_option("nonfacing")
+        {
+            self.new_page();
+        }
         self.heading(block, level);
         if index {
             self.index_section();
@@ -1941,7 +2069,7 @@ impl Layout<'_> {
                 _ => self.draw_text_above(&laid, x, gutter),
             }
         } else {
-            let laid = self.lay_out(&rich, &base, self.width);
+            let laid = self.lay_out_here(&rich, &base, self.width);
             self.draw_text_above(&laid, x, gutter);
         }
         self.margin_bottom(self.prose_margin());
@@ -2183,6 +2311,7 @@ impl Layout<'_> {
     fn measure_block(&mut self, block: &Block) -> Option<f32> {
         let pages = self.pages.pages.clone();
         let (cursor, y) = (self.pages.cursor, self.y);
+
         let (footnotes, sections) = (self.footnotes.len(), self.sections.len());
         let float_box = self.float_box;
         let (next_block, next_name, item_next) =
@@ -2196,6 +2325,7 @@ impl Layout<'_> {
         self.measuring = false;
         self.pages.pages = pages;
         (self.pages.cursor, self.y) = (cursor, y);
+
         self.footnotes.truncate(footnotes);
         self.sections.truncate(sections);
         self.float_box = float_box;

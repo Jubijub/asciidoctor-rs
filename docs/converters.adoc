@@ -449,6 +449,18 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 * Links show their URL after their text with `show-link-uri`, and by default when `media` isn't
   `screen` (` [url]` in 0.85em; `hide-uri-scheme`); then an email whose text is its address is
   bare.
+* `media=prepress`: recto and verso pages have their inner and outer margins
+  (`page_margin_inner`, `page_margin_outer`; the title page on the first page the page's own),
+  folios are placed by the physical page number, and a book's table of contents, body and
+  chapters start on a recto page (`nonfacing` to keep a chapter where it is). The pages are laid
+  out with the recto margins, then the content of verso pages moved by the difference.
+  Compared over the corpus with `-a media=prepress` (2026-12-19): 588 documents with the same
+  page count, 576 with the same text, 584 whose lines start where Ruby's do; the others are
+  the documents that differ anyway and the URLs shown for print (below).
+* When the first line of a text doesn't fit at the bottom of a page, Prawn tries it there and
+  repacks the fragments that line reached without their zero-width spaces: the text is laid out
+  again for the next page without them (a URL then doesn't break where it could). Ruby then also
+  keeps a `[` before a shown URL on the line above, which isn't followed here.
 * Hyphenation (`hyphens`, else the theme's `base_hyphens`; the language from its value, else
   `lang`, else English): the words of paragraphs, list items, table cells and footnotes have
   soft hyphens where they may break (not those of a bare URL), which take no room; a line that
@@ -511,7 +523,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   the document names it) and the callouts after their lines.
 * Not yet: remote images (`allow-uri-read`), the background image of the running content,
   icons of the `fi` and `mdi` sets, dashed and dotted borders, the
-  orphans and widows, `media=prepress` recto/verso margins, PDF/A.
+  orphans and widows, PDF/A.
 
 == Formatter and linter (after the PDF details)
 

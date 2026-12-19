@@ -577,7 +577,7 @@ pub fn lay_out(
 }
 
 /// `rich` without the text in `range`, its styles kept on the rest.
-fn rich_without(rich: &Rich, range: Range<usize>) -> Rich {
+pub fn rich_without(rich: &Rich, range: Range<usize>) -> Rich {
     let shift = |p: usize| {
         if p >= range.end {
             p - range.len()

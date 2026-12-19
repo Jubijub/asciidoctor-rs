@@ -519,14 +519,12 @@ impl Layout<'_> {
         let pagenums =
             self.doc_attr("pagenums").is_some() || !self.parse.attributes.is_locked("pagenums");
         let page_count = count - skip_numbers;
-        let inverted = matches!(
-            self.doc_attr("pdf-folio-placement"),
-            Some("physical-inverted" | "virtual-inverted")
-        );
-        let physical = matches!(
-            self.doc_attr("pdf-folio-placement"),
-            Some("physical" | "physical-inverted")
-        );
+        // physical by default for prepress
+        let placement = self
+            .doc_attr("pdf-folio-placement")
+            .unwrap_or(if self.prepress { "physical" } else { "virtual" });
+        let inverted = matches!(placement, "physical-inverted" | "virtual-inverted");
+        let physical = matches!(placement, "physical" | "physical-inverted");
 
         // the layout (`allocate_running_content_layout`)
         let key = |side: &str, name: &str| -> Option<Value> {
@@ -535,7 +533,7 @@ impl Layout<'_> {
                 .or_else(|| self.theme.get(&format!("{periphery}_{name}")))
                 .cloned()
         };
-        let page_margin = self.margin.map(Some);
+        let page_margins = [self.side_margin(0), self.side_margin(1)];
         let base_font = self.base("base", None);
         let line_height = self
             .num(&format!("{periphery}_line_height"))
@@ -600,6 +598,7 @@ impl Layout<'_> {
             content: [Option<String>; 3],
         }
         let side_layout = |side: &str| -> SideLayout {
+            let page_margin = page_margins[usize::from(side == "verso")].map(Some);
             let margin = edges(
                 key(side, "margin").as_ref(),
                 [Some(0.0), None, Some(0.0), None],
