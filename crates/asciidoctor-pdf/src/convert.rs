@@ -225,6 +225,64 @@ struct Layout<'a> {
 /// width: a private use character, which the shaper doesn't drop as it drops U+2063.
 const IMAGE_PLACEHOLDER: &str = "\u{F8FF}";
 
+/// The borders of a table: its frame (top, right, bottom, left), its grid (rows, columns) and
+/// the line under its header, each a colour (none when transparent) and a width.
+struct TableBorders {
+    frame: [(Option<Rgb>, f32); 4],
+    grid: [(Option<Rgb>, f32); 2],
+    head: Option<(Option<Rgb>, f32)>,
+    /// Neither a grid nor a frame: only the line under the header.
+    none: bool,
+}
+
+impl TableBorders {
+    /// The borders of a cell starting at row `r` and column `col`, `span` columns wide (top,
+    /// right, bottom, left), as prawn-table's settings leave them: the grid, the line under the
+    /// header (below its last row and above the first after it), then the frame on the edges
+    /// of the table. `None` where nothing is drawn.
+    fn cell(
+        &self,
+        r: usize,
+        col: usize,
+        span: usize,
+        rows: usize,
+        cols: usize,
+        head_rows: usize,
+    ) -> [Option<(Rgb, f32)>; 4] {
+        let none = (None, 0.0);
+        let mut sides = if self.none {
+            [none; 4]
+        } else {
+            [self.grid[0], self.grid[1], self.grid[0], self.grid[1]]
+        };
+        if let Some(head) = self.head
+            && head_rows > 0
+        {
+            if r + 1 == head_rows {
+                sides[2] = head;
+            }
+            if !self.none && r == head_rows && rows > head_rows {
+                sides[0] = head;
+            }
+        }
+        if !self.none {
+            if r == 0 {
+                sides[0] = self.frame[0];
+            }
+            if col + span >= cols {
+                sides[1] = self.frame[1];
+            }
+            if r + 1 == rows {
+                sides[2] = self.frame[2];
+            }
+            if col == 0 {
+                sides[3] = self.frame[3];
+            }
+        }
+        sides.map(|(c, w)| c.filter(|_| w > 0.0).map(|c| (c, w)))
+    }
+}
+
 /// The width an image is given explicitly (`resolve_explicit_width`).
 #[derive(Clone, Copy)]
 enum ExplicitWidth {
@@ -3731,11 +3789,7 @@ impl Layout<'_> {
             return;
         };
         let padding = expand_box(self.theme.get("table_cell_padding"), [3.0; 4]);
-        let grid = self
-            .color("table_grid_color")
-            .or(self.color("table_border_color"))
-            .unwrap_or([221, 221, 221]);
-        let grid_width = self.num("table_grid_width").unwrap_or(0.5);
+        let borders = self.table_borders(block, !table.head.is_empty());
         let pcwidth: f32 = block
             .metadata
             .attr("tablepcwidth")
@@ -3798,7 +3852,7 @@ impl Layout<'_> {
         self.x += offset;
         self.width = table_width.min(column_width);
         self.block_title(block);
-        self.table_rows(block, table, &rows, &widths, padding, (grid, grid_width));
+        self.table_rows(block, table, &rows, &widths, padding, &borders);
         (self.x, self.width) = (column_x, column_width);
     }
 
@@ -3811,7 +3865,7 @@ impl Layout<'_> {
         rows: &[(&[model::Cell], bool)],
         widths: &[f32],
         padding: [f32; 4],
-        (grid, grid_width): (Rgb, f32),
+        borders: &TableBorders,
     ) {
         let stripe = self.color("table_body_stripe_background_color");
         // a cell narrower than a character of its text: Prawn can't fit it (`CannotFit`, while
@@ -3880,13 +3934,14 @@ impl Layout<'_> {
                     Some(c) if c.starts_with('#') => hex_color(&c[1..]),
                     _ => None,
                 };
-                cells.push((r, x, width, rowspan, body, cell.valign, bgcolor));
+                let span = cell.colspan.unwrap_or(1).max(1);
+                cells.push((r, x, width, rowspan, body, cell.valign, bgcolor, col, span));
             }
         }
         // the height of each row: that of its highest cell, a cell over several rows counting
         // for an even share in each (`Table#row_heights`)
         let mut heights = vec![0.0f32; rows.len()];
-        for (r, _, _, rowspan, body, _, _) in &cells {
+        for (r, _, _, rowspan, body, _, _, _, _) in &cells {
             let share = (body.height() + padding[0] + padding[2]) / *rowspan as f32;
             for height in &mut heights[*r..*r + rowspan] {
                 *height = height.max(share);
@@ -3945,19 +4000,50 @@ impl Layout<'_> {
                 next += 1;
             }
             while next < cells.len() && cells[next].0 == r {
-                let (_, x, width, rowspan, body, valign, bgcolor) = &cells[next];
+                let (_, x, width, rowspan, body, valign, bgcolor, col, span) = &cells[next];
                 next += 1;
                 let x = self.x + x;
                 let h: f32 = heights[r..r + rowspan].iter().sum();
-                self.pages.push(Op::Rect {
-                    x,
-                    y: top,
-                    w: *width,
-                    h,
-                    fill: bgcolor.or(if striped { stripe } else { None }),
-                    stroke: Some((grid, grid_width)),
-                    radius: 0.0,
-                });
+                let fill = bgcolor.or(if striped { stripe } else { None });
+                if fill.is_some() {
+                    self.pages.push(Op::Rect {
+                        x,
+                        y: top,
+                        w: *width,
+                        h,
+                        fill,
+                        stroke: None,
+                        radius: 0.0,
+                    });
+                }
+                // its borders (`Cell#draw_borders`): the left and right ones half a border
+                // beyond the corners
+                let sides = borders.cell(r, *col, *span, rows.len(), widths.len(), head_rows);
+                let (top_w, bottom_w) =
+                    (sides[0].map_or(0.0, |s| s.1), sides[2].map_or(0.0, |s| s.1));
+                let lines = [
+                    (x, top, x + width, top),
+                    (
+                        x + width,
+                        top - top_w / 2.0,
+                        x + width,
+                        top + h + bottom_w / 2.0,
+                    ),
+                    (x, top + h, x + width, top + h),
+                    (x, top - top_w / 2.0, x, top + h + bottom_w / 2.0),
+                ];
+                for (side, (x1, y1, x2, y2)) in sides.iter().zip(lines) {
+                    if let Some((color, width)) = side {
+                        self.pages.push(Op::Line {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            color: *color,
+                            width: *width,
+                        });
+                    }
+                }
                 // `valign`: the text, down to its last descender, at the top, middle or bottom
                 // of the cell
                 let slack = match body {
@@ -3998,19 +4084,94 @@ impl Layout<'_> {
             {
                 (r, next) = (resume, resume_next);
             }
-            if head && let Some(width) = self.num("table_head_border_bottom_width") {
-                // the line under the header row
-                self.pages.push(Op::Line {
-                    x1: self.x,
-                    y1: self.y,
-                    x2: self.x + widths.iter().sum::<f32>(),
-                    y2: self.y,
-                    color: self.color("table_head_border_bottom_color").unwrap_or(grid),
-                    width,
-                });
-            }
         }
         self.margin_bottom(self.block_margin());
+    }
+
+    /// The borders of a table (`convert_table`): the frame (`table_border_color`, `_width`,
+    /// per side), the grid (`table_grid_color`, `_width`, for rows and columns; else the frame's
+    /// top and left), the line under the header (`table_head_border_bottom_color`, `_width`;
+    /// else the grid's rows', 2.5 times as wide), as `grid` and `frame` (`table-grid`,
+    /// `table-frame`) keep them.
+    fn table_borders(&self, block: &Block, has_head: bool) -> TableBorders {
+        let sides = |key: &str| -> Vec<Value> {
+            match self.theme.get(key) {
+                Some(Value::Array(items)) => items.clone(),
+                Some(v) => vec![v.clone()],
+                None => Vec::new(),
+            }
+        };
+        let rect = |values: Vec<Value>| -> [Option<Value>; 4] {
+            let v = |k: usize| values.get(k).cloned();
+            match values.len() {
+                0 => [None, None, None, None],
+                1 => [v(0), v(0), v(0), v(0)],
+                2 => [v(0), v(1), v(0), v(1)],
+                3 => [v(0), v(1), v(2), v(1)],
+                _ => [v(0), v(1), v(2), v(3)],
+            }
+        };
+        let axes = |values: Vec<Value>| -> Option<[Option<Value>; 2]> {
+            match values.len() {
+                0 => None,
+                1 => Some([values.first().cloned(), values.first().cloned()]),
+                _ => Some([values.first().cloned(), values.get(1).cloned()]),
+            }
+        };
+        let color = |v: &Option<Value>| match v {
+            Some(Value::Color(c)) => to_rgb(c),
+            Some(Value::Str(s)) => hex_color(s.trim_start_matches('#')),
+            _ => None,
+        };
+        let width = |v: &Option<Value>| v.as_ref().and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let frame_colors = rect(sides("table_border_color")).map(|c| color(&c));
+        let mut frame_widths = rect(sides("table_border_width")).map(|w| width(&w));
+        let grid_colors = axes(sides("table_grid_color"))
+            .map_or([frame_colors[0], frame_colors[3]], |a| a.map(|c| color(&c)));
+        let mut grid_widths = axes(sides("table_grid_width"))
+            .map_or([frame_widths[0], frame_widths[3]], |a| a.map(|w| width(&w)));
+        let head = has_head.then(|| {
+            (
+                self.color("table_head_border_bottom_color")
+                    .or(grid_colors[0]),
+                self.num("table_head_border_bottom_width")
+                    .unwrap_or(grid_widths[0] * 2.5),
+            )
+        });
+        let grid = block
+            .metadata
+            .attr("grid")
+            .or(self.doc_attr("table-grid"))
+            .unwrap_or("all")
+            .to_owned();
+        match grid.as_str() {
+            "all" => {}
+            "cols" => grid_widths[0] = 0.0,
+            "rows" => grid_widths[1] = 0.0,
+            _ => grid_widths = [0.0, 0.0],
+        }
+        let frame = block
+            .metadata
+            .attr("frame")
+            .or(self.doc_attr("table-frame"))
+            .unwrap_or("all")
+            .to_owned();
+        match frame.as_str() {
+            "all" => {}
+            "topbot" | "ends" => (frame_widths[1], frame_widths[3]) = (0.0, 0.0),
+            "sides" => (frame_widths[0], frame_widths[2]) = (0.0, 0.0),
+            _ => frame_widths = [0.0; 4],
+        }
+        TableBorders {
+            frame: std::array::from_fn(|k| (frame_colors[k], frame_widths[k])),
+            grid: [
+                (grid_colors[0], grid_widths[0]),
+                (grid_colors[1], grid_widths[1]),
+            ],
+            head,
+            none: !matches!(grid.as_str(), "all" | "cols" | "rows")
+                && !matches!(frame.as_str(), "all" | "topbot" | "ends" | "sides"),
+        }
     }
 
     /// The text of a cell (the paragraphs of an AsciiDoc cell, as text).

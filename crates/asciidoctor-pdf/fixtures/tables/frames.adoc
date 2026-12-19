@@ -1,0 +1,129 @@
+= Table frames and grids
+
+[frame=all,grid=all,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=all,grid=rows,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=all,grid=cols,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=all,grid=none,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=topbot,grid=all,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=topbot,grid=rows,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=topbot,grid=cols,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=topbot,grid=none,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=sides,grid=all,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=sides,grid=rows,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=sides,grid=cols,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=sides,grid=none,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=none,grid=all,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=none,grid=rows,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=none,grid=cols,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===
+
+[frame=none,grid=none,cols=3]
+|===
+|A |B |C
+
+|1 |2 |3
+|4 |5 |6
+|===

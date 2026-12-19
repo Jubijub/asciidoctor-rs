@@ -355,6 +355,12 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    in the code font without a box (`convert_pass`); inline stem is set as code. (Ruby then shows the whole paragraph as it
    is, with the markup of its other text: not done.) Numeric attributes (`sectnumlevels`,
    `toclevels`, `start`...) are read as Ruby's `to_i`.
+** Table borders as prawn-table draws them (`Cell#draw_borders`, each cell its four, the
+   left and right half a border beyond the corners): the grid inside (`table_grid_color`,
+   `_width`, for rows and columns, else the frame's top and left), the frame on the edges
+   (`table_border_color`, `_width`, per side), the line under the header
+   (`table_head_border_bottom_*`, else 2.5 times the grid's rows), as `grid` and `frame` (or
+   `table-grid`, `table-frame`) keep them; only solid lines (not `dashed`, `dotted`).
 ** Tables: the columns of an `autowidth` table are as Prawn's `ColumnWidthCalculator` makes
    them (each as wide as its widest cell on one line, the rows holding part of a cell over
    several columns or rows counted last; at least an `M` wide; shrunk towards those minimums
@@ -471,7 +477,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   the document names it) and the callouts after their lines.
 * Not yet: remote images (`allow-uri-read`), background images of the running content and
   the page, front and back covers,
-  icons of the `fi` and `mdi` sets, the table and
+  icons of the `fi` and `mdi` sets, dashed and dotted borders, the
   admonition details (frame and grid, icons), keeping blocks together,
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A.
 
