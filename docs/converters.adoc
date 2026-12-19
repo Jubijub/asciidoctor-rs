@@ -421,6 +421,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   `role_<name>_text_align`), a list otherwise by `list_text_align`
   (`resolve_text_align_from_role`).
 * Known differences left: keep-together and orphan rules of section titles and blocks;
+  in a table cell, a wrapped line that holds only a code span is as high as a line of the
+  cell's font in Ruby, of the code font here (the 1 to 5 pt offsets of a few documents);
   the text of a theme on the base theme (no `extends`: `Helvetica`) is measured with Noto
   Sans, not Helvetica's metrics, so its lines are as wide as Ruby's only by chance;
   inline images (shown as their alt text); icons of the `fi` and `mdi` sets and image icons;
