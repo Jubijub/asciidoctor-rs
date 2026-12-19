@@ -18,6 +18,8 @@ use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Script, Style};
 use crate::theme::{Color, Theme, Value};
 use asciidoctor::html5::ruby_to_i;
 
+mod running;
+
 /// How to convert a document to PDF.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -94,6 +96,10 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         dests: Default::default(),
         sections: Vec::new(),
         body_start: 0,
+        front: (0, 0),
+        toc_pages: None,
+        toc_at_top: false,
+        no_running: Default::default(),
         titles: Default::default(),
         title_ids: Default::default(),
         highlighter: None,
@@ -117,7 +123,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
             .unwrap_or(0),
     };
     layout.document(&doc);
-    layout.footers();
+    layout.running_content(&doc);
     let title = doc
         .header
         .as_ref()
@@ -162,6 +168,16 @@ struct Layout<'a> {
     /// The index of the first page of the body (after the title page and the table of
     /// contents of a book), where page numbers start.
     body_start: usize,
+    /// How many pages come before the running content, and before the page numbers
+    /// (`num_front_matter_pages`).
+    front: (usize, usize),
+    /// The first and last pages of the table of contents (`toc_extent.page_range`), and
+    /// whether it is at the top of the document.
+    toc_pages: Option<(usize, usize)>,
+    toc_at_top: bool,
+    /// The pages without a header, and without a footer (a `toc::[]` with `noheader`,
+    /// `nofooter`).
+    no_running: [std::collections::HashSet<usize>; 2],
     /// Whether the newlines of the text are line breaks (verbatim text, verses, hard line
     /// breaks); elsewhere a newline is a space.
     keep_newlines: bool,
@@ -195,7 +211,16 @@ struct Layout<'a> {
 /// A section, for the outline and the table of contents.
 struct SectionEntry {
     level: usize,
+    /// Its title with its number (`numbered_title`).
     title: Rich,
+    /// Its title with its signifier (`numbered_title formal: true`), and the title alone, for
+    /// the running content.
+    formal: Rich,
+    basic: Rich,
+    /// `sectname` (`part`, `chapter`, `appendix`, `section`...) and its own number
+    /// (`numeral`), if numbered.
+    sectname: Option<String>,
+    numeral: Option<String>,
     page: usize,
     y: f32,
 }
@@ -361,6 +386,7 @@ impl Layout<'_> {
             line_height: get_num("line_height").unwrap_or(1.15),
             align: alignment(get_str("text_align").as_deref()),
             normalize: false,
+            own_styles: false,
         }
     }
 
@@ -516,9 +542,11 @@ impl Layout<'_> {
         let has_sections = doc.blocks.iter().any(|b| b.name == "section");
         let placement = self.toc_placement();
         if placement == Some("auto") && has_sections {
-            self.toc_start = Some(self.allocate_toc(&doc.blocks, book));
+            self.toc_at_top = true;
+            let break_after = self.title_as_page() && self.str("toc_break_after") != Some("auto");
+            self.toc_start = Some(self.allocate_toc(&doc.blocks, break_after));
         }
-        if book {
+        if book || self.title_page {
             self.body_start = self.pages.cursor;
         }
         // the first paragraph of the preamble is a lead (`convert_preamble`)
@@ -546,12 +574,13 @@ impl Layout<'_> {
                 // the table of contents after the preamble (`convert_preamble`)
                 self.body(&doc.blocks[..end], lead);
                 self.space(self.block_margin());
-                self.toc_start = Some(self.allocate_toc(&doc.blocks, book));
+                self.toc_start = Some(self.allocate_toc(&doc.blocks, self.title_as_page()));
                 self.blocks_in(&doc.blocks[end..], false, None);
             }
             _ => self.body(&doc.blocks, lead),
         }
         self.footnotes_section();
+        self.front = self.front_matter();
         if let Some(start) = self.toc_start {
             let end = (self.pages.cursor, self.y);
             self.ink_toc(start, &doc.blocks);
@@ -709,15 +738,28 @@ impl Layout<'_> {
     }
 
     /// `toc::[]`: the table of contents here, under `toc-placement: macro`.
-    fn toc_macro(&mut self) {
+    fn toc_macro(&mut self, block: &Block) {
         if self.toc_start.is_none()
             && self.toc_placement() == Some("macro")
             && self.doc_blocks.iter().any(|b| b.name == "section")
         {
-            let book = self.parse.doctype == "book";
             let blocks = self.doc_blocks;
-            self.toc_start = Some(self.allocate_toc(blocks, book));
+            self.toc_start = Some(self.allocate_toc(blocks, self.title_as_page()));
+            // `noheader`, `nofooter`: no running content on its pages
+            if let Some((from, to)) = self.toc_pages {
+                for (k, option) in ["noheader", "nofooter"].into_iter().enumerate() {
+                    if block.metadata.has_option(option) {
+                        self.no_running[k].extend(from..=to);
+                    }
+                }
+            }
         }
+    }
+
+    /// Whether the title is on a page of its own (a book, `title-page`), after which the table
+    /// of contents has pages of its own (`allocate_toc`'s `break_after_toc`).
+    fn title_as_page(&self) -> bool {
+        self.parse.doctype == "book" || self.doc_attr("title-page").is_some()
     }
 
     /// The levels of sections in the table of contents (`toclevels`, 2 by default).
@@ -731,11 +773,12 @@ impl Layout<'_> {
     /// `allocate_toc`: lays the table of contents out once (a dry run) to learn how much room it
     /// takes, and reserves that room; returns where it starts. In a book it has pages of its
     /// own.
-    fn allocate_toc(&mut self, blocks: &[Block], book: bool) -> (usize, f32) {
+    fn allocate_toc(&mut self, blocks: &[Block], break_after: bool) -> (usize, f32) {
         let start = (self.pages.cursor, self.y);
         let saved_pages = self.pages.pages.clone();
         self.ink_toc(start, blocks);
         let end = (self.pages.cursor, self.y);
+        self.toc_pages = Some((start.0, end.0));
         self.pages.pages = saved_pages;
         self.pages.cursor = start.0;
         self.y = start.1;
@@ -743,7 +786,7 @@ impl Layout<'_> {
         while self.pages.cursor < end.0 {
             self.new_page();
         }
-        if book {
+        if break_after {
             self.new_page();
         } else {
             self.y = end.1;
@@ -803,13 +846,7 @@ impl Layout<'_> {
                 .as_ref()
                 .and_then(|id| self.dests.get(id))
                 .map(|&(page, _)| page);
-            let label = page.map_or("?".to_owned(), |p| {
-                if p >= self.body_start {
-                    (p + 1 - self.body_start).to_string()
-                } else {
-                    to_roman(p + 1)
-                }
-            });
+            let label = page.map_or("?".to_owned(), |p| self.page_label(p));
             // `ink_toc_level`: the title within the width less a placeholder for the page
             // number (`toc-max-pagenum-digits` zeros), then on its last line, right aligned,
             // as many `dot_leader` contents as fit, a no-break space a quarter of the font
@@ -937,7 +974,22 @@ impl Layout<'_> {
         let mut base = self.base("title_page_title", Some("heading_h1"));
         base.align = align;
         let rich = self.rich(&header.title, &base);
-        self.text(&rich, &base, 0.0);
+        // the title partitioned at the last `title-separator` and a space: the title, then
+        // the subtitle (`doc.doctitle partition: true`)
+        let separator = self.doc_attr("title-separator").unwrap_or(":").to_owned();
+        let (main, subtitle) = running::partition(&rich, &separator);
+        self.space(self.num("title_page_title_margin_top").unwrap_or(0.0));
+        self.text(&main, &base, 0.0);
+        self.space(self.num("title_page_title_margin_bottom").unwrap_or(0.0));
+        if let Some(subtitle) = subtitle
+            && self.str("title_page_subtitle_display") != Some("none")
+        {
+            self.space(self.num("title_page_subtitle_margin_top").unwrap_or(0.0));
+            let mut base = self.base("title_page_subtitle", Some("title_page"));
+            base.align = align;
+            self.text(&subtitle, &base, 0.0);
+            self.space(self.num("title_page_subtitle_margin_bottom").unwrap_or(0.0));
+        }
         if !header.authors.is_empty() {
             self.space(self.num("title_page_authors_margin_top").unwrap_or(13.0));
             let mut base = self.base("title_page_authors", None);
@@ -1016,62 +1068,6 @@ impl Layout<'_> {
             let x = self.x;
             self.draw_text(laid, x);
             self.space(spacing);
-        }
-    }
-
-    /// The running content: the page number in the footer, on each page but the title page.
-    fn footers(&mut self) {
-        let base = self.base("footer", None);
-        let height = self.num("footer_height").unwrap_or(30.0);
-        let padding = expand_box(self.theme.get("footer_padding"), [6.0, 1.0, 0.0, 1.0]);
-        let border = self.color("footer_border_color");
-        let border_width = self.num("footer_border_width").unwrap_or(0.25);
-        let count = self.pages.pages.len();
-        let first = self.body_start;
-        for index in first..count {
-            let number = index + 1 - first;
-            let top = self.pages.height - height;
-            let recto = number % 2 == 1;
-            let content = if recto {
-                self.str("footer_recto_right_content")
-                    .or(self.str("footer_recto_left_content"))
-            } else {
-                self.str("footer_verso_left_content")
-                    .or(self.str("footer_verso_right_content"))
-            };
-            let Some(content) = content else { continue };
-            let text = content
-                .replace("{page-number}", &number.to_string())
-                .replace("{page-count}", &(count - first).to_string());
-            let mut base = base.clone();
-            base.align = if recto {
-                Alignment::Right
-            } else {
-                Alignment::Left
-            };
-            let x = self.margin[3] + padding[3];
-            let width =
-                self.pages.width - self.margin[1] - self.margin[3] - padding[1] - padding[3];
-            let laid = self.lay_out(&Rich::plain(&text), &base, width);
-            // drawn on a page of its own, then moved to that page
-            let mut page = crate::page::Pages::new(self.pages.width, self.pages.height);
-            if let Some(color) = border {
-                page.push(Op::Line {
-                    x1: self.margin[3],
-                    y1: top,
-                    x2: self.pages.width - self.margin[1],
-                    y2: top,
-                    color,
-                    width: border_width,
-                });
-            }
-            let mut y = top + padding[0];
-            for k in 0..laid.lines.len() {
-                page.draw_line(&laid, k, x, y);
-                y += laid.lines[k].height;
-            }
-            let ops = std::mem::take(&mut page.pages[0].ops);
-            self.pages.pages[index].ops.extend(ops);
         }
     }
 
@@ -1160,7 +1156,7 @@ impl Layout<'_> {
             }
             "pass" => self.pass_block(block),
             "stem" => self.listing(block),
-            "toc" => self.toc_macro(),
+            "toc" => self.toc_macro(block),
             "list" => self.list(block),
             "dlist" => self.dlist(block),
             "table" => self.table(block),
@@ -1360,7 +1356,14 @@ impl Layout<'_> {
             self.str(&format!("{category}_text_align"))
                 .or(self.str("heading_text_align")),
         );
+        // a discrete heading takes the alignment of its role (`convert_floating_title`)
+        if block.name == "heading"
+            && let Some(align) = self.role_align(&block.metadata.roles, false)
+        {
+            base.align = align;
+        }
         let rich = self.section_title(block, &base, true);
+        let formal = rich.clone();
         let rich = self.split_subtitle(block, rich, &base);
         let laid = self.lay_out(&rich, &base, self.width);
         let margin_bottom = self
@@ -1391,9 +1394,21 @@ impl Layout<'_> {
         if block.name == "section" {
             // the outline has the title without the signifier
             let title = self.section_title(block, &base, false);
+            let basic = self.rich(block.title.as_deref().unwrap_or_default(), &base);
+            let numeral = block.metadata.attr("sectnum").and_then(|n| {
+                n.trim_end_matches('.')
+                    .rsplit('.')
+                    .next()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+            });
             self.sections.push(SectionEntry {
                 level,
                 title,
+                formal,
+                basic,
+                sectname: block.metadata.attr("sectname").map(str::to_owned),
+                numeral,
                 page: self.pages.cursor,
                 y: self.y,
             });
@@ -1529,13 +1544,16 @@ impl Layout<'_> {
     fn paragraph(&mut self, block: &Block) {
         self.block_title(block);
         let lead = block.metadata.roles.iter().any(|r| r == "lead");
-        let base = if lead {
+        let mut base = if lead {
             let mut base = self.base("base", None);
             base.size = self.num("role_lead_font_size").unwrap_or(base.size * 1.25);
             base
         } else {
             self.base("base", None)
         };
+        if let Some(align) = self.role_align(&block.metadata.roles, true) {
+            base.align = align;
+        }
         let Content::Inlines(inlines) = &block.content else {
             return;
         };
@@ -1560,6 +1578,28 @@ impl Layout<'_> {
         let x = self.x;
         self.draw_text_above(&laid, x, gutter);
         self.margin_bottom(self.prose_margin());
+    }
+
+    /// The alignment a role gives the text of a block (`resolve_text_align_from_role`): the
+    /// last of `text-left`, `text-center`, `text-right` and `text-justify`, else (`query_theme`)
+    /// the `role_<name>_text_align` of the last role that has one.
+    fn role_align(&self, roles: &[String], query_theme: bool) -> Option<Alignment> {
+        if let Some(role) = roles.iter().rev().find(|r| {
+            matches!(
+                r.as_str(),
+                "text-left" | "text-center" | "text-right" | "text-justify"
+            )
+        }) {
+            return Some(alignment(Some(&role[5..])));
+        }
+        if query_theme {
+            for role in roles.iter().rev() {
+                if let Some(align) = self.str(&format!("role_{role}_text_align")) {
+                    return Some(alignment(Some(align)));
+                }
+            }
+        }
+        None
     }
 
     /// Whether the lines of a block's text end with hard line breaks (`%hardbreaks`,
@@ -1999,6 +2039,7 @@ impl Layout<'_> {
                 line_height: 1.0,
                 align: Alignment::Start,
                 normalize: false,
+                own_styles: false,
             };
             let laid = self.lay_out(&Rich::plain(&icon.glyph.to_string()), &base, f32::MAX);
             let rendered = laid
@@ -2460,10 +2501,19 @@ impl Layout<'_> {
             .or_else(|| self.num("list_item_spacing"))
             .unwrap_or(6.0);
         // item text in lines normalized to the base font (`normalize_line_height`)
-        let base = Base {
+        let mut base = Base {
             normalize: true,
             ..self.base("base", None)
         };
+        // aligned by a role, else `list_text_align` (`convert_list`; a bibliography to the
+        // left)
+        if let Some(align) = self.role_align(&block.metadata.roles, false) {
+            base.align = align;
+        } else if block.style.as_deref() == Some("bibliography") {
+            base.align = Alignment::Left;
+        } else if let Some(align) = self.str("list_text_align") {
+            base.align = alignment(Some(align));
+        }
         let ordered = block.variant.as_deref() == Some("ordered");
         // `%reversed` counts down from the number of items (`convert_olist`)
         let reversed = block.metadata.has_option("reversed");

@@ -1,0 +1,32 @@
+extends: default
+header:
+  height: 0.75in
+  line_height: 1
+  border_width: 0.5
+  border_color: 999999
+  font_color: 333333
+  recto:
+    left:
+      content: '{document-title}'
+    right:
+      content: '*{section-or-chapter-title}*'
+  verso:
+    left:
+      content: '_{chapter-title}_'
+    right:
+      content: '{chapter-numeral}: {part-title}'
+footer:
+  recto:
+    columns: <30% =40% >30%
+    left:
+      content: '{doctitle}'
+    center:
+      content: '{section-title}'
+    right:
+      content: '{page-number} of {page-count}'
+  verso:
+    columns: <50% >50%
+    left:
+      content: 'Page {page-number}'
+    right:
+      content: "{document-subtitle}\nline two {undefined-attr}\nline three"

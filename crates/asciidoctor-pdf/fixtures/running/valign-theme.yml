@@ -1,0 +1,42 @@
+extends: default
+header:
+  height: 40
+  vertical_align: middle
+  background_color: EEEEFF
+  padding: [0, 10]
+  title_style: basic
+  sectlevels: 3
+  text_transform: uppercase
+  font_style: bold
+  font_size: 9
+  recto:
+    center:
+      content: '{section-title} - {chapter-title}'
+  verso:
+    center:
+      content: '{section-title} - {chapter-title}'
+footer:
+  height: 50
+  vertical_align: [bottom, 4]
+  line_height: 1.4
+  column_rule_width: 0.5
+  column_rule_color: AA0000
+  column_rule_spacing: 8
+  title_style: toc
+  columns: =33% =34% =33%
+  recto:
+    left:
+      content: '{page-number}'
+    center:
+      content: '{chapter-title}'
+    right:
+      content: 'A long text that wraps over several lines in its column, more than fits'
+  verso:
+    left:
+      content: '{page-number}'
+    center:
+      content: '{part-title}'
+    right:
+      font_color: 0000AA
+      font_style: italic
+      content: '{section-title}'

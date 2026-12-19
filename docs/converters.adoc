@@ -166,7 +166,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    Sans, M+ 1mn, Noto Emoji: OFL), so it works with nothing installed; themes can name other font
    files.
 
-=== Status (2026-12-16)
+=== Status (2026-12-19)
 
 * Themes: `crates/asciidoctor-pdf/src/theme.rs` loads asciidoctor-pdf's YAML themes as
   `theme_loader.rb` does. `scripts/compare-pdf-themes-with-ruby.py` loads the bundled themes and
@@ -179,21 +179,28 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   for a book), sections (a chapter starts a page), paragraphs, admonitions, listings (with
   callouts), examples, sidebars, quotes and verses, lists (ordered styles, checklists, callout
   lists), description lists, tables (column widths, stripes, header), breaks, footnotes (at the
-  end), the page number in the footer.
+  end), the running content (`convert/running.rs`).
   All 902 `.adoc` of the clones convert (11 s for all of them, with highlighting).
 * Compared with Ruby's asciidoctor-pdf (run from the clone, its gems installed as user gems):
-  `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH]` converts documents with both
+  `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH] [-a NAME=VALUE]... [FILE...]`
+  converts documents with both (the corpus, or the files given; `-a` sets an attribute in
+  both, such as `pdf-theme`)
   (unsafe, as both CLIs are by default: `-S`/`--safe-mode` chooses another, and from `safe` on
   includes stay in the document's directory),
   extracts each page's text lines and their positions with pdf-reader, and compares the page
-  count, the text of each page and the line positions (differences in `target/compare-pdf/`).
+  count, the text of each page, the line positions and where the lines start (differences in
+  `target/compare-pdf/`).
   Over the first 60 documents (2026-12-17): 60 with the same page count, 56 with the same text
   on every page, 138 of 165 pages with the same lines at the same places; lines off by 0 pt
   (median and 90th percentile). The report lists every document with its differing pages and
   its largest line offset, so two runs can be compared document by document. Over the whole
   corpus (2026-12-17): 578 documents that both convert, 578 with the same page count, 572
   with the same text on every page, 1712 of 1718 pages with the same lines (the characters
-  neither default font has are left out of the comparison, see below). What makes this agree:
+  neither default font has are left out of the comparison, see below). Over the corpus
+  (2026-12-19, the clones synced): 588 documents, 588 with the same page count, 583 with the
+  same text on every page, 1725 of 1730 pages with the same lines; where the lines start
+  (compared from then on), 499 documents within 0.5 pt of Ruby on every line. What makes this
+  agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
    only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
@@ -334,7 +341,48 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    Prawn's `height + line_gap`). An AsciiDoc cell's blocks are laid out in it (on a scratch
    page, then moved into place); it is as wide as the table allows when the columns are
    worked out (`Cell::AsciiDoc#natural_content_width`).
+* Running content (`ink_running_content`, `allocate_running_content_layout`): the header and
+  footer of the theme (`header_height`, `footer_height`; not with `noheader`, `nofooter`, nor on
+  the pages of a `toc::[]` with those options), each side (`recto`, `verso`, by the page number
+  that `pdf-folio-placement` counts) in three columns (`columns`: `<40% =20% >40%`, else each
+  the whole width with its own alignment), inside the theme's margins, content margins and
+  padding, with a background, a border (below a header, above a footer) and rules between
+  columns. A column's content is converted with the normal substitutions, the lines with an
+  attribute that isn't set left out (`drop_lines_with_unresolved_attributes`), in the font of
+  `<periphery>`, `<periphery>_<side>` and `<periphery>_<side>_<position>`, in upper or lower case
+  (`text_transform`), and laid out as Prawn's text box (`formatted_text_box`): its first
+  baseline an ascender below its top, the leading of the base font, the lines that don't fit
+  left out, aligned top, middle or bottom (with an offset: `vertical_align: [bottom, 4]`),
+  without the spaces that start and end a line; text with a font style of its own takes its
+  style from it alone (Prawn's `Arranger#font_style`: `_it_` in a bold header is italic, not
+  bold italic). The attributes it may show: `page-number` (unless `pagenums` is unset),
+  `page-count`, `document-title` and `document-subtitle` (the title partitioned at the last
+  `title-separator`), `doctitle`, and per page `part-title`, `part-numeral`, `chapter-title`,
+  `chapter-numeral`, `section-title`, `section-or-chapter-title`, with the titles of the
+  parts, chapters and sections up to `<periphery>_sectlevels` (2) as `ink_running_content`
+  indexes them by page (in a book, the document title then `preface-title` before the first
+  chapter, the title of the table of contents on its pages), in `<periphery>_title_style`
+  (with the signifier, `toc`: with the number, `basic`: the title alone). The titles keep their
+  markup: placeholders stand for them in the content until it is converted.
+  `running_content_start_at` and `page_numbering_start_at` (`title`, `toc`, `after-toc`,
+  `body` or a number) choose where they start, page numbers before that in lower case roman
+  numerals (the table of contents too). `crates/asciidoctor-pdf/fixtures/running` holds
+  documents and themes that exercise it, all identical to Ruby's in text and positions:
+  `for t in header-footer valign start-at start-at-number; do scripts/compare-pdf-with-ruby.py
+  -a pdf-theme=$PWD/crates/asciidoctor-pdf/fixtures/running/$t-theme.yml
+  crates/asciidoctor-pdf/fixtures/running/*.adoc; done`. Not yet: images in the running
+  content (`image:` as a column's content, background images).
+* A title page shows the title partitioned at the last `title-separator` (`:`) and a space:
+  the title, then the subtitle (`title_page_subtitle_*`). An article with a title page
+  (`title-page`) numbers its pages from its body, and its table of contents has pages of its
+  own (`allocate_toc`'s `break_after_toc`).
+* A paragraph, a discrete heading and a list are aligned by their role (`text-left`,
+  `text-center`, `text-right`, `text-justify`; for a paragraph also the theme's
+  `role_<name>_text_align`), a list otherwise by `list_text_align`
+  (`resolve_text_align_from_role`).
 * Known differences left: keep-together and orphan rules of section titles and blocks;
+  the text of a theme on the base theme (no `extends`: `Helvetica`) is measured with Noto
+  Sans, not Helvetica's metrics, so its lines are as wide as Ruby's only by chance;
   inline images (shown as their alt text); icons of the `fi` and `mdi` sets and image icons;
   the
   character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
@@ -363,8 +411,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   below. Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Not yet: SVG and remote images, inline images, key boxes, running content other than
-  the page number (headers, `{chapter-title}`...), icons, kbd/mark/button boxes, the table and
+* Not yet: SVG and remote images, inline images, images in the running content, key boxes,
+  icons, kbd/mark/button boxes, the table and
   admonition details (frame and grid, icons), keeping blocks together,
   orphans and widows, hyphenation, `media=prepress` recto/verso margins, PDF/A.
 

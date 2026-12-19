@@ -1,0 +1,42 @@
+= The Book: A Subtitle
+Author Name
+:doctype: book
+:toc:
+:sectnums:
+
+A preface paragraph.
+
+== First Chapter
+
+Chapter text.
+
+=== A Section
+
+Section text.
+
+<<<
+
+More text on a new page.
+
+=== Another Section
+
+Text.
+
+= A Part
+
+== Chapter in a Part
+
+Text.
+
+=== Section _with_ markup
+
+Text.
+
+<<<
+
+Text.
+
+[appendix]
+== The Appendix
+
+Appendix text.

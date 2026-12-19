@@ -1,0 +1,21 @@
+= An Article With a Title Page
+:title-page:
+:toc: macro
+
+Preamble.
+
+toc::[]
+
+== One
+
+Text.
+
+<<<
+
+== Two
+
+Text.
+
+<<<
+
+Text.

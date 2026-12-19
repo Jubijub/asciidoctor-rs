@@ -198,6 +198,11 @@ pub struct Base {
     /// Lines at least as high as the base font's (`normalize_line_height`: a zero-width space
     /// in the base font starts each line), whatever fonts they hold.
     pub normalize: bool,
+    /// Whether text with font styles of its own (bold, italic, another font) takes its font
+    /// style from them alone, not over the base's (Prawn's `Arranger#font_style`: what
+    /// asciidoctor-pdf typesets without passing the styles of its font down, such as the
+    /// running content).
+    pub own_styles: bool,
 }
 
 /// A glyph, positioned in its run.
@@ -530,6 +535,44 @@ fn lay_out_once(
             builder.push(StyleProperty::Strikethrough(true), range.clone());
         }
     }
+    if base.own_styles {
+        // over each stretch of text with a style of its own, the weight and style of its
+        // spans alone
+        let mut cuts: Vec<usize> = rich
+            .spans
+            .iter()
+            .flat_map(|(r, _)| [r.start, r.end])
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        for pair in cuts.windows(2) {
+            let (start, end) = (pair[0], pair[1]);
+            let (mut bold, mut italic, mut family) = (None, None, false);
+            for (range, style) in &rich.spans {
+                if range.start <= start && end <= range.end {
+                    bold = style.bold.or(bold);
+                    italic = style.italic.or(italic);
+                    family |= style.family.is_some();
+                }
+            }
+            if bold == Some(true) || italic == Some(true) || family {
+                let bold = bold == Some(true);
+                let italic = italic == Some(true);
+                builder.push(
+                    StyleProperty::FontWeight(FontWeight::new(if bold { 700.0 } else { 400.0 })),
+                    start..end,
+                );
+                builder.push(
+                    StyleProperty::FontStyle(if italic {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    }),
+                    start..end,
+                );
+            }
+        }
+    }
     let mut layout = builder.build(text);
     // the base font's metrics (ascent, height, line gap), those of a line of it: for
     // normalized lines and empty ones
@@ -715,6 +758,7 @@ mod tests {
             line_height: 1.15,
             align: Alignment::Justify,
             normalize: false,
+            own_styles: false,
         };
         let laid = lay_out(&mut fonts, &mut lcx, &rich, &base, 498.8);
         let line = |k: usize| {

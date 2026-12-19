@@ -1,0 +1,15 @@
+extends: default
+running_content:
+  start_at: title
+page:
+  numbering:
+    start_at: toc
+header:
+  height: 30
+  vertical_align: bottom
+  recto:
+    right:
+      content: '{page-number} {chapter-title}'
+  verso:
+    left:
+      content: '{page-number} {chapter-title}'

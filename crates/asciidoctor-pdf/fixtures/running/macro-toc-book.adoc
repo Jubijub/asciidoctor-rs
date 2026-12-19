@@ -1,0 +1,13 @@
+= Book With a Toc Macro
+:doctype: book
+:toc: macro
+
+toc::[]
+
+== One
+
+Text.
+
+== Two
+
+Text.

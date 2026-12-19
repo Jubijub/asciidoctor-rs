@@ -1,0 +1,6 @@
+extends: default
+running_content:
+  start_at: 2
+page:
+  numbering:
+    start_at: 3

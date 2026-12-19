@@ -1,0 +1,24 @@
+= An Article: Its Subtitle
+:toc:
+
+== Introduction
+
+Intro text.
+
+=== Details
+
+Text.
+
+<<<
+
+Text on page two.
+
+== Conclusion
+
+Final words.
+
+<<<
+
+=== Last Section
+
+More text.
