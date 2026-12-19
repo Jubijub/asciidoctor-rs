@@ -198,9 +198,11 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   with the same text on every page, 1712 of 1718 pages with the same lines (the characters
   neither default font has are left out of the comparison, see below). Over the corpus
   (2026-12-19, the clones synced): 588 documents, 588 with the same page count, 583 with the
-  same text on every page, 1725 of 1730 pages with the same lines; where the lines start
-  (compared from then on), 499 documents within 0.5 pt of Ruby on every line. What makes this
-  agree:
+  same text on every page, 1725 of 1730 pages with the same lines; where the lines start and
+  end (compared from then on, from their first to their last visible character), 580 and 569
+  documents within 0.5 pt of Ruby on every line. pdf-reader truncates the widths of a `W`
+  array's `first last width` form, which krilla writes with fractions (fonts of 2048 units per
+  em): the script keeps them, or the glyphs would seem to drift. What makes this agree:
 ** Prawn measures text in thousandths of an em: each glyph's advance, the ascender, descender
    and line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning
    only with the pairs of the first subtable of the `kern` table (ttfunk). `fonts.rs` gives
@@ -223,7 +225,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
    gives up to the next line ends at any of those breaks (`word_division_scan_pattern`).
    Spaces that end a line without fitting in it aren't printed, and their fragment doesn't
    count in the line's height (`add_fragment_to_line`).
-   Never after `/` as Unicode would: a parley line-break override.
+   Never after `/` as Unicode would: a parley line-break override. Kerning stops where the
+   formatting changes (Prawn kerns within a fragment): the text is shaped apart there
+   (parley's `push_shaping_split`).
 ** The block layout of `converter.rb`: admonitions, lead, title of an article, table stripes
    and rules, rounded boxes, code in `code_line_height` (`theme_font :code`), list markers (an
    `x` wide before the text; a callout number centred in the width of itself and an `x`, in
@@ -376,6 +380,14 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
   the title, then the subtitle (`title_page_subtitle_*`). An article with a title page
   (`title-page`) numbers its pages from its body, and its table of contents has pages of its
   own (`allocate_toc`'s `break_after_toc`).
+* A caption's text is aligned by `<category>_caption_text_align` or `caption_text_align`, else
+  as its box (`<category>_caption_align`, `caption_align`: `left` in the default theme,
+  `inherit` for the block's), not by the base text alignment (`ink_caption`).
+* The abstract (`convert_abstract`: an `[abstract]` block, or an article's first section when
+  it is an `[abstract]` one, then out of the table of contents): its title in `abstract_title`
+  with the heading margins, its content in the `abstract` font, the first line of its first
+  paragraph in `abstract_first_line_font_style` and `_font_color`
+  (`text_with_formatted_first_line`); its blocks keep their margins to themselves.
 * A paragraph, a discrete heading and a list are aligned by their role (`text-left`,
   `text-center`, `text-right`, `text-justify`; for a paragraph also the theme's
   `role_<name>_text_align`), a list otherwise by `list_text_align`

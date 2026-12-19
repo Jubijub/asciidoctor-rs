@@ -112,6 +112,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         footnote_ids: Default::default(),
         gutter_for: None,
         inherited: None,
+        first_line: None,
         next_name: None,
         float_box: None,
         header_end: doc
@@ -202,6 +203,9 @@ struct Layout<'a> {
     gutter_for: Option<(usize, f32)>,
     /// The font the content of a block inherits (a quote's), in place of the base font.
     inherited: Option<Base>,
+    /// The font of the first line of the next paragraph (an abstract's first line:
+    /// `first_line_options`).
+    first_line: Option<Base>,
     /// The name of the block after the one being laid out, in its enclosure.
     next_name: Option<String>,
     /// The room beside a floated image, for the paragraphs after it (`init_float_box`).
@@ -840,6 +844,9 @@ impl Layout<'_> {
         let mut entries = Vec::new();
         toc_entries(blocks, levels, &mut entries);
         for (section, level) in entries {
+            if self.demoted_abstract(section) {
+                continue;
+            }
             let title = self.section_title(section, &base, false);
             let page = section
                 .id
@@ -1132,6 +1139,7 @@ impl Layout<'_> {
     fn block(&mut self, block: &Block) {
         self.record_dests(block);
         match block.name.as_str() {
+            "section" if self.demoted_abstract(block) => self.abstract_block(block),
             "section" => self.section(block),
             "heading" => self.heading(block, block.level.unwrap_or(1)),
             "paragraph" => self.paragraph(block),
@@ -1141,6 +1149,7 @@ impl Layout<'_> {
             "example" => self.boxed(block, "example"),
             "sidebar" => self.boxed(block, "sidebar"),
             "quote" | "verse" => self.quote(block),
+            "open" if block.style.as_deref() == Some("abstract") => self.abstract_block(block),
             "open" => {
                 if block.title.is_some() {
                     let line = self.base_line();
@@ -1148,9 +1157,7 @@ impl Layout<'_> {
                 }
                 self.block_title(block);
                 match &block.content {
-                    Content::Blocks(blocks) if block.style.as_deref() != Some("abstract") => {
-                        self.blocks_in(blocks, true, None)
-                    }
+                    Content::Blocks(blocks) => self.blocks_in(blocks, true, None),
                     _ => self.content(block),
                 }
             }
@@ -1296,10 +1303,11 @@ impl Layout<'_> {
             self.num("caption_margin_outside").unwrap_or(0.0),
         );
         self.space(if bottom { inside } else { outside });
-        let base = Base {
+        let mut base = Base {
             normalize: true,
             ..self.base("caption", None)
         };
+        base.align = self.caption_align(block);
         let mut rich = Rich::default();
         if labeled && let Some(caption) = &block.caption {
             rich.push(caption, None);
@@ -1310,6 +1318,41 @@ impl Layout<'_> {
         // (`keep_caption`); a list's or a table's may be left at the bottom of a page
         self.text(&rich, &base, 0.0);
         self.space(if bottom { outside } else { inside });
+    }
+
+    /// The alignment of a caption's text (`ink_caption`): `<category>_caption_text_align` or
+    /// `caption_text_align`, else its box's (`<category>_caption_align` or `caption_align`,
+    /// `inherit` for the block's alignment), else the base text alignment.
+    fn caption_align(&self, block: &Block) -> Alignment {
+        let category = match block.name.as_str() {
+            "table" => Some("table"),
+            "image" => Some("image"),
+            "listing" | "literal" => Some("code"),
+            _ => None,
+        };
+        let key = |name: &str| {
+            category
+                .and_then(|c| self.str(&format!("{c}_caption_{name}")))
+                .or_else(|| self.str(&format!("caption_{name}")))
+        };
+        let block_align = || {
+            block
+                .metadata
+                .attr("align")
+                .or_else(|| category.and_then(|c| self.str(&format!("{c}_align"))))
+                .or(self.str("base_text_align"))
+        };
+        let align = match key("align") {
+            Some("inherit") => block_align(),
+            Some(align) => Some(align),
+            None => self.str("base_text_align"),
+        };
+        let text_align = match key("text_align") {
+            Some("inherit") => align,
+            Some(text_align) => Some(text_align),
+            None => align,
+        };
+        alignment(text_align)
     }
 
     /// `convert_collapsible`: a caption of `▼` and the title (or `Details`), the content
@@ -1574,10 +1617,146 @@ impl Layout<'_> {
             .gutter_for
             .filter(|&(at, _)| at == block as *const Block as usize)
             .map_or(0.0, |(_, g)| g);
-        let laid = self.lay_out(&rich, &base, self.width);
         let x = self.x;
-        self.draw_text_above(&laid, x, gutter);
+        if let Some(first) = self.first_line.take() {
+            // the first line in its own font, then the rest of the text
+            // (`text_with_formatted_first_line`)
+            let first_base = Base {
+                align: base.align,
+                ..first
+            };
+            let laid = self.lay_out(&rich, &first_base, self.width);
+            match laid.line_start(1) {
+                Some(end) if laid.lines.len() > 1 => {
+                    let line = Laid {
+                        lines: laid.lines[..1].to_vec(),
+                        ..laid.clone()
+                    };
+                    self.draw_text(&line, x);
+                    let rest = rich_slice(&rich, end..rich.text.len());
+                    let laid = self.lay_out(&rest, &base, self.width);
+                    self.draw_text_above(&laid, x, gutter);
+                }
+                _ => self.draw_text_above(&laid, x, gutter),
+            }
+        } else {
+            let laid = self.lay_out(&rich, &base, self.width);
+            self.draw_text_above(&laid, x, gutter);
+        }
         self.margin_bottom(self.prose_margin());
+    }
+
+    /// Whether a section is an article's abstract (its first section, `[abstract]`), which
+    /// asciidoctor-pdf converts as an abstract block, out of the table of contents.
+    fn demoted_abstract(&self, block: &Block) -> bool {
+        self.parse.doctype == "article"
+            && block.name == "section"
+            && block.metadata.attr("sectname") == Some("abstract")
+            && self
+                .doc_blocks
+                .iter()
+                .find(|b| b.name == "section")
+                .is_some_and(|first| std::ptr::eq(first, block))
+    }
+
+    /// `convert_abstract`: the title in `abstract_title` (aligned by `abstract_title_text_align`,
+    /// with the heading margins), then the content in the `abstract` font, its first
+    /// paragraph's first line in `abstract_first_line_font_style` and `_font_color`.
+    fn abstract_block(&mut self, block: &Block) {
+        let padding = expand_box(self.theme.get("abstract_padding"), [0.0; 4]);
+        let (x, width) = (self.x, self.width);
+        self.space(padding[0]);
+        self.x += padding[3];
+        self.width -= padding[1] + padding[3];
+        if let Some(title) = &block.title {
+            let mut base = self.base("abstract_title", None);
+            base.align = alignment(
+                self.str("abstract_title_text_align")
+                    .or(self.str("base_text_align")),
+            );
+            base.line_height = self
+                .num("heading_line_height")
+                .or(self.num("base_line_height"))
+                .unwrap_or(1.15);
+            let rich = self.rich(title, &base);
+            self.space(self.num("heading_margin_top").unwrap_or(4.8));
+            self.text(&rich, &base, 0.0);
+            self.space(self.num("heading_margin_bottom").unwrap_or(10.8));
+        }
+        let base = self.base("abstract", None);
+        let font_style = self
+            .str("abstract_font_style")
+            .unwrap_or("normal")
+            .to_owned();
+        let mut first = base.clone();
+        let mut styled = false;
+        if let Some(line1) = self.str("abstract_first_line_font_style")
+            && line1 != font_style
+        {
+            styled = true;
+            match line1 {
+                "normal" => (first.bold, first.italic) = (false, false),
+                "normal_italic" => (first.bold, first.italic) = (false, true),
+                other => {
+                    first.bold |= other.contains("bold");
+                    first.italic |= other.contains("italic");
+                }
+            }
+        }
+        if let Some(color) = self.color("abstract_first_line_font_color") {
+            styled = true;
+            first.color = color;
+        }
+        let outer_next = self.next_block;
+        let inherited = self.inherited.replace(base.clone());
+        match &block.content {
+            Content::Blocks(blocks) => {
+                let outer_item = self.item_next;
+                for (k, child) in blocks.iter().enumerate() {
+                    // an abstract confines the margins of its blocks (`next_enclosed_block`)
+                    self.next_block = k + 1 < blocks.len();
+                    self.item_next = None;
+                    if child.name == "paragraph" && styled {
+                        self.first_line = Some(first.clone());
+                        styled = false;
+                    }
+                    self.block(child);
+                    self.first_line = None;
+                }
+                self.item_next = outer_item;
+            }
+            Content::Inlines(inlines) => {
+                let mut base = base.clone();
+                if let Some(align) = self.role_align(&block.metadata.roles, false) {
+                    base.align = align;
+                }
+                let rich = self.rich(inlines, &base);
+                if styled {
+                    let line = self.lay_out(&rich, &first, self.width);
+                    let x = self.x;
+                    match line.line_start(1) {
+                        Some(end) if line.lines.len() > 1 => {
+                            let one = Laid {
+                                lines: line.lines[..1].to_vec(),
+                                ..line.clone()
+                            };
+                            self.draw_text(&one, x);
+                            let rest = rich_slice(&rich, end..rich.text.len());
+                            self.text(&rest, &base, 0.0);
+                        }
+                        _ => self.draw_text(&line, x),
+                    }
+                } else {
+                    self.text(&rich, &base, 0.0);
+                }
+            }
+            _ => {}
+        }
+        self.inherited = inherited;
+        self.next_block = outer_next;
+        (self.x, self.width) = (x, width);
+        self.space(padding[2]);
+        self.margin_bottom(self.block_margin());
     }
 
     /// The alignment a role gives the text of a block (`resolve_text_align_from_role`): the

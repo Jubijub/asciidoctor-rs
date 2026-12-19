@@ -535,6 +535,15 @@ fn lay_out_once(
             builder.push(StyleProperty::Strikethrough(true), range.clone());
         }
     }
+    // Prawn kerns within a fragment (`Fragment#process_text`), not across: the text is shaped
+    // apart where the formatting changes
+    for (range, _) in &rich.spans {
+        for at in [range.start, range.end] {
+            if at > 0 && at < text.len() && text.is_char_boundary(at) {
+                builder.push_shaping_split(at);
+            }
+        }
+    }
     if base.own_styles {
         // over each stretch of text with a style of its own, the weight and style of its
         // spans alone

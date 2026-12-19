@@ -7,7 +7,7 @@ pdf-reader, as lines (runs grouped by their baseline), and compares:
 - the number of pages;
 - the text of each page, line by line (spaces ignored);
 - how far the lines are from where Ruby puts them (vertical position, in points), and how
-  far they start from where Ruby's start (horizontal position).
+  far they start and end from where Ruby's do (horizontal position).
 
     scripts/compare-pdf-with-ruby.py [--only PATH_PART] [--limit N] [-a NAME=VALUE]... [FILE...]
 
@@ -50,6 +50,27 @@ RUBY_EXTRACT = r"""
 require 'json'
 gem 'pdf-reader'
 require 'pdf-reader'
+# pdf-reader truncates the widths of a `W` array's `first last width` form (`to_i`), which krilla
+# writes with fractions (a font of 2048 units per em): keep them
+class PDF::Reader::CidWidths
+  private
+
+  def parse_array(default, array)
+    widths = Hash.new(default)
+    params = []
+    while array.size > 0
+      params << array.shift
+      if params.size == 2 && params.last.is_a?(Array)
+        widths.merge! parse_first_form(params.first.to_i, Array(params.last))
+        params = []
+      elsif params.size == 3
+        widths.merge! parse_second_form(params[0].to_i, params[1].to_i, params[2])
+        params = []
+      end
+    end
+    widths
+  end
+end
 out = {}
 ARGV.each do |path|
   begin
@@ -62,7 +83,18 @@ ARGV.each do |path|
         y = run.origin.y.round
         (lines[y] ||= []) << [run.origin.x, run.text]
       end
-      lines.sort_by {|y, _| -y }.map {|y, runs| [page.height - y, runs.sort_by(&:first).map(&:last).join, runs.map(&:first).min.round(1)] }
+      # where each line's first visible character is (spaces may be drawn or not)
+      starts = {}
+      ends = {}
+      receiver.instance_variable_get(:@characters).each do |c|
+        # zero-width spaces (after an ellipsis) aren't in Prawn's PDFs
+        next if c.text.strip.empty? || c.text == "\u00a0" || c.text == "\u200b"
+        # the line the character is on (its baseline may be a little off the run's)
+        y = lines.keys.min_by {|k| (k - c.origin.y).abs } || c.origin.y.round
+        starts[y] = [starts[y], c.origin.x].compact.min
+        ends[y] = [ends[y], c.origin.x + c.width].compact.max
+      end
+      lines.sort_by {|y, _| -y }.map {|y, runs| [page.height - y, runs.sort_by(&:first).map(&:last).join, (starts[y] || runs.map(&:first).min).round(1), (ends[y] || 0).round(1)] }
     end
   rescue Exception => e
     out[path] = "ERROR: #{e.class}: #{e.message}"
@@ -160,7 +192,8 @@ def main():
         compared += 1
         same_pages += len(a) == len(b)
         page_diffs = []
-        max_delta = max_x_delta = 0.0
+        max_delta = max_x_delta = max_end_delta = 0.0
+        x_diffs = []
         for k, (pa, pb) in enumerate(zip(a, b)):
             total_pages += 1
             la = [norm(t) for _, t, *_ in pa if norm(t)]
@@ -173,9 +206,13 @@ def main():
                 deltas.extend(page_deltas)
                 max_delta = max([max_delta, *page_deltas])
                 # where the lines start
-                xa = [x for _, t, x in pa if norm(t)]
-                xb = [x for _, t, x in pb if norm(t)]
-                max_x_delta = max([max_x_delta, *(abs(x - y) for x, y in zip(xa, xb))])
+                xa = [(x, e, t) for _, t, x, e in pa if norm(t)]
+                xb = [(x, e) for _, t, x, e in pb if norm(t)]
+                for (x, e, t), (y, f) in zip(xa, xb):
+                    max_x_delta = max(max_x_delta, abs(x - y))
+                    max_end_delta = max(max_end_delta, abs(e - f))
+                    if (abs(x - y) > 0.5 or abs(e - f) > 0.5) and len(x_diffs) < 3:
+                        x_diffs.append({"page": k + 1, "text": t[:60], "ruby": [x, e], "rs": [y, f]})
             else:
                 first = next((i for i, (x, y) in enumerate(zip(la, lb)) if x != y), min(len(la), len(lb)))
                 page_diffs.append({"page": k + 1, "ruby": la[first:first + 2], "rs": lb[first:first + 2]})
@@ -186,6 +223,7 @@ def main():
         report.append({"path": str(path.relative_to(WORKSPACE) if path.is_relative_to(WORKSPACE) else path), "pages": [len(a), len(b)],
                        "differing_pages": len(page_diffs), "max_line_delta": max_delta,
                        "max_x_delta": round(max_x_delta, 1),
+                       "max_end_delta": round(max_end_delta, 1), "x_differences": x_diffs,
                        "differences": page_diffs[:3]})
     out_dir = REPO / "target/compare-pdf"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -199,6 +237,8 @@ def main():
           f"line positions off by {median:.1f} pt (median), {p90:.1f} pt (90th percentile)")
     same_x = sum(1 for d in report if d["max_x_delta"] <= 0.5)
     print(f"{same_x} documents whose lines all start where Ruby's do (within 0.5 pt)")
+    same_end = sum(1 for d in report if d["max_end_delta"] <= 0.5)
+    print(f"{same_end} documents whose lines all end where Ruby's do (within 0.5 pt)")
     print(f"differences in {(out_dir / 'report.json').relative_to(REPO)}")
 
 
