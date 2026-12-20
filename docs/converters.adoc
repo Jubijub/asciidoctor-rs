@@ -147,6 +147,43 @@ Not yet:
 Tests: the converter has a doc test only; the corpus comparison is the check. Hand-written
 cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 
+=== Embeds (an extension of asciidoctor-rs, decided 2026-12-20)
+
+Rich content from a URL, for the HTML converter (so for Hugo too) and the PDF one
+(`crates/asciidoctor/src/embed.rs`). Asciidoctor has no such macro: it shows the line as
+text, as it does a block macro of an extension it doesn't have.
+
+* `embed::https://...[]`, a paragraph of one line (attribute lines, anchor and title above
+  it are the block's); with the `embed-links` attribute, a paragraph that is only a URL too.
+  `[%card]` asks for the card, `[%link]` for a plain link; `title=` and `description=`
+  replace those of the card; `width`, `height`, `start`, `end` go to a player.
+* What a URL gives, in turn: a player or post that needs no fetching (YouTube and Vimeo, as
+  `video::` gives them; Instagram, its `embed.js` rendering the post, as Hugo's shortcode
+  does); the embed cache; the HTML of its oEmbed provider (known: X with `dnt`, Bluesky,
+  Reddit, TikTok, Spotify, SoundCloud, CodePen; or the one the page names, `<link
+  rel="alternate" type="application/json+oembed">`: Mastodon...); a card from the page's
+  Open Graph tags (`og:title`, `og:description`, `og:image`, `og:site_name`, else the Twitter
+  card tags, `<title>`, `description`); a link, with a warning.
+* Fetching (oEmbed, pages) only with `allow-uri-read`, below the `secure` mode, as
+  Asciidoctor reads remote content (`ureq`, 15 s, a generic user agent, 5 MB at most). What is
+  fetched goes to the cache: `embed-cachedir` (relative to `docdir`; empty for none),
+  `.embed-cache` in the document's directory by default (under Hugo, the site's root): JSON
+  files named by a hash of the URL, to commit, so that a build needs no network.
+* HTML: a player as a `videoblock`; oEmbed HTML in `<div class="embedblock embed-PROVIDER">`
+  as the provider gives it (its script included: the post renders in the browser); a card as
+  `<div class="embedblock embed-card">`, a link around an image, the site, the title and the
+  description (all escaped; images only `http`/`https`), with a small stylesheet before the
+  first card (`embed-nocss` leaves it out).
+* PDF: a card in a box (a PDF can't play or run them): the site, the title as a link, the
+  description and the URL; for an oEmbed post, its author and the text of its first
+  paragraph.
+* Checked live (2026-12-20): a YouTube video, X's first post, GitHub's and rust-lang.org's
+  cards, an unreachable host (a link and a warning); and through Hugo (`allow-uri-read` and
+  `embed-links` in `markup.asciidocExt.attributes`).
+* Not yet: Meta's oEmbed (Instagram's API, Facebook) with an access token, images of cards
+  copied next to the output, click-to-load players, the oEmbed providers' registry of
+  oembed.com, a cache lifetime.
+
 === Hugo (checked 2026-12-20)
 
 Hugo (`markup/asciidocext`) runs the program named `asciidoctor` it finds on `PATH` (the

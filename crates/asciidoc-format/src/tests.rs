@@ -132,6 +132,8 @@ fn list_item_text_is_wrapped() {
 fn includes_are_not_joined() {
     let src = "text\ninclude::other.adoc[]\n";
     assert_eq!(fmt_with(src, &width(80, ProseWrap::Never)), src);
+    let src = "text\nembed::https://example.org[]\n";
+    assert_eq!(fmt_with(src, &width(80, ProseWrap::Never)), src);
 }
 
 #[test]

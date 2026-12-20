@@ -120,6 +120,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         unnormalized: false,
         measuring: false,
         hyphens: None,
+        embeds: None,
         index: Vec::new(),
         has_front_cover: false,
         prepress: false,
@@ -155,6 +156,8 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
 }
 
 struct Layout<'a> {
+    /// The resolver of embeds (`embed::url[]`), made with the first one.
+    embeds: Option<asciidoctor::embed::Resolver>,
     theme: &'a Theme,
     parse: &'a asciidoc_parser::Parse,
     fonts: Fonts,
@@ -2176,6 +2179,9 @@ impl Layout<'_> {
     }
 
     fn paragraph(&mut self, block: &Block) {
+        if self.embed(block) {
+            return;
+        }
         self.block_title(block);
         let lead = block.metadata.roles.iter().any(|r| r == "lead");
         let mut base = if lead {
@@ -3435,6 +3441,139 @@ impl Layout<'_> {
 
     /// `ink_paragraph_in_float_box`: the lines of a paragraph beside a floated image while they
     /// fit there, the rest below it in the whole column.
+    /// An embed (`embed::url[]`, or with `embed-links` a paragraph that is only a URL), which
+    /// a PDF can't play or run: a card in a box, the site, the title (a link), the
+    /// description and the URL, from what the HTML converter would embed. Whether it is one.
+    fn embed(&mut self, block: &Block) -> bool {
+        use asciidoctor::embed::{Card, Embed};
+        let Some((start, end)) = block.location else {
+            return false;
+        };
+        let Some(source) = self.parse.source.get(start..end) else {
+            return false;
+        };
+        let links = self.doc_attr("embed-links").is_some();
+        let Some((url, attrs)) = asciidoctor::embed::of_paragraph(source, links) else {
+            return false;
+        };
+        let (want, link_only, list) = asciidoctor::embed::options(&attrs);
+        let (embed, warning) = if link_only {
+            (Embed::Link, None)
+        } else {
+            if self.embeds.is_none() {
+                let resolver =
+                    asciidoctor::embed::resolver(|name| self.doc_attr(name).map(str::to_owned));
+                self.embeds = Some(resolver);
+            }
+            self.embeds
+                .as_ref()
+                .map_or((Embed::Link, None), |r| r.resolve(&url, want))
+        };
+        if let Some(warning) = warning {
+            eprintln!("asciidoctor-pdf: WARNING: {warning}");
+        }
+        let provider = |name: &str| {
+            let mut chars = name.chars();
+            chars
+                .next()
+                .map_or(String::new(), |c| c.to_uppercase().chain(chars).collect())
+        };
+        let mut card = match embed {
+            Embed::Card(card) => card,
+            Embed::Video { provider: p, .. } => Card {
+                site: Some(provider(if p == "youtube" { "YouTube" } else { p })),
+                title: Some("Video".to_owned()),
+                ..Card::default()
+            },
+            Embed::Html {
+                provider: p,
+                html,
+                author,
+            } => Card {
+                site: Some(match p.as_str() {
+                    "x" | "twitter" => "X".to_owned(),
+                    other => provider(other),
+                }),
+                title: author,
+                description: asciidoctor::embed::first_paragraph_text(&html),
+                ..Card::default()
+            },
+            Embed::Photo { title, .. } => Card {
+                title,
+                ..Card::default()
+            },
+            Embed::Link => Card::default(),
+        };
+        if let Some(t) = list.get("title") {
+            card.title = Some(t.to_owned());
+        }
+        if let Some(d) = list.get("description") {
+            card.description = Some(d.to_owned());
+        }
+        self.block_title(block);
+        let mut base = self.base("base", None);
+        base.align = Alignment::Left;
+        let link: Rc<str> = Rc::from(url.as_str());
+        let link_style = Style {
+            link: Some(link.clone()),
+            color: self.color("link_font_color"),
+            ..Style::default()
+        };
+        let mut rich = Rich::default();
+        let line = |rich: &mut Rich, text: &str, style: Style| {
+            if !rich.text.is_empty() {
+                rich.push("\n", None);
+            }
+            rich.push(text, Some(style));
+        };
+        let small = Style {
+            size: Some(base.size * 0.8),
+            color: Some([94, 94, 94]),
+            ..Style::default()
+        };
+        if let Some(site) = &card.site {
+            line(&mut rich, &site.to_uppercase(), small.clone());
+        }
+        if let Some(title) = &card.title {
+            line(
+                &mut rich,
+                title,
+                Style {
+                    bold: Some(true),
+                    ..link_style.clone()
+                },
+            );
+        }
+        if let Some(description) = &card.description {
+            line(&mut rich, description, Style::default());
+        }
+        line(
+            &mut rich,
+            &url,
+            Style {
+                size: Some(base.size * 0.8),
+                ..link_style
+            },
+        );
+        let padding = 8.0;
+        let laid = self.lay_out(&rich, &base, self.width - 2.0 * padding);
+        self.ensure(laid.lines.first().map_or(0.0, |l| l.fit) + 2.0 * padding);
+        let start = self.begin_box();
+        self.y += padding;
+        let (x, width) = (self.x, self.width);
+        self.draw_text_above(&laid, x + padding, padding);
+        self.y += padding;
+        let border = self.color("base_border_color").unwrap_or([221, 221, 221]);
+        let paint = BoxPaint {
+            stroke: Some((border, 0.5)),
+            radius: 3.0,
+            ..BoxPaint::default()
+        };
+        self.end_box(start, x, width, paint);
+        self.margin_bottom(self.block_margin());
+        true
+    }
+
     fn paragraph_in_float_box(&mut self, rich: &Rich, base: &Base, float: FloatBox) {
         // the height of a line with its leading and the padding above it (`line_height_length`)
         let line = self.lay_out(&Rich::plain("A"), base, f32::MAX);

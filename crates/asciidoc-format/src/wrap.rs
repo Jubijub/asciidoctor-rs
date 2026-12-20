@@ -16,8 +16,16 @@ use asciidoc_parser::{SyntaxNode, lines};
 
 use crate::{Options, ProseWrap};
 
-/// The preprocessor directives, which apply to a line that starts with them.
-const DIRECTIVES: &[&str] = &["include::", "ifdef::", "ifndef::", "ifeval::", "endif::"];
+/// The preprocessor directives, which apply to a line that starts with them, and the
+/// `embed::` macro of asciidoctor-rs, which must stay a line of its own.
+const DIRECTIVES: &[&str] = &[
+    "include::",
+    "ifdef::",
+    "ifndef::",
+    "ifeval::",
+    "endif::",
+    "embed::",
+];
 
 /// The text of `inlines` laid out as `options` say, its first line starting at `column`;
 /// `None` to keep it as written.

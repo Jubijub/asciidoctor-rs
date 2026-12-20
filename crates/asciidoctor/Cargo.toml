@@ -16,3 +16,5 @@ asciidoc-parser.workspace = true
 giallo.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
+# the embeds: oEmbed and Open Graph, fetched with allow-uri-read
+ureq = "3"

@@ -604,4 +604,3 @@ fn render(text: &str, path: Option<&Path>) -> String {
     let parse = asciidoctor::parse(text, &options);
     asciidoctor::html5::convert(&parse, true)
 }
-

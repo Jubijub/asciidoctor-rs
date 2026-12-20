@@ -8,6 +8,7 @@
 //! assert_eq!(html, "<div class=\"paragraph\">\n<p>Some <strong>strong</strong> text.</p>\n</div>");
 //! ```
 
+pub mod embed;
 pub mod highlight;
 pub mod html5;
 
