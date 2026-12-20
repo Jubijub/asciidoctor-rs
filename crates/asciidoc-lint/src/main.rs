@@ -137,21 +137,7 @@ fn settings(args: &Args, path: &Path) -> Result<(Settings, asciidoc_format::Opti
         Some(file) => Config::load(file)?,
         None => Config::default(),
     };
-    if let Some(base) = file.as_deref().and_then(Path::parent) {
-        let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
-        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        if let Ok(relative) = path.strip_prefix(&base) {
-            let relative = relative.to_string_lossy().replace('\\', "/");
-            let ignored: Vec<String> = config
-                .lint
-                .per_file_ignores
-                .iter()
-                .filter(|(glob, _)| config::glob_match(glob, &relative))
-                .flat_map(|(_, rules)| rules.iter().cloned())
-                .collect();
-            config.lint.ignore.extend(ignored);
-        }
-    }
+    asciidoc_lint::apply_per_file_ignores(&mut config, file.as_deref(), path);
     if let Some(select) = &args.select {
         config.lint.select = Some(select.clone());
     }

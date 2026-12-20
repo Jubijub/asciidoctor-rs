@@ -1,0 +1,188 @@
+//! Drives the `asciidoc-lsp` binary over its standard input and output, as an editor does.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Value, json};
+
+struct Client {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: i64,
+}
+
+impl Client {
+    fn start(encodings: &[&str]) -> Client {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_asciidoc-lsp"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the server starts");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut client = Client {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        };
+        let result = client.request(
+            "initialize",
+            json!({ "processId": null, "rootUri": null,
+                    "capabilities": { "general": { "positionEncodings": encodings } } }),
+        );
+        assert!(result["capabilities"]["documentFormattingProvider"] == true);
+        client.notify("initialized", json!({}));
+        client
+    }
+
+    fn send(&mut self, message: Value) {
+        let body = message.to_string();
+        write!(self.stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn receive(&mut self) -> Value {
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            self.stdout.read_line(&mut line).unwrap();
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(n) = line.strip_prefix("Content-Length: ") {
+                length = n.parse().unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        self.stdout.read_exact(&mut body).unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        v
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    /// The result of a request (notifications received meanwhile are dropped).
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let message = self.receive();
+            if message["id"] == id {
+                return message["result"].clone();
+            }
+        }
+    }
+
+    /// The next diagnostics published.
+    fn diagnostics(&mut self) -> Vec<Value> {
+        loop {
+            let message = self.receive();
+            if message["method"] == "textDocument/publishDiagnostics" {
+                return message["params"]["diagnostics"].as_array().unwrap().clone();
+            }
+        }
+    }
+
+    fn open(&mut self, uri: &str, text: &str) -> Vec<Value> {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": uri, "languageId": "asciidoc", "version": 1, "text": text } }),
+        );
+        self.diagnostics()
+    }
+
+    fn stop(mut self) {
+        self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        // the server ends once its input is closed, as an editor does
+        drop(self.stdin);
+        self.child.wait().unwrap();
+    }
+}
+
+const URI: &str = "untitled:doc.adoc";
+
+#[test]
+fn diagnostics_formatting_and_actions() {
+    let mut client = Client::start(&["utf-16"]);
+    let diagnostics = client.open(URI, "= Title\n\nSee <<nowhere>>.  \n\n- item\n");
+    let codes: Vec<&str> = diagnostics
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert_eq!(codes, ["AD104", "AD001", "AD010"], "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["range"]["start"],
+        json!({ "line": 2, "character": 4 })
+    );
+
+    let edits = client.request(
+        "textDocument/formatting",
+        json!({ "textDocument": { "uri": URI }, "options": { "tabSize": 2, "insertSpaces": true } }),
+    );
+    assert_eq!(
+        edits[0]["newText"],
+        "= Title\n\nSee <<nowhere>>.\n\n* item\n"
+    );
+
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": URI },
+                "range": diagnostics[1]["range"],
+                "context": { "diagnostics": [diagnostics[1]] } }),
+    );
+    let titles: Vec<&str> = actions
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["title"].as_str())
+        .collect();
+    assert!(
+        titles.contains(&"Fix with asciidoc-format (AD001 trailing-whitespace)"),
+        "{titles:?}"
+    );
+    assert!(
+        titles.contains(&"Disable AD001 (trailing-whitespace) for this line"),
+        "{titles:?}"
+    );
+
+    // a change publishes new diagnostics
+    client.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": URI, "version": 2 }, "contentChanges": [{ "text": "Clean.\n" }] }),
+    );
+    assert_eq!(client.diagnostics(), Vec::<Value>::new());
+    client.stop();
+}
+
+#[test]
+fn outline_and_definition() {
+    let mut client = Client::start(&["utf-8", "utf-16"]);
+    let text = "= Doc\n\n== First\n\n=== Sub\n\nSee <<_second>>.\n\n== Second\n\ntext\n";
+    client.open(URI, text);
+    let symbols = client.request(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": URI } }),
+    );
+    let names: Vec<&str> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["name"].as_str())
+        .collect();
+    assert_eq!(names, ["Doc", "First", "Second"]);
+    assert_eq!(symbols[1]["children"][0]["name"], "Sub");
+
+    let target = client.request(
+        "textDocument/definition",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 6, "character": 6 } }),
+    );
+    assert_eq!(target["range"]["start"]["line"], 8, "{target:?}");
+    client.stop();
+}

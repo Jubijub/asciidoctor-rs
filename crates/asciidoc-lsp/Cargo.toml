@@ -1,0 +1,20 @@
+[package]
+name = "asciidoc-lsp"
+description = "A language server for AsciiDoc: the linter's diagnostics, the formatter, the outline, go to definition"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asciidoc-lsp"
+path = "src/main.rs"
+
+[dependencies]
+asciidoc-parser.workspace = true
+asciidoc-format = { path = "../asciidoc-format" }
+asciidoc-lint = { path = "../asciidoc-lint" }
+asciidoctor = { path = "../asciidoctor" }
+lsp-server = "0.10"
+serde_json.workspace = true

@@ -1,0 +1,83 @@
+{
+  "name": "asciidoc-rs",
+  "displayName": "AsciiDoc linter and formatter (asciidoctor-rs)",
+  "description": "Diagnostics from asciidoc-lint, formatting with asciidoc-format, the outline and go to definition, through the asciidoc-lsp language server.",
+  "version": "0.1.0",
+  "publisher": "asciidoctor-rs",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jubijub/asciidoctor-rs"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Linters",
+    "Formatters",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:asciidoc"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "asciidoc",
+        "aliases": [
+          "AsciiDoc",
+          "asciidoc"
+        ],
+        "extensions": [
+          ".adoc",
+          ".asciidoc",
+          ".asc",
+          ".ad"
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "asciidoc-rs.restartServer",
+        "title": "AsciiDoc (asciidoctor-rs): Restart the language server"
+      }
+    ],
+    "configuration": {
+      "title": "AsciiDoc (asciidoctor-rs)",
+      "properties": {
+        "asciidoc-rs.server.path": {
+          "type": "string",
+          "default": "asciidoc-lsp",
+          "markdownDescription": "The `asciidoc-lsp` executable: a name looked for on `PATH`, or a path (`${workspaceFolder}` stands for the first workspace folder; a relative path starts from it). Build it with `cargo install --path crates/asciidoc-lsp`."
+        },
+        "asciidoc-rs.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace the messages between VS Code and the language server (in the output panel)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package",
+    "pretest": "npm run compile",
+    "test": "node ./out/test/run.js"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.90.0",
+    "typescript": "^5.4.0",
+    "@vscode/test-electron": "^2.4.0"
+  }
+}

@@ -255,3 +255,42 @@ impl Comments {
             .is_some_and(|off| off.iter().any(|c| c.is_none_or(|c| c == code)))
     }
 }
+
+/// Adds to `config` the rules its `per-file-ignores` turn off for `path`, the globs relative
+/// to the directory of `config_file` (the configuration file `config` was read from).
+pub fn apply_per_file_ignores(
+    config: &mut asciidoc_format::config::Config,
+    config_file: Option<&Path>,
+    path: &Path,
+) {
+    let Some(base) = config_file.and_then(Path::parent) else {
+        return;
+    };
+    let base = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let Ok(relative) = path.strip_prefix(&base) else {
+        return;
+    };
+    let relative = relative.to_string_lossy().replace('\\', "/");
+    let ignored: Vec<String> = config
+        .lint
+        .per_file_ignores
+        .iter()
+        .filter(|(glob, _)| asciidoc_format::config::glob_match(glob, &relative))
+        .flat_map(|(_, rules)| rules.iter().cloned())
+        .collect();
+    config.lint.ignore.extend(ignored);
+}
+
+/// The settings of the linter and the formatting options for a document at `path`: the
+/// nearest `asciidoc.toml` above it (or none), with its `per-file-ignores`.
+pub fn settings_for(path: &Path) -> Result<(Settings, asciidoc_format::Options), String> {
+    let file = asciidoc_format::config::Config::find(path);
+    let mut config = match &file {
+        Some(file) => asciidoc_format::config::Config::load(file)?,
+        None => asciidoc_format::config::Config::default(),
+    };
+    apply_per_file_ignores(&mut config, file.as_deref(), path);
+    let settings = Settings::from_config(&config.lint, config.lint_line_width())?;
+    Ok((settings, config.format_options()?))
+}

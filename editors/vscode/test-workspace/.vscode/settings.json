@@ -1,0 +1,3 @@
+{
+  "asciidoc-rs.server.path": "${workspaceFolder}/../../../target/debug/asciidoc-lsp"
+}

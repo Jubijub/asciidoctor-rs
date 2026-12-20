@@ -7,6 +7,7 @@ The goals of this project are to:
 - build an asciidoctor-rs CLI that can ingest asciidoc document, and output HTML 5, DocBook 5, man(ual) pages, PDF, and EPUB 3 formats, leveraging the parser library above. Shiki.style should be usable as a code syntax highlighter.
 - build an asciidoc-format CLI that can format an asciidoc document, similar to how Prettier for JS, mdformat for markdown or Ruff for Python work.
 - build an asciidoc-lint CLI that can lint an asciidoc document, similar to how ESlint for JS, markdownlint for markdown, or Ruff (as a linter) for Python work.
+- build a language server (LSP) on the linter and the formatter, and a VS Code extension using it.
 
 This projects stems from my frustration with the current Asciidoc toolchain, which has no formatter/linter. I also would like prettier code syntax highlighting, and I consider [Shiki](https://shiki.style/) the best alternative available for this.
 
@@ -44,6 +45,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 - `crates/asciidoctor`: the HTML 5 converter (`html5.rs`, one function per `convert_*` method of Ruby's `html5.rb`) and the `asciidoctor-rs` CLI (`cargo run -p asciidoctor -- -s -o - doc.adoc`). `scripts/compare-html-with-ruby.py [--standalone] [--tests]` compares its output with Ruby's over the corpus (`--tests`: over the AsciiDoc inputs of Asciidoctor's test suite) (differences in `target/compare-html/`); rerun it after converter or model changes.
 - `crates/asciidoc-format`: the formatter and the `asciidoc-format` CLI (`cargo run -p asciidoc-format -- --check FILE`), and the `asciidoc.toml` configuration shared with the linter; `tests/corpus.rs` formats the whole corpus. Design in `docs/converters.adoc`.
 - `crates/asciidoc-lint`: the linter and the `asciidoc-lint` CLI (`--list-rules`); `tests/formatted.rs` checks that it agrees with the formatter.
+- `crates/asciidoc-lsp`: the language server (`asciidoc-lsp`, on the linter and the formatter); `tests/lsp.rs` drives it. `editors/vscode`: the VS Code extension using it (`npm install && npm test`, with `VSCODE_PATH` set to an installed VS Code).
 - `crates/asciidoctor-pdf`: the PDF converter (in progress), following `../asciidoctor-pdf`. `scripts/compare-pdf-themes-with-ruby.py` compares its theme loader with Ruby's over the bundled and fixture themes.
 - `cargo run --example dump_tree -- $'= T\n\ntext'` prints the syntax tree.
 

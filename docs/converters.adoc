@@ -153,6 +153,9 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 . The PDF converter (`crates/asciidoctor-pdf`): done, apart from the edge cases listed in
   its section.
 . The formatter and the linter: first versions done (sections below).
+. A language server (`crates/asciidoc-lsp`) on the linter and the formatter, and a VS Code
+  extension using it (asked 2026-12-20).
+. Whether Hugo can use this tooling in place of Asciidoctor (asked 2026-12-20).
 
 == PDF (`crates/asciidoctor-pdf`, binary `asciidoctor-pdf`)
 
@@ -731,3 +734,34 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
   the formatter fixes. Over the clones, the rules about meaning find real problems (a broken
   cross reference in the specification's `header.adoc`, example fragments meant to be
   included elsewhere).
+
+=== The language server (`crates/asciidoc-lsp`) and the VS Code extension (`editors/vscode`)
+
+* `asciidoc-lsp` speaks the Language Server Protocol over the standard input and output
+  (`lsp-server`, the messages as JSON). Positions in UTF-8 when the client offers it, else
+  UTF-16. Full document synchronization.
+* Diagnostics: `asciidoc-lint` on each open, change and save of a document, with the
+  settings of its `asciidoc.toml` (`asciidoc_lint::settings_for`: the nearest, with its
+  `per-file-ignores`). Severity: error for what Asciidoctor reports as errors (AD106,
+  AD107, AD111), warning for the other rules about meaning, information for style. The code
+  is the rule's (`AD001`), the message ends with its name.
+* Formatting (`textDocument/formatting`): `asciidoc-format` with the file's options, checked
+  as on the command line (an error response when it would change the document).
+* Code actions: `source.fixAll` (format); on a diagnostic, *Fix with asciidoc-format* for a
+  rule the formatter fixes, *Disable ADxxx for this line* (a comment above the line, not
+  offered in verbatim content, tables or the header, where it would be content) and *for
+  this file* (after any front matter).
+* The outline (`textDocument/documentSymbol`): the document title, the sections nested.
+* Go to definition: from a cross reference to the element with its id, title or reference
+  text (with the ids Asciidoctor generates), in the document or in the one it names
+  (`other.adoc#id`); from an `include::` line to the file.
+* `tests/lsp.rs` drives the binary as an editor does (initialize, open, change, formatting,
+  code actions, outline, definition, shutdown).
+* `editors/vscode`: a TypeScript client (`vscode-languageclient`) for the `asciidoc`
+  language (`.adoc`, `.asciidoc`, `.asc`, `.ad`), starting `asciidoc-rs.server.path`
+  (`asciidoc-lsp` on `PATH` by default); a command restarts the server. `npm test` runs
+  `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`): diagnostics,
+  formatting and the outline of `test-workspace/sample.adoc` through the server.
+* Not yet: hover, completion (attribute names, ids for cross references), rename of ids,
+  incremental synchronization, a published extension.
+
