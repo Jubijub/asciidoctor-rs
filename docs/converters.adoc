@@ -242,8 +242,7 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   names, cross references, include paths), document links, folding, image paste and drop,
   snippets, bold/italic/monospace toggles, a cheat sheet, Antora support, Kroki and Mermaid
   diagrams, Asciidoctor.js extensions.
-. A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:` (they stay as
-  written).
+. A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:`: done, AD118.
 . On the user's own documents (`arch-config.wiki`, `arch-config`, 2026-12-20): HTML the same
   as Ruby's in 16 of 18 (the 2 others are overlapping spans, where Ruby's HTML is broken);
   PDF: 15 of 18 the same text, the differences to look at: a table of contents entry that
@@ -824,7 +823,9 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
   AD114 `duplicate-section-title`, AD115 `empty-section` (parts aside), AD116
   `unused-attribute` (set, never referred to in a reference, a conditional or `ifeval`, and
   not read by Asciidoctor, asciidoctor-pdf or Antora: `src/builtin.rs`, from the attributes
-  reference of asciidoc-lang), AD117 `empty-link-text`.
+  reference of asciidoc-lang), AD117 `empty-link-text`. AD118 `experimental-macro` (on): a
+  `kbd:`, `btn:` or `menu:` macro where `experimental` isn't set, which Asciidoctor shows as
+  written.
 * `tests/formatted.rs`: formatting any document of the clones leaves nothing for the rules
   the formatter fixes. Over the clones, the rules about meaning find real problems (a broken
   cross reference in the specification's `header.adoc`, example fragments meant to be

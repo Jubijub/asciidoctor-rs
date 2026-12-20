@@ -106,6 +106,7 @@ pub(crate) fn check(src: &str, path: Option<&Path>, settings: &Settings, found: 
     lint.empty_sections(&root, found);
     lint.unused_attributes(&root, found);
     lint.empty_links(&root, found);
+    lint.experimental_macros(&root, found);
     lint.attribute_references(&root, settings, found);
     lint.unterminated(&root, found);
     lint.preprocessor(found);
@@ -1005,6 +1006,71 @@ impl Lint<'_> {
                     range.start().into(),
                     range.end().into(),
                     format!("`{}` link with no text: it shows its target", name.text()),
+                ));
+            }
+        }
+    }
+}
+
+impl Lint<'_> {
+    /// AD118: `kbd:[...]`, `btn:[...]` and `menu:name[...]` in text where `experimental`
+    /// isn't set: Asciidoctor reads them only with it (`sub_macros`), so they stay as text
+    /// (outside verbatim content and passthroughs, which they would be part of anyway).
+    fn experimental_macros(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        for token in root
+            .descendants_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .filter(|t| t.kind() == TEXT)
+        {
+            if token.parent_ancestors().any(|n| {
+                matches!(
+                    n.kind(),
+                    VERBATIM_CONTENT | PASS | PASS_CONTENT | LITERAL_PARAGRAPH
+                )
+            }) {
+                continue;
+            }
+            let text = token.text();
+            let base: usize = token.text_range().start().into();
+            for (k, _) in text.match_indices(':') {
+                let before = &text[..k];
+                let name = if before.ends_with("kbd") {
+                    "kbd"
+                } else if before.ends_with("btn") {
+                    "btn"
+                } else if before.ends_with("menu") {
+                    "menu"
+                } else {
+                    continue;
+                };
+                let start = k - name.len();
+                // a word of its own, not escaped
+                let previous = text[..start].chars().next_back();
+                if previous.is_some_and(|c| c.is_alphanumeric() || c == '\\' || c == '_') {
+                    continue;
+                }
+                let rest = &text[k + 1..];
+                let opens = if name == "menu" {
+                    rest.find('[')
+                        .is_some_and(|b| b > 0 && !rest[..b].contains(char::is_whitespace))
+                } else {
+                    rest.starts_with('[')
+                };
+                if !opens || !rest.contains(']') {
+                    continue;
+                }
+                let offset = base + start;
+                if self.parse.attributes.get("experimental", offset).is_some() {
+                    continue;
+                }
+                found.extend(self.at(
+                    "AD118",
+                    offset,
+                    base + k + 1,
+                    format!(
+                        "`{name}:` needs the `experimental` attribute (`:experimental:` in the \
+                         header): without it, Asciidoctor shows the macro as written"
+                    ),
                 ));
             }
         }

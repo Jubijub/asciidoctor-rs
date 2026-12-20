@@ -225,6 +225,14 @@ pub const RULES: &[Rule] = &[
         "An attribute the document sets but never refers to (not one Asciidoctor reads)",
     ),
     rule(
+        "AD118",
+        "experimental-macro",
+        true,
+        false,
+        "A `kbd:`, `btn:` or `menu:` macro without the `experimental` attribute, which \
+         Asciidoctor needs to read it (else it shows as written)",
+    ),
+    rule(
         "AD117",
         "empty-link-text",
         false,

@@ -162,3 +162,14 @@ fn comments_turn_rules_off() {
         []
     );
 }
+
+#[test]
+fn experimental_macros() {
+    assert_eq!(
+        found("kbd:[0] btn:[OK]\nmenu:File[Save]\n"),
+        [("AD118", 1), ("AD118", 1), ("AD118", 2)]
+    );
+    assert_eq!(found(":experimental:\n\nPress kbd:[0].\n"), []);
+    // escaped, in code blocks, or not a macro
+    assert_eq!(found("\\kbd:[0] and kbd: [0]\n\n----\nkbd:[0]\n----\n"), []);
+}
