@@ -147,6 +147,37 @@ Not yet:
 Tests: the converter has a doc test only; the corpus comparison is the check. Hand-written
 cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 
+=== Hugo (checked 2026-12-20)
+
+Hugo (`markup/asciidocext`) runs the program named `asciidoctor` it finds on `PATH` (the
+name isn't configurable), once a site allows it (`security.exec.allow`), with the page on
+the standard input and the HTML read from the standard output: `asciidoctor
+--no-header-footer -` by default, with, as `markup.asciidocExt` says, `-b BACKEND` (html5,
+xhtml5, html5s, docbook5, docbook45, manpage), `-r EXTENSION` (plus `-a diagram-cachedir=...
+-a diagram-cache-images-option` for asciidoctor-diagram), `-a` for each attribute (`-a
+'!name'`, quotes included, for false: Ruby takes that for an attribute named `'!name'`),
+`--base-dir DIR -a outdir=DIR` (`workingFolderCurrent`), `--section-numbers`, `--verbose`,
+`--trace`, `--failure-level warn`, `--safe-mode MODE`. It takes the table of contents out of
+the first `div` or `nav` with the id `toc`.
+
+`asciidoctor-rs` takes that command line (and the rest of Asciidoctor's CLI options it can
+honour: `-D`, `-d`, `-q`, `-e`, `--failure-level` by unique prefix, as Ruby's option parser).
+It writes the messages of the parser to the standard error as Asciidoctor does
+(`asciidoctor: WARNING: <stdin>: line N: ...`, under the name it was run as), and exits
+with 1 when one is at the failure level. Linked or copied as `asciidoctor` ahead of Ruby's on
+`PATH`, it stands in for it: with Hugo's command lines, `asciidoctor-rs` and Asciidoctor give
+the same HTML byte for byte on a page with a table of contents, sections, a listing with
+callouts, lists and a table, with each option (`tests/cli.rs` runs them). What it can't do:
+
+* `-r`: no Ruby extension is loaded (asciidoctor-diagram, asciidoctor-html5s, custom ones):
+  a warning, and the document converts without it, as Asciidoctor would without the library;
+* backends other than html5 and xhtml5 (`html5s`, `docbook5`, `manpage`): an error;
+* `source-highlighter=rouge`, `coderay`, `pygments` (Ruby gems): the code isn't highlighted
+  (`highlight.js` and `prettify` work in the browser as with Ruby; `shiki` highlights with
+  giallo);
+* the messages Asciidoctor logs while converting (only the parser's are reported), so
+  `--failure-level warn` fails a build less often.
+
 === Next steps
 
 . The remaining HTML differences above, none worth matching.
@@ -155,7 +186,8 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 . The formatter and the linter: first versions done (sections below).
 . A language server (`crates/asciidoc-lsp`) on the linter and the formatter, and a VS Code
   extension using it (asked 2026-12-20).
-. Whether Hugo can use this tooling in place of Asciidoctor (asked 2026-12-20).
+. Whether Hugo can use this tooling in place of Asciidoctor (asked 2026-12-20): yes, see
+  "Hugo" above; to check end to end with Hugo itself.
 
 == PDF (`crates/asciidoctor-pdf`, binary `asciidoctor-pdf`)
 
