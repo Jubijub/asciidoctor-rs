@@ -1300,25 +1300,41 @@ impl Layout<'_> {
             let placeholder = self.width_of(&"0".repeat(digits), &base);
             let mut title = title;
             if let Some(id) = &section.id {
+                // linked as a whole: the link under the title's own styles (a later span
+                // sets the whole brush: one over the title would drop its images, colours),
+                // and in each of them
                 let link: Rc<str> = Rc::from(format!("#{id}").as_str());
                 let len = title.text.len();
-                title.spans.push((
-                    0..len,
-                    Style {
-                        link: Some(link),
-                        ..Default::default()
-                    },
-                ));
+                for (_, style) in &mut title.spans {
+                    style.link = Some(link.clone());
+                }
+                title.spans.insert(
+                    0,
+                    (
+                        0..len,
+                        Style {
+                            link: Some(link),
+                            ..Default::default()
+                        },
+                    ),
+                );
             }
             let laid = self.lay_out(&title, &base, bounds - placeholder);
             let last_end = laid.lines.last().map_or(0.0, |l| {
                 l.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max)
             });
             self.draw_text(&laid, x);
-            let line_height = laid.lines.last().map_or(base.size, |l| l.height);
-            let top = self.y - line_height;
             let right = self.x + self.width;
             let number = self.lay_out(&Rich::plain(&label), &base, f32::MAX);
+            // the dots and the number on the baseline of the title's last line (taller with
+            // an inline image)
+            let last = laid.lines.last();
+            let line_height = last.map_or(base.size, |l| l.height);
+            let baseline = last.map_or(0.0, |l| l.baseline);
+            let on_baseline =
+                |laid: &Laid| baseline - laid.lines.first().map_or(baseline, |l| l.baseline);
+            let line_top = self.y - line_height;
+            let top = line_top + on_baseline(&number);
             let number_width = self.width_of(&label, &base);
             let leader = self
                 .str("toc_dot_leader_content")
@@ -1344,7 +1360,12 @@ impl Layout<'_> {
                     let laid_dots = self.lay_out(&Rich::plain(&dots), &dot_base, f32::MAX);
                     if !laid_dots.lines.is_empty() {
                         let from = right - number_width - spacer - count as f32 * leader_width;
-                        self.pages.draw_line(&laid_dots, 0, from, top);
+                        self.pages.draw_line(
+                            &laid_dots,
+                            0,
+                            from,
+                            line_top + on_baseline(&laid_dots),
+                        );
                     }
                 }
             }
@@ -5057,7 +5078,14 @@ impl Layout<'_> {
     }
 
     fn cell_rich(&mut self, cell: &model::Cell, base: &Base) -> Rich {
-        let outer = std::mem::replace(&mut self.unnormalized, true);
+        // a cell of one paragraph is normalized as prose (`inline_format: [normalize: true]`),
+        // one of several (a double line feed in its text) isn't (`inline_format: true`)
+        let several = match &cell.content {
+            CellContent::Paragraphs(paragraphs) => paragraphs.len() > 1,
+            CellContent::Document(_) | CellContent::Literal(_) => true,
+            CellContent::Text(_) => false,
+        };
+        let outer = std::mem::replace(&mut self.unnormalized, several);
         let rich = self.cell_rich_in(cell, base);
         self.unnormalized = outer;
         let rich = match cell.content {
@@ -5184,15 +5212,14 @@ impl Layout<'_> {
                     }
                     value = value.replace('\n', " ");
                     // prose is normalized (`Transform#apply` with `normalize_space`): a run of
-                    // spaces is one, and text after a space starts without one (not in a
-                    // table cell, which prawn-table doesn't normalize)
-                    if !self.unnormalized {
-                        while value.contains("  ") {
-                            value = value.replace("  ", " ");
-                        }
-                        if self.after_text && rich.text.ends_with(' ') {
-                            value = value.trim_start_matches(' ').to_owned();
-                        }
+                    // spaces is one, and text after a space starts without one. A table cell of
+                    // several paragraphs isn't, but its whitespace is squeezed (`tr_s`) within
+                    // each piece of text, not across markup
+                    while value.contains("  ") {
+                        value = value.replace("  ", " ");
+                    }
+                    if !self.unnormalized && self.after_text && rich.text.ends_with(' ') {
+                        value = value.trim_start_matches(' ').to_owned();
                     }
                 }
                 rich.push(&value, styled(style));
