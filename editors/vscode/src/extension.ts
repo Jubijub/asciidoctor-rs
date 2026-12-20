@@ -8,6 +8,8 @@ import {
   ServerOptions,
 } from "vscode-languageclient/node";
 
+import { Preview } from "./preview";
+
 let client: LanguageClient | undefined;
 
 import * as path from "path";
@@ -69,7 +71,17 @@ async function stop(): Promise<void> {
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  const preview = new Preview(() => client);
+  const showPreview = (beside: boolean) => {
+    const editor = vscode.window.activeTextEditor;
+    if (editor && editor.document.languageId === "asciidoc") {
+      preview.show(editor.document, beside);
+    }
+  };
   context.subscriptions.push(
+    preview,
+    vscode.commands.registerCommand("asciidoc-rs.preview", () => showPreview(false)),
+    vscode.commands.registerCommand("asciidoc-rs.previewToSide", () => showPreview(true)),
     vscode.commands.registerCommand("asciidoc-rs.restartServer", async () => {
       await stop();
       await start(context);

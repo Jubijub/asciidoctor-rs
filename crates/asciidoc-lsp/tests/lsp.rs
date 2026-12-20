@@ -184,5 +184,11 @@ fn outline_and_definition() {
         json!({ "textDocument": { "uri": URI }, "position": { "line": 6, "character": 6 } }),
     );
     assert_eq!(target["range"]["start"]["line"], 8, "{target:?}");
+
+    // the preview's HTML
+    let rendered = client.request("asciidoc/render", json!({ "textDocument": { "uri": URI } }));
+    let html = rendered["html"].as_str().unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>"), "{html}");
+    assert!(html.contains("<h2 id=\"_second\">Second</h2>"), "{html}");
     client.stop();
 }

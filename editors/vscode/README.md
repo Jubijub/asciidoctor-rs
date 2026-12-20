@@ -1,8 +1,15 @@
 # AsciiDoc linter and formatter (asciidoctor-rs)
 
-A VS Code client of `asciidoc-lsp`, the language server of
-[asciidoctor-rs](https://github.com/Jubijub/asciidoctor-rs):
+AsciiDoc in VS Code with [asciidoctor-rs](https://github.com/Jubijub/asciidoctor-rs), on its
+own (it doesn't need the Asciidoctor extension):
 
+- syntax highlighting (the TextMate grammar of the Asciidoctor extension, MIT: see
+  `syntaxes/NOTICE`), comment toggling, brackets;
+- a preview rendered by asciidoctor-rs, the HTML it gives on the command line and under Hugo,
+  with Asciidoctor's default stylesheet: *Open Preview* (`Cmd+Shift+V`) or *to the Side*
+  (`Cmd+K V`, or the button of the editor's title bar). It follows the active AsciiDoc
+  editor and updates as you type; images resolve from the document's folder, `#` links
+  scroll, other links open in the browser;
 - diagnostics from `asciidoc-lint`, as you type (the rules and their codes:
   `asciidoc-lint --list-rules`);
 - *Format Document* with `asciidoc-format`, which checks that the document means the same
@@ -13,9 +20,8 @@ A VS Code client of `asciidoc-lsp`, the language server of
 
 Both tools read the nearest `asciidoc.toml` above the document.
 
-It works alongside the Asciidoctor extension (`asciidoctor.asciidoctor-vscode`), which
-gives the preview and the highlighting; turn off that extension's own formatting or
-linting if both show.
+With the Asciidoctor extension (`asciidoctor.asciidoctor-vscode`) installed too, both
+highlight and both preview (theirs with Asciidoctor.js): disable one of them.
 
 ## Install
 

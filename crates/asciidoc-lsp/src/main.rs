@@ -10,6 +10,9 @@
 //! * The outline (`textDocument/documentSymbol`): the document title and the sections.
 //! * Go to definition: from a cross reference to the element with its id (in the document,
 //!   or in the document it names), from an `include::` line to the file.
+//! * `asciidoc/render` (an extension of the protocol, for previews): the document as
+//!   `asciidoctor-rs` converts it, a whole HTML document, its includes read from its
+//!   directory in the `safe` mode.
 
 mod text;
 
@@ -136,6 +139,7 @@ impl Server {
         let Some(text) = self.documents.get(&uri).cloned() else {
             return match request.method.as_str() {
                 "textDocument/formatting"
+                | "asciidoc/render"
                 | "textDocument/codeAction"
                 | "textDocument/documentSymbol"
                 | "textDocument/definition" => Response::new_ok(request.id, Value::Null),
@@ -169,6 +173,7 @@ impl Server {
                 code_actions(&uri, &text, path.as_deref(), &index, &request.params)
             }
             "textDocument/documentSymbol" => symbols(&text, &index),
+            "asciidoc/render" => json!({ "html": render(&text, path.as_deref()) }),
             "textDocument/definition" => {
                 let offset = index.offset(&request.params["position"]);
                 definition(&text, path.as_deref(), offset, &index)
@@ -582,3 +587,21 @@ fn definition(text: &str, path: Option<&Path>, offset: usize, index: &LineIndex)
 fn index_zero() -> Value {
     json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } })
 }
+
+/// The document as `asciidoctor-rs` converts it: a whole HTML document (the default
+/// stylesheet in it), includes and images relative to the document's directory.
+fn render(text: &str, path: Option<&Path>) -> String {
+    let options = asciidoctor::Options {
+        standalone: true,
+        attributes: Vec::new(),
+        base_dir: path
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok()),
+        path: path.map(|p| p.display().to_string()),
+        safe: asciidoctor::SafeMode::Safe,
+    };
+    let parse = asciidoctor::parse(text, &options);
+    asciidoctor::html5::convert(&parse, true)
+}
+

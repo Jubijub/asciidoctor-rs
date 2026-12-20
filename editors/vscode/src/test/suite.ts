@@ -49,5 +49,26 @@ export async function run(): Promise<void> {
     uri,
   );
   assert.strictEqual(symbols[0].name, "Sample");
+  // the grammar: the title is a heading (VS Code's own test command, when it has it)
+  const tokens = await vscode.commands
+    .executeCommand<{ c: string; t: string }[]>("_workbench.captureSyntaxTokens", uri)
+    .then(undefined, () => undefined);
+  if (tokens) {
+    const title = tokens.find((t) => t.c.includes("Sample"));
+    assert.ok(title && title.t.includes("heading"), JSON.stringify(title));
+  }
+
+  // the preview opens beside the editor
+  await vscode.commands.executeCommand("asciidoc-rs.previewToSide");
+  const previewTab = await until("the preview", () =>
+    vscode.window.tabGroups.all
+      .flatMap((group) => group.tabs)
+      .find(
+        (tab) =>
+          tab.input instanceof vscode.TabInputWebview &&
+          tab.input.viewType.includes("asciidoc-rs.preview"),
+      ),
+  );
+  assert.strictEqual(previewTab.label, "Preview sample.adoc");
   console.log("extension test passed");
 }

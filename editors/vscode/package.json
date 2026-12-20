@@ -1,7 +1,7 @@
 {
   "name": "asciidoc-rs",
-  "displayName": "AsciiDoc linter and formatter (asciidoctor-rs)",
-  "description": "Diagnostics from asciidoc-lint, formatting with asciidoc-format, the outline and go to definition, through the asciidoc-lsp language server.",
+  "displayName": "AsciiDoc (asciidoctor-rs)",
+  "description": "AsciiDoc in VS Code with asciidoctor-rs: highlighting, a preview rendered by asciidoctor-rs, diagnostics from asciidoc-lint, formatting with asciidoc-format, the outline and go to definition.",
   "version": "0.1.0",
   "publisher": "asciidoctor-rs",
   "license": "MIT",
@@ -34,13 +34,24 @@
           ".asciidoc",
           ".asc",
           ".ad"
-        ]
+        ],
+        "configuration": "./syntaxes/asciidoc-language-configuration.json"
       }
     ],
     "commands": [
       {
         "command": "asciidoc-rs.restartServer",
         "title": "AsciiDoc (asciidoctor-rs): Restart the language server"
+      },
+      {
+        "command": "asciidoc-rs.preview",
+        "title": "AsciiDoc (asciidoctor-rs): Open Preview",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "asciidoc-rs.previewToSide",
+        "title": "AsciiDoc (asciidoctor-rs): Open Preview to the Side",
+        "icon": "$(open-preview)"
       }
     ],
     "configuration": {
@@ -62,7 +73,47 @@
           "description": "Trace the messages between VS Code and the language server (in the output panel)."
         }
       }
-    }
+    },
+    "grammars": [
+      {
+        "language": "asciidoc",
+        "scopeName": "text.asciidoc",
+        "path": "./syntaxes/asciidoc.tmLanguage.json"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "asciidoc-rs.previewToSide",
+          "when": "editorLangId == asciidoc",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "asciidoc-rs.preview",
+          "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidoc-rs.previewToSide",
+          "when": "editorLangId == asciidoc"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "asciidoc-rs.preview",
+        "key": "ctrl+shift+v",
+        "mac": "cmd+shift+v",
+        "when": "editorLangId == asciidoc"
+      },
+      {
+        "command": "asciidoc-rs.previewToSide",
+        "key": "ctrl+k v",
+        "mac": "cmd+k v",
+        "when": "editorLangId == asciidoc"
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./",

@@ -795,11 +795,20 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
   (`other.adoc#id`); from an `include::` line to the file.
 * `tests/lsp.rs` drives the binary as an editor does (initialize, open, change, formatting,
   code actions, outline, definition, shutdown).
-* `editors/vscode`: a TypeScript client (`vscode-languageclient`) for the `asciidoc`
-  language (`.adoc`, `.asciidoc`, `.asc`, `.ad`), starting `asciidoc-rs.server.path`
-  (`asciidoc-lsp` on `PATH` by default); a command restarts the server. `npm test` runs
-  `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`): diagnostics,
-  formatting and the outline of `test-workspace/sample.adoc` through the server.
+* `asciidoc/render` (for previews): the whole HTML document asciidoctor-rs gives, in the
+  `safe` mode, from the document's directory.
+* `editors/vscode`: an extension that stands on its own (decided 2026-12-20: no need of the
+  Asciidoctor extension). The `asciidoc` language (`.adoc`, `.asciidoc`, `.asc`, `.ad`),
+  the TextMate grammar and language configuration of the Asciidoctor extension 4.3.0 (MIT,
+  `syntaxes/NOTICE`), a TypeScript client (`vscode-languageclient`) starting
+  `asciidoc-rs.server.path` (`asciidoc-lsp` on `PATH` by default), a preview (`preview.ts`:
+  a webview of `asciidoc/render`'s HTML following the active AsciiDoc editor, updated 250
+  ms after a change, with a content security policy, a `<base>` at the document's folder
+  for images, `#` links scrolled to, other links opened outside, the scroll position kept).
+  `npm test` runs `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`):
+  diagnostics, formatting, the outline, the grammar and the preview of
+  `test-workspace/sample.adoc`.
 * Not yet: hover, completion (attribute names, ids for cross references), rename of ids,
-  incremental synchronization, a published extension.
+  incremental synchronization, semantic highlighting from the parser, scroll sync between
+  the editor and the preview, a dark stylesheet for the preview, a published extension.
 
