@@ -70,5 +70,33 @@ export async function run(): Promise<void> {
       ),
   );
   assert.strictEqual(previewTab.label, "Preview sample.adoc");
+  // completion, links and folding, through the server
+  const scratch = await vscode.workspace.openTextDocument({
+    language: "asciidoc",
+    content: ":product: X\n\n== One\n\nSee {pro\n\n----\na\nb\n----\n",
+  });
+  await vscode.window.showTextDocument(scratch);
+  const list = await vscode.commands.executeCommand<vscode.CompletionList>(
+    "vscode.executeCompletionItemProvider",
+    scratch.uri,
+    new vscode.Position(4, 8),
+    "{",
+  );
+  assert.ok(list.items.some((i) => i.label === "product"), "attribute completion");
+  const folds = await vscode.commands.executeCommand<vscode.FoldingRange[]>(
+    "vscode.executeFoldingRangeProvider",
+    scratch.uri,
+  );
+  assert.ok(folds.some((f) => f.start === 2), "a section folds");
+
+  // bold toggles on the word under the cursor, and back
+  const editor = vscode.window.activeTextEditor!;
+  editor.selection = new vscode.Selection(2, 4, 2, 4);
+  await vscode.commands.executeCommand("asciidoc-rs.toggleBold");
+  assert.strictEqual(scratch.lineAt(2).text, "== *One*");
+  editor.selection = new vscode.Selection(2, 5, 2, 5);
+  await vscode.commands.executeCommand("asciidoc-rs.toggleBold");
+  assert.strictEqual(scratch.lineAt(2).text, "== One");
+  await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
   console.log("extension test passed");
 }

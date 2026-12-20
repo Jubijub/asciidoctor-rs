@@ -192,3 +192,83 @@ fn outline_and_definition() {
     assert!(html.contains("<h2 id=\"_second\">Second</h2>"), "{html}");
     client.stop();
 }
+
+#[test]
+fn completion_links_folding_preview_and_export() {
+    let dir = std::env::temp_dir().join(format!("lsp-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("images")).unwrap();
+    std::fs::write(dir.join("part.adoc"), "Included.\n").unwrap();
+    std::fs::write(dir.join("images/cat.png"), b"png").unwrap();
+    let text = ":product: X\n:imagesdir: images\n\n== One\n\nSee {pro\n\n<<\n\ninclude::part.adoc[]\n\nimage::cat.png[]\n\n----\na\nb\n----\n";
+    std::fs::write(dir.join("doc.adoc"), text).unwrap();
+    let uri = format!("file://{}", dir.join("doc.adoc").display());
+    let mut client = Client::start(&["utf-16"]);
+    client.open(&uri, text);
+    let labels = |result: &Value| -> Vec<String> {
+        result
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["label"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let at = |line: u32, character: u32| json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+    let attributes = client.request("textDocument/completion", at(5, 8));
+    assert!(
+        labels(&attributes).contains(&"product".to_owned()),
+        "{attributes}"
+    );
+    let ids = client.request("textDocument/completion", at(7, 2));
+    assert!(labels(&ids).contains(&"_one".to_owned()), "{ids}");
+    let files = client.request("textDocument/completion", at(9, 9));
+    assert!(labels(&files).contains(&"part.adoc".to_owned()), "{files}");
+    let images = client.request("textDocument/completion", at(11, 7));
+    assert!(labels(&images).contains(&"cat.png".to_owned()), "{images}");
+
+    let links = client.request(
+        "textDocument/documentLink",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    let targets: Vec<&str> = links
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["target"].as_str())
+        .collect();
+    assert!(targets.iter().any(|t| t.ends_with("/part.adoc")), "{links}");
+    assert!(
+        targets.iter().any(|t| t.ends_with("/images/cat.png")),
+        "{links}"
+    );
+
+    let folds = client.request(
+        "textDocument/foldingRange",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    let starts: Vec<u64> = folds
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["startLine"].as_u64())
+        .collect();
+    assert!(starts.contains(&3) && starts.contains(&13), "{folds}");
+
+    let rendered = client.request("asciidoc/render", json!({ "textDocument": { "uri": uri } }));
+    let html = rendered["html"].as_str().unwrap();
+    assert!(
+        html.contains("<div data-line=\"3\" class=\"sect1\">"),
+        "{html}"
+    );
+
+    for format in ["html", "pdf"] {
+        let out = client.request(
+            "asciidoc/export",
+            json!({ "textDocument": { "uri": uri }, "format": format }),
+        );
+        let path = out["path"].as_str().unwrap();
+        assert!(std::path::Path::new(path).is_file(), "{out}");
+    }
+    client.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

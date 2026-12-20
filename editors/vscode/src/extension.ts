@@ -8,6 +8,7 @@ import {
   ServerOptions,
 } from "vscode-languageclient/node";
 
+import { ImageDrop, ImagePaste, exportDocument, toggleSpan } from "./editing";
 import { Preview } from "./preview";
 
 let client: LanguageClient | undefined;
@@ -82,6 +83,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     preview,
     vscode.commands.registerCommand("asciidoc-rs.preview", () => showPreview(false)),
     vscode.commands.registerCommand("asciidoc-rs.previewToSide", () => showPreview(true)),
+    vscode.commands.registerCommand("asciidoc-rs.lockedPreviewToSide", () => {
+      const editor = vscode.window.activeTextEditor;
+      if (editor && editor.document.languageId === "asciidoc") {
+        preview.show(editor.document, true, true);
+      }
+    }),
+    vscode.commands.registerCommand("asciidoc-rs.exportHtml", () => exportDocument(client, "html")),
+    vscode.commands.registerCommand("asciidoc-rs.exportPdf", () => exportDocument(client, "pdf")),
+    vscode.commands.registerCommand("asciidoc-rs.toggleBold", () => toggleSpan("*")),
+    vscode.commands.registerCommand("asciidoc-rs.toggleItalic", () => toggleSpan("_")),
+    vscode.commands.registerCommand("asciidoc-rs.toggleMonospace", () => toggleSpan("`")),
+    vscode.languages.registerDocumentDropEditProvider({ language: "asciidoc" }, new ImageDrop()),
+    vscode.languages.registerDocumentPasteEditProvider({ language: "asciidoc" }, new ImagePaste(), {
+      providedPasteEditKinds: [ImagePaste.kind],
+      pasteMimeTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"],
+    }),
     vscode.commands.registerCommand("asciidoc-rs.restartServer", async () => {
       await stop();
       await start(context);

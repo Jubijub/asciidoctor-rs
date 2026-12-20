@@ -856,6 +856,15 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
 * Go to definition: from a cross reference to the element with its id, title or reference
   text (with the ids Asciidoctor generates), in the document or in the one it names
   (`other.adoc#id`); from an `include::` line to the file.
+* Completion: attribute names after `{` (those the document sets, and the built-in ones),
+  ids with their titles after `<<` and `xref:`, files and folders after `include::`,
+  `image::` and `image:` (images in `imagesdir`). Document links: the files of includes and
+  images, the documents cross references name. Folding: sections, delimited blocks, runs of
+  comment lines.
+* `asciidoc/render` marks each block's first element with its source line (`data-line`,
+  `html5::convert_for_preview`; none for the blocks of included files), for scroll sync.
+  `asciidoc/export` converts the document to `<name>.html` (with its stylesheet as the CLI
+  copies it) or `<name>.pdf` next to it, in the `unsafe` mode as the command lines.
 * `tests/lsp.rs` drives the binary as an editor does (initialize, open, change, formatting,
   code actions, outline, definition, shutdown).
 * `asciidoc/render` (for previews): the whole HTML document asciidoctor-rs gives, in the
@@ -868,10 +877,18 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
   a webview of `asciidoc/render`'s HTML following the active AsciiDoc editor, updated 250
   ms after a change, with a content security policy, a `<base>` at the document's folder
   for images, `#` links scrolled to, other links opened outside, the scroll position kept).
+  The preview scrolls with the editor and the editor with it (settings
+  `preview.scrollPreviewWithEditor`, `preview.scrollEditorWithPreview`: between the blocks'
+  `data-line`, interpolated), a double click opens the editor at the block; a locked
+  preview stays on its document; `preview.useEditorStyle` gives it the editor theme's
+  colours, `preview.styles` adds stylesheets. Commands: export to HTML and PDF (through
+  `asciidoc/export`), toggle bold, italic, monospace (`Cmd+B`, `Cmd+I`). Snippets
+  (`snippets/asciidoc.json`). Dropping image files inserts their macros; pasting an image
+  saves it in `pasteImage.folder` (`images`) and inserts its macro.
   `npm test` runs `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`):
-  diagnostics, formatting, the outline, the grammar and the preview of
-  `test-workspace/sample.adoc`.
-* Not yet: hover, completion (attribute names, ids for cross references), rename of ids,
-  incremental synchronization, semantic highlighting from the parser, scroll sync between
-  the editor and the preview, a dark stylesheet for the preview, a published extension.
+  diagnostics, formatting, the outline, the grammar, the preview, completion, folding and the
+  bold toggle.
+* Not yet: hover, rename of ids, incremental synchronization, semantic highlighting from
+  the parser, a published extension; of the Asciidoctor extension: export to DocBook, a
+  cheat sheet, Antora, Kroki and Mermaid diagrams, Asciidoctor.js extensions.
 

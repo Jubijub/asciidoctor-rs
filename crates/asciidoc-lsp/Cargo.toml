@@ -16,5 +16,6 @@ asciidoc-parser.workspace = true
 asciidoc-format = { path = "../asciidoc-format" }
 asciidoc-lint = { path = "../asciidoc-lint" }
 asciidoctor = { path = "../asciidoctor" }
+asciidoctor-pdf = { path = "../asciidoctor-pdf" }
 lsp-server = "0.10"
 serde_json.workspace = true

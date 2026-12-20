@@ -1,0 +1,221 @@
+{
+  "Section": {
+    "prefix": "sect",
+    "body": [
+      "== ${1:Title}",
+      "",
+      "$0"
+    ],
+    "description": "A section"
+  },
+  "Subsection": {
+    "prefix": "sect2",
+    "body": [
+      "=== ${1:Title}",
+      "",
+      "$0"
+    ],
+    "description": "A subsection"
+  },
+  "Source block": {
+    "prefix": "source",
+    "body": [
+      "[source,${1:bash}]",
+      "----",
+      "$0",
+      "----"
+    ],
+    "description": "A listing with a language"
+  },
+  "Listing": {
+    "prefix": "listing",
+    "body": [
+      "----",
+      "$0",
+      "----"
+    ],
+    "description": "A listing block"
+  },
+  "Literal": {
+    "prefix": "literal",
+    "body": [
+      "....",
+      "$0",
+      "...."
+    ],
+    "description": "A literal block"
+  },
+  "Note": {
+    "prefix": "note",
+    "body": [
+      "NOTE: $0"
+    ],
+    "description": "A note"
+  },
+  "Tip": {
+    "prefix": "tip",
+    "body": [
+      "TIP: $0"
+    ],
+    "description": "A tip"
+  },
+  "Important": {
+    "prefix": "important",
+    "body": [
+      "IMPORTANT: $0"
+    ],
+    "description": "An important note"
+  },
+  "Warning": {
+    "prefix": "warning",
+    "body": [
+      "WARNING: $0"
+    ],
+    "description": "A warning"
+  },
+  "Caution": {
+    "prefix": "caution",
+    "body": [
+      "CAUTION: $0"
+    ],
+    "description": "A caution"
+  },
+  "Admonition block": {
+    "prefix": "admonition",
+    "body": [
+      "[${1|NOTE,TIP,IMPORTANT,WARNING,CAUTION|}]",
+      "====",
+      "$0",
+      "===="
+    ],
+    "description": "An admonition holding blocks"
+  },
+  "Example": {
+    "prefix": "example",
+    "body": [
+      ".${1:Title}",
+      "====",
+      "$0",
+      "===="
+    ],
+    "description": "An example block"
+  },
+  "Sidebar": {
+    "prefix": "sidebar",
+    "body": [
+      "****",
+      "$0",
+      "****"
+    ],
+    "description": "A sidebar"
+  },
+  "Quote": {
+    "prefix": "quote",
+    "body": [
+      "[quote,${1:who},${2:where}]",
+      "____",
+      "$0",
+      "____"
+    ],
+    "description": "A quote"
+  },
+  "Table": {
+    "prefix": "table",
+    "body": [
+      "[cols=\"${1:1,1}\",options=\"header\"]",
+      "|===",
+      "| ${2:Column} | ${3:Column}",
+      "",
+      "| $0 |",
+      "|==="
+    ],
+    "description": "A table with a header row"
+  },
+  "Image": {
+    "prefix": "image",
+    "body": [
+      "image::${1:path}[${2:alt}]"
+    ],
+    "description": "A block image"
+  },
+  "Inline image": {
+    "prefix": "img",
+    "body": [
+      "image:${1:path}[${2:alt}]"
+    ],
+    "description": "An inline image"
+  },
+  "Link": {
+    "prefix": "link",
+    "body": [
+      "${1:https://example.org}[${2:text}]"
+    ],
+    "description": "A link"
+  },
+  "Cross reference": {
+    "prefix": "xref",
+    "body": [
+      "<<${1:id},${2:text}>>"
+    ],
+    "description": "A cross reference"
+  },
+  "Anchor": {
+    "prefix": "anchor",
+    "body": [
+      "[[${1:id}]]"
+    ],
+    "description": "An anchor"
+  },
+  "Include": {
+    "prefix": "include",
+    "body": [
+      "include::${1:file.adoc}[]"
+    ],
+    "description": "An include directive"
+  },
+  "Keyboard": {
+    "prefix": "kbd",
+    "body": [
+      "kbd:[${1:Ctrl+C}]"
+    ],
+    "description": "Keys (needs :experimental:)"
+  },
+  "Embed": {
+    "prefix": "embed",
+    "body": [
+      "embed::${1:https://}[]"
+    ],
+    "description": "Rich content from a URL (asciidoctor-rs)"
+  },
+  "Footnote": {
+    "prefix": "footnote",
+    "body": [
+      "footnote:[${1:text}]"
+    ],
+    "description": "A footnote"
+  },
+  "Document header": {
+    "prefix": "header",
+    "body": [
+      "= ${1:Title}",
+      "${2:Author Name} <${3:email}>",
+      ":toc:",
+      ":icons: font",
+      ":experimental:",
+      "",
+      "$0"
+    ],
+    "description": "A document header"
+  },
+  "Collapsible": {
+    "prefix": "collapsible",
+    "body": [
+      ".${1:Title}",
+      "[%collapsible]",
+      "====",
+      "$0",
+      "===="
+    ],
+    "description": "A collapsible block"
+  }
+}

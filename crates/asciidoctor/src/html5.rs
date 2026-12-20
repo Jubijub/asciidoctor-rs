@@ -28,6 +28,47 @@ pub fn convert(parse: &Parse, standalone: bool) -> String {
     }
 }
 
+/// [`convert`] for a preview: each block's first element gets the 0-based line of the
+/// document's own source it starts at (`data-line`), for the preview to scroll with an
+/// editor (the blocks of included files get none).
+pub fn convert_for_preview(parse: &Parse, standalone: bool) -> String {
+    let mut doc = model::document(parse);
+    let mut html = Html5::new(parse);
+    let original = parse.source_map.original(&parse.source);
+    let mut starts = vec![0];
+    starts.extend(original.match_indices('\n').map(|(i, _)| i + 1));
+    html.source_lines = Some(starts);
+    html.prepare(&mut doc);
+    if standalone {
+        html.document(&doc)
+    } else {
+        html.embedded(&doc)
+    }
+}
+
+/// The offset in a document's own source of an offset of its expanded text (its includes
+/// inserted); `None` in an included file.
+fn to_source(map: &asciidoc_parser::include::SourceMap, offset: usize) -> Option<usize> {
+    let mut shift = 0;
+    let mut covered = 0;
+    for inclusion in &map.inclusions {
+        let range = &inclusion.range;
+        if range.start < covered || range.is_empty() {
+            continue;
+        }
+        if range.contains(&offset) {
+            return None;
+        }
+        if range.end <= offset {
+            shift += range.len();
+            covered = range.end;
+        } else {
+            break;
+        }
+    }
+    Some(offset - shift)
+}
+
 /// The model of a parsed document after the first pass of the converter, as Asciidoctor's
 /// parser leaves it: sections and discrete headings with their ids (generated from their
 /// titles), sections with their kind and number (`sectname`, `sectnum` in their attributes),
@@ -64,6 +105,7 @@ impl<'p> Html5<'p> {
             in_part: Cell::new(false),
             converted_footnotes: RefCell::new(HashMap::new()),
             embeds: RefCell::new(None),
+            source_lines: None,
             embed_css: Cell::new(false),
             xml,
             slash: if xml { "/" } else { "" },
@@ -133,6 +175,9 @@ struct Html5<'p> {
     embeds: RefCell<Option<crate::embed::Resolver>>,
     /// Whether the stylesheet of the embed cards is out.
     embed_css: Cell<bool>,
+    /// For a preview: the starts of the lines of the document's own source, to mark blocks
+    /// with theirs (`convert_for_preview`).
+    source_lines: Option<Vec<usize>>,
 }
 
 /// The state of the first pass.
@@ -832,6 +877,35 @@ impl Html5<'_> {
     }
 
     fn block(&self, block: &Block) -> String {
+        let html = self.block_html(block);
+        let Some(starts) = &self.source_lines else {
+            return html;
+        };
+        let Some(offset) = block
+            .location
+            .and_then(|(start, _)| to_source(&self.parse.source_map, start))
+        else {
+            return html;
+        };
+        let line = starts.partition_point(|&s| s <= offset).saturating_sub(1);
+        // after the name of the first element
+        let Some(open) = html
+            .find('<')
+            .filter(|&k| html[k + 1..].starts_with(|c: char| c.is_ascii_alphabetic()))
+        else {
+            return html;
+        };
+        let name_end = html[open + 1..]
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .map_or(html.len(), |k| open + 1 + k);
+        format!(
+            "{} data-line=\"{line}\"{}",
+            &html[..name_end],
+            &html[name_end..]
+        )
+    }
+
+    fn block_html(&self, block: &Block) -> String {
         match block.name.as_str() {
             "section" => self.section(block),
             "heading" => self.floating_title(block),

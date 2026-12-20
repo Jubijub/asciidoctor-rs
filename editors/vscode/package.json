@@ -10,7 +10,7 @@
     "url": "https://github.com/Jubijub/asciidoctor-rs"
   },
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.97.0"
   },
   "categories": [
     "Linters",
@@ -52,6 +52,30 @@
         "command": "asciidoc-rs.previewToSide",
         "title": "AsciiDoc (asciidoctor-rs): Open Preview to the Side",
         "icon": "$(open-preview)"
+      },
+      {
+        "command": "asciidoc-rs.lockedPreviewToSide",
+        "title": "AsciiDoc (asciidoctor-rs): Open Locked Preview to the Side"
+      },
+      {
+        "command": "asciidoc-rs.exportHtml",
+        "title": "AsciiDoc (asciidoctor-rs): Export to HTML"
+      },
+      {
+        "command": "asciidoc-rs.exportPdf",
+        "title": "AsciiDoc (asciidoctor-rs): Export to PDF"
+      },
+      {
+        "command": "asciidoc-rs.toggleBold",
+        "title": "AsciiDoc (asciidoctor-rs): Toggle Bold"
+      },
+      {
+        "command": "asciidoc-rs.toggleItalic",
+        "title": "AsciiDoc (asciidoctor-rs): Toggle Italic"
+      },
+      {
+        "command": "asciidoc-rs.toggleMonospace",
+        "title": "AsciiDoc (asciidoctor-rs): Toggle Monospace"
       }
     ],
     "configuration": {
@@ -71,6 +95,34 @@
           ],
           "default": "off",
           "description": "Trace the messages between VS Code and the language server (in the output panel)."
+        },
+        "asciidoc-rs.preview.scrollPreviewWithEditor": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scroll the preview with the editor."
+        },
+        "asciidoc-rs.preview.scrollEditorWithPreview": {
+          "type": "boolean",
+          "default": true,
+          "description": "Scroll the editor with the preview."
+        },
+        "asciidoc-rs.preview.useEditorStyle": {
+          "type": "boolean",
+          "default": false,
+          "description": "Give the preview the colours of the editor's theme rather than Asciidoctor's default stylesheet."
+        },
+        "asciidoc-rs.preview.styles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Stylesheets added to the preview after the document's own: URLs, or paths relative to the workspace folder."
+        },
+        "asciidoc-rs.pasteImage.folder": {
+          "type": "string",
+          "default": "images",
+          "description": "The folder, relative to the document, where pasted images are saved."
         }
       }
     },
@@ -97,6 +149,30 @@
         {
           "command": "asciidoc-rs.previewToSide",
           "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidoc-rs.lockedPreviewToSide",
+          "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidoc-rs.exportHtml",
+          "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidoc-rs.exportPdf",
+          "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidoc-rs.toggleBold",
+          "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidoc-rs.toggleItalic",
+          "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidoc-rs.toggleMonospace",
+          "when": "editorLangId == asciidoc"
         }
       ]
     },
@@ -112,6 +188,24 @@
         "key": "ctrl+k v",
         "mac": "cmd+k v",
         "when": "editorLangId == asciidoc"
+      },
+      {
+        "command": "asciidoc-rs.toggleBold",
+        "key": "ctrl+b",
+        "mac": "cmd+b",
+        "when": "editorTextFocus && editorLangId == asciidoc"
+      },
+      {
+        "command": "asciidoc-rs.toggleItalic",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "editorTextFocus && editorLangId == asciidoc"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "asciidoc",
+        "path": "./snippets/asciidoc.json"
       }
     ]
   },
@@ -127,7 +221,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.0.0",
-    "@types/vscode": "^1.90.0",
+    "@types/vscode": "^1.97.0",
     "typescript": "^5.4.0",
     "@vscode/test-electron": "^2.4.0"
   }

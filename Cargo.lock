@@ -64,6 +64,7 @@ dependencies = [
  "asciidoc-lint",
  "asciidoc-parser",
  "asciidoctor",
+ "asciidoctor-pdf",
  "lsp-server",
  "serde_json",
 ]
