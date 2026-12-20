@@ -1,0 +1,27 @@
+---
+title: "First post"
+date: 2026-12-20
+---
+:toc:
+
+== Introduction
+
+A paragraph with *bold*, a link:https://gohugo.io[link] and a footnote.footnote:[Here.]
+
+NOTE: An admonition.
+
+=== Code
+
+[source,go]
+----
+fmt.Println("hi") // <1>
+----
+<1> Prints.
+
+== Media
+
+{{< youtube dQw4w9WgXcQ >}}
+
+video::dQw4w9WgXcQ[youtube]
+
+include::part.adoc[]

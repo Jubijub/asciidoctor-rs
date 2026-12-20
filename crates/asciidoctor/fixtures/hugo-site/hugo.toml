@@ -1,0 +1,11 @@
+baseURL = "https://example.org/"
+title = "Test"
+disableKinds = ["taxonomy", "term", "RSS", "sitemap"]
+
+[security.exec]
+allow = ['^asciidoctor$', '^(dart-)?sass(-embedded)?$', '^go$', '^git$', '^npx$', '^postcss$', '^tailwindcss$']
+
+[markup.asciidocExt]
+workingFolderCurrent = true
+[markup.asciidocExt.attributes]
+icons = "font"

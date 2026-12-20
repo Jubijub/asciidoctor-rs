@@ -178,6 +178,12 @@ callouts, lists and a table, with each option (`tests/cli.rs` runs them). What i
 * the messages Asciidoctor logs while converting (only the parser's are reported), so
   `--failure-level warn` fails a build less often.
 
+Checked end to end with Hugo 0.172.4 (2026-12-20): `scripts/compare-hugo-with-ruby.sh`
+builds `crates/asciidoctor/fixtures/hugo-site` (front matter, a table of contents Hugo takes
+out, an include with `workingFolderCurrent`, a listing with callouts, a `video::` macro, a
+Hugo shortcode, `{{< youtube >}}`, which Hugo expands before the converter sees the page)
+with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are identical.
+
 === Next steps
 
 . The remaining HTML differences above, none worth matching.
@@ -187,7 +193,7 @@ callouts, lists and a table, with each option (`tests/cli.rs` runs them). What i
 . A language server (`crates/asciidoc-lsp`) on the linter and the formatter, and a VS Code
   extension using it (asked 2026-12-20).
 . Whether Hugo can use this tooling in place of Asciidoctor (asked 2026-12-20): yes, see
-  "Hugo" above; to check end to end with Hugo itself.
+  "Hugo" above, checked with Hugo itself.
 
 == PDF (`crates/asciidoctor-pdf`, binary `asciidoctor-pdf`)
 
