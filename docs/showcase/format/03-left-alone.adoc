@@ -1,0 +1,8 @@
+// what the formatter doesn't change (yet): spacing in attribute lists, markers that set a style
+[source, bash]
+----
+echo "the space after the comma stays"
+----
+
+a. letters stay
+b. they give the list its style

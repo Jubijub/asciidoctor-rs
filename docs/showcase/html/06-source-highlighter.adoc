@@ -1,0 +1,10 @@
+// ours only: shiki highlights while converting (giallo); Ruby doesn't know shiki and leaves the code plain.
+// rouge, coderay, pygments (Ruby gems) are not supported by asciidoctor-rs: plain code there.
+:source-highlighter: shiki
+
+[source,rust]
+----
+fn main() {
+    println!("hello");
+}
+----

@@ -1,0 +1,3 @@
+// differs (edge case): a link: target written as a passthrough (to hold brackets or spaces) isn't taken by asciidoctor-rs
+
+See link:++https://example.org/?q=[a b]++[the search].

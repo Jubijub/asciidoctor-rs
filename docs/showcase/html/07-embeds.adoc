@@ -1,0 +1,6 @@
+// ours only: embeds (an extension of asciidoctor-rs); Ruby shows the lines as text
+:allow-uri-read:
+
+embed::https://twitter.com/jack/status/20[]
+
+embed::https://www.rust-lang.org/[]

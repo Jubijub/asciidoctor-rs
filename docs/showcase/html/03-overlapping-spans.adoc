@@ -1,0 +1,7 @@
+// differs (Ruby's output is broken): spans that overlap code spans; lines from your wiki and dotfiles README.
+// Ruby gives mis-nested HTML (<kbd><code></kbd>, a <sub> across two code spans); asciidoctor-rs keeps the code spans whole.
+:experimental:
+
+With the `altgr-intl` layout kbd:[AltGr + `] then kbd:[a] produced no `à` in GTK4 apps.
+
+`dot_zshrc`/`dot_zshenv` to `~/.zshrc`/`~/.zshenv`.

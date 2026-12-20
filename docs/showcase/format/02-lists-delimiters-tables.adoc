@@ -1,0 +1,17 @@
+- dash markers become stars
+-- this line continues the item
+** nested
+
+1. numbered from 1
+2. becomes dots
+
+[source,bash]
+------------------
+echo "delimiters shortened"
+------------------
+
+|===
+|Name|Value
+|a|1
+|longer name|22
+|===

@@ -9,6 +9,7 @@ Both convert every .adoc of the sibling clones as files (`Asciidoctor.convert_fi
     scripts/compare-html-with-ruby.py --tests        # the AsciiDoc inputs of Asciidoctor's tests
     scripts/compare-html-with-ruby.py --only docs/modules/blocks   # paths containing this
     scripts/compare-html-with-ruby.py --xhtml        # the xhtml5 backend (htmlsyntax=xml)
+    scripts/compare-html-with-ruby.py ~/notes doc.adoc   # these files and folders instead
 
 Before comparing, numeric character references are decoded on both sides: Asciidoctor writes
 `&#8217;` where asciidoctor-rs writes `’`, which HTML shows the same. `reproducible` is set,
@@ -178,6 +179,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--standalone", action="store_true")
     parser.add_argument("--only", help="only the documents whose path contains this")
+    parser.add_argument("paths", nargs="*", help="files or folders to compare (default: the clones)")
     parser.add_argument("--tests", action="store_true",
                         help="the AsciiDoc inputs of Asciidoctor's test suite, not the corpus")
     parser.add_argument("--xhtml", action="store_true", help="the xhtml5 backend")
@@ -205,7 +207,14 @@ def main():
         print(f"{len(cases) - len(diffs)} of {len(cases)} identical"
               f" (differences in {out.relative_to(REPO)})")
         return
-    paths = list(corpus(args.only))
+    if args.paths:
+        paths = []
+        for given in map(pathlib.Path, args.paths):
+            found = sorted(given.rglob("*")) if given.is_dir() else [given]
+            paths += [p.resolve() for p in found
+                      if p.suffix in (".adoc", ".asciidoc", ".asc", ".ad") and ".git" not in p.parts]
+    else:
+        paths = list(corpus(args.only))
     rb = ruby(paths, args.standalone)
     with ThreadPoolExecutor(8) as pool:
         rs = dict(zip(paths, pool.map(lambda p: rust(p, args.standalone), paths)))
@@ -214,7 +223,8 @@ def main():
         a, b = normalize(rb.get(str(path), "ERROR: missing")), normalize(rs[path])
         if a != b:
             line, ruby_line, rs_line = first_difference(a, b)
-            diffs.append({"path": str(path.relative_to(WORKSPACE)), "line": line,
+            shown = path.relative_to(WORKSPACE) if path.is_relative_to(WORKSPACE) else path
+            diffs.append({"path": str(shown), "line": line,
                           "ruby": ruby_line, "rs": rs_line})
     out_dir = REPO / "target/compare-html"
     out_dir.mkdir(parents=True, exist_ok=True)

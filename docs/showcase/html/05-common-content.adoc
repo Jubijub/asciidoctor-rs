@@ -1,0 +1,27 @@
+// works: a sample of everyday content, identical to Ruby's
+= Title
+:toc:
+:icons: font
+
+== Section
+
+A paragraph with *bold*, _italic_, `code`, a https://asciidoctor.org[link] and a footnote.footnote:[The note.]
+
+NOTE: An admonition.
+
+[source,bash]
+----
+pacman -S neovim # <1>
+----
+<1> Installs Neovim.
+
+[cols="1,2"]
+|===
+|Key |Action
+
+|kbd:[0]
+|Start of the line
+|===
+
+* [x] done
+* [ ] to do

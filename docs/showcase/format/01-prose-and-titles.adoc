@@ -1,0 +1,8 @@
+Setext title
+------------
+A long paragraph that goes well beyond eighty characters on one line, so the formatter wraps it at the line width.
+Trailing whitespace goes.   
+
+
+
+Several blank lines become one.

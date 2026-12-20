@@ -231,6 +231,26 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   extension using it (asked 2026-12-20).
 . Whether Hugo can use this tooling in place of Asciidoctor (asked 2026-12-20): yes, see
   "Hugo" above, checked with Hugo itself.
+. Release (asked 2026-12-20: to be published): clean public APIs (one documented entry point
+  per crate, fewer public internals), crate documentation and examples, user
+  documentation of each tool, shell completions (bash, zsh, fish) for the command lines,
+  man pages written in AsciiDoc (which needs the `manpage` backend, a goal of the project
+  not started, as DocBook 5 and EPUB 3), crates.io metadata, a published VS Code extension.
+. The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): what it
+  has that ours doesn't yet: scroll sync and a locked preview, preview style settings
+  (stylesheet, editor style, font), export to PDF, HTML and DocBook, completion (attribute
+  names, cross references, include paths), document links, folding, image paste and drop,
+  snippets, bold/italic/monospace toggles, a cheat sheet, Antora support, Kroki and Mermaid
+  diagrams, Asciidoctor.js extensions.
+. A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:` (they stay as
+  written).
+. On the user's own documents (`arch-config.wiki`, `arch-config`, 2026-12-20): HTML the same
+  as Ruby's in 16 of 18 (the 2 others are overlapping spans, where Ruby's HTML is broken);
+  PDF: 15 of 18 the same text, the differences to look at: a table of contents entry that
+  wraps where Ruby's fits, a line breaking at another hyphen of `--enable-pretty-printing`,
+  lines of table cells ending 2-3 pt further than Ruby's.
+. `scripts/showcase.py` renders `docs/showcase` (HTML next to Ruby's, the formatter, the
+  linter) into `target/showcase/index.html`: what works and what doesn't, to see.
 
 == PDF (`crates/asciidoctor-pdf`, binary `asciidoctor-pdf`)
 

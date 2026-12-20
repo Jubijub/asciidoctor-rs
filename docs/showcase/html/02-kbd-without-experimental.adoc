@@ -1,0 +1,3 @@
+// works: without :experimental:, Asciidoctor (and so asciidoctor-rs) leaves the macro as written
+
+Press kbd:[0] to go to the start of the line.

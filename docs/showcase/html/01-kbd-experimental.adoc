@@ -1,0 +1,4 @@
+// works: kbd, btn and menu need :experimental:, in Asciidoctor as here (without it they stay as written)
+:experimental:
+
+Press kbd:[Ctrl+Shift+V], then btn:[OK], or use menu:File[Save As...].
