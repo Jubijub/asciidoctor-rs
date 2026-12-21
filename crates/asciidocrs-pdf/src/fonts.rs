@@ -183,8 +183,15 @@ fn prawn_metrics(data: &[u8]) -> Option<Vec<u8>> {
     let unsigned = |font: &[u8], at: usize| u16_at(font, at).map(i64::from);
     set(&mut font, head + 18, 1000)?;
     let hhea = table(b"hhea")?;
-    for at in [4, 6, 8] {
-        let v = signed(data, hhea + at)?;
+    // ttfunk's ascent, descent and line gap: the typographic ones of `OS/2`, unless they are 0
+    for (at, typographic) in [(4, 68), (6, 70), (8, 72)] {
+        let v = table(b"OS/2")
+            .and_then(|os2| signed(data, os2 + typographic))
+            .filter(|v| *v != 0);
+        let v = match v {
+            Some(v) => v,
+            None => signed(data, hhea + at)?,
+        };
         set(&mut font, hhea + at, trunc(v))?;
     }
     let v = unsigned(data, hhea + 10)?;

@@ -78,6 +78,9 @@ pub struct Parse {
     /// hold references, with these substituted (Asciidoctor substitutes them before it parses
     /// the list).
     pub reference_values: HashMap<usize, String>,
+    /// The substitutions of the values set by `pass:subs[content]`, by the offset of the
+    /// references to them: in [`Self::reference_values`] their content is as written.
+    pub reference_markup: HashMap<usize, inline::Subs>,
     /// The value each attribute entry sets, by the offset of the entry, as Asciidoctor stores
     /// it: special characters escaped and attribute references substituted, or the content of
     /// `pass:[...]` (`None`: it unsets).
@@ -204,6 +207,7 @@ fn parse_expanded(
         attributes,
         section_levels: HashMap::new(),
         reference_values: HashMap::new(),
+        reference_markup: HashMap::new(),
         entry_values: HashMap::new(),
         stored_values: HashMap::new(),
         tables: HashMap::new(),
@@ -231,6 +235,7 @@ fn parse_expanded(
     diagnostics.extend(p.diagnostics);
     let section_levels = p.section_levels;
     let reference_values = p.reference_values;
+    let reference_markup = p.reference_markup;
     let entry_values = p.entry_values;
     Parse {
         green,
@@ -238,6 +243,7 @@ fn parse_expanded(
         doctype,
         section_levels,
         reference_values,
+        reference_markup,
         entry_values,
         authors,
         tables: p.tables,
@@ -281,13 +287,15 @@ pub(crate) fn parse_inline_on(
 ) -> Parse {
     let mut sink = Sink::new(src, []);
     let mut reference_values = HashMap::new();
+    let mut reference_markup = HashMap::new();
     sink.start(INLINE_ROOT, 0);
     if !src.is_empty() {
         emit_inline_content(
             &mut sink,
             &[(0, src)],
-            &mut |body| attributes.resolve_reference(body),
+            attributes,
             &mut reference_values,
+            &mut reference_markup,
             context,
         );
     }
@@ -298,6 +306,7 @@ pub(crate) fn parse_inline_on(
         doctype: "article".to_owned(),
         section_levels: HashMap::new(),
         reference_values,
+        reference_markup,
         entry_values: HashMap::new(),
         authors: Vec::new(),
         tables: HashMap::new(),
@@ -396,6 +405,8 @@ struct Parser<'s> {
     section_levels: HashMap<usize, usize>,
     /// See [`Parse::reference_values`].
     reference_values: HashMap<usize, String>,
+    /// See [`Parse::reference_markup`].
+    reference_markup: HashMap<usize, inline::Subs>,
     /// See [`Parse::entry_values`].
     entry_values: HashMap<usize, Option<String>>,
     /// The values attribute entries set, as Asciidoctor stores them (special characters
@@ -707,8 +718,9 @@ impl<'s> Parser<'s> {
         emit_inline_content(
             &mut self.sink,
             segments,
-            &mut |body| attributes.resolve_reference(body),
+            attributes,
             &mut self.reference_values,
+            &mut self.reference_markup,
             context,
         );
     }
@@ -773,17 +785,7 @@ impl<'s> Parser<'s> {
     /// references the special characters escaped are applied (the others give HTML in
     /// Asciidoctor).
     fn attribute_value_subs(&self, value: &str) -> String {
-        let pass = value.strip_prefix("pass:").and_then(|rest| {
-            let open = rest.find('[')?;
-            let spec = &rest[..open];
-            let valid = spec.is_empty()
-                || (spec.starts_with(|c: char| c.is_ascii_lowercase())
-                    && spec.split(',').all(|k| {
-                        !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '-')
-                    }));
-            (valid && rest.ends_with(']')).then(|| (spec, &rest[open + 1..rest.len() - 1]))
-        });
-        let Some((spec, content)) = pass else {
+        let Some((spec, content)) = pass_value(value) else {
             return self.attributes.substitute(value);
         };
         if spec.is_empty() {
@@ -897,6 +899,13 @@ impl<'s> Parser<'s> {
         };
         if set {
             self.timeline.record(l.offset, name, value.as_deref());
+            if e.bang.is_none()
+                && let Some((spec, _)) = pass_value(&joined)
+            {
+                let subs = inline::Subs::resolve_inline(spec);
+                self.attributes.set_markup(name, subs);
+                self.timeline.record_markup(l.offset, subs);
+            }
             match &stored {
                 Some(v) => self.stored_values.insert(name.to_lowercase(), v.clone()),
                 None => self.stored_values.remove(&name.to_lowercase()),
@@ -2501,19 +2510,45 @@ impl<'s> Parser<'s> {
 /// Emits inline content made of line segments `(source offset, text)`, joined by line
 /// terminators, as an `INLINES` node. `resolve` gives the value of an attribute reference
 /// from what is between its braces; the values go in `values`, by source offset.
+/// The substitutions and content of an attribute value `pass:subs[content]`
+/// (`AttributeEntryPassMacroRx`).
+fn pass_value(value: &str) -> Option<(&str, &str)> {
+    let rest = value.strip_prefix("pass:")?;
+    let open = rest.find('[')?;
+    let spec = &rest[..open];
+    let valid = spec.is_empty()
+        || (spec.starts_with(|c: char| c.is_ascii_lowercase())
+            && spec
+                .split(',')
+                .all(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '-')));
+    (valid && rest.ends_with(']')).then(|| (spec, &rest[open + 1..rest.len() - 1]))
+}
+
 fn emit_inline_content(
     sink: &mut Sink<'_>,
     segments: &[(usize, &str)],
-    resolve: &mut dyn FnMut(&str) -> Option<String>,
+    attributes: &mut Attributes,
     values: &mut HashMap<usize, String>,
+    markup: &mut HashMap<usize, inline::Subs>,
     context: inline::Context,
 ) {
     let map = TextMap::new(segments);
     if map.text.is_empty() {
         return;
     }
-    let parsed = inline::parse(&map.text, resolve, context);
+    let parsed = inline::parse(
+        &map.text,
+        &mut |body| attributes.resolve_reference(body),
+        context,
+    );
     for (offset, value) in parsed.values {
+        if let Some((name, _)) = map.text[offset..]
+            .strip_prefix('{')
+            .and_then(|r| r.split_once('}'))
+            && let Some(subs) = attributes.markup(name)
+        {
+            markup.insert(map.to_source(offset), subs);
+        }
         values.insert(map.to_source(offset), value);
     }
     sink.start(INLINES, map.to_source(0));

@@ -1,9 +1,9 @@
-// differs: icons of the fi and mdi sets, and image icons, are not drawn (fa icons are).
+// works: icons of Font Awesome, Foundation (fi) and Material Design (mdi).
 = Icons
 :icons: font
 
-* icon:heart[] Font Awesome works.
-* icon:fi-heart[] Foundation icons don't.
-* icon:mdi-heart[] Material Design icons don't.
+* icon:heart[] Font Awesome.
+* icon:fi-heart[] Foundation icons.
+* icon:mdi-heart[] Material Design icons.
 
 TIP: Admonition icons come from Font Awesome.

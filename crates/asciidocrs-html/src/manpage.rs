@@ -413,9 +413,14 @@ impl<'p> ManPage<'p> {
 
     fn attribution(&self, block: &Block) -> Option<String> {
         let m = &block.metadata;
-        let citetitle = m.attr("citetitle").map(|c| format!("{c} "));
-        m.attr("attribution")
-            .map(|a| format!("{}\\(em {a}", citetitle.unwrap_or_default()))
+        // as stored: with its substitutions, or as written (Ruby leaves the marks of the
+        // formatting in the line, `<\fB>`: broken troff)
+        let value = |name: &str| match m.inline(name) {
+            Some(inlines) => Some(manify(&self.inlines(inlines), Space::Collapse)),
+            None => m.attr(name).map(str::to_owned),
+        };
+        let citetitle = value("citetitle").map(|c| format!("{c} "));
+        value("attribution").map(|a| format!("{}\\(em {a}", citetitle.unwrap_or_default()))
     }
 
     fn quote(&self, block: &Block) -> String {

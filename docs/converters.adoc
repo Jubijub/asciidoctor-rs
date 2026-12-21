@@ -100,11 +100,11 @@ stylesheet (giallo can) rather than inline styles?
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
 `.adoc` of the sibling clones with both and compares the output: 908 of 915 identical embedded,
 908 of 915 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
-(as strings, from `../asciidoctor/test`): 1868 of 1889 identical embedded. (Until 2026-12-21 the
+(as strings, from `../asciidoctor/test`): 1873 of 1889 identical embedded. (Until 2026-12-21 the
 extraction kept only the first line of most multi-line inputs; the whole inputs gave 1732, and
-the fixes of that day the rest.) Of the 21 left, 7 are the comparison's: two inputs on one
+the fixes of that day the rest.) Of the 16 left, 7 are the comparison's: two inputs on one
 source line share a label, two XPath expressions are taken for inputs, two need options the
-tests pass to the API, one makes Ruby fail; the 14 others are listed below. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+tests pass to the API, one makes Ruby fail; the 9 others are listed below. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
@@ -133,6 +133,11 @@ A title is converted once, as Ruby keeps `@converted_title`: one converted by th
 (for a generated id, or as the text of a cross reference in such a title) sees only the
 references registered before it, and keeps that text (`[forward]`) in the output.
 
+The value of an attribute set by `pass:subs[content]` stays as written in the attributes; the
+references to it get these substitutions in the model (`Parse::reference_markup`), then those
+after the references, so `pass:[<u>x</u>]` gives HTML and `pass:q[_x_]` emphasis, as the HTML
+Ruby stores does.
+
 Not yet:
 
 * docinfo processor extensions (Asciidoctor's extension API is out of scope);
@@ -144,9 +149,8 @@ Not yet:
 ** `doctime-localtime.adoc` when the two conversions run in different seconds;
 ** an `encoding` of an include other than UTF-8 and ISO-8859-1;
 * from Asciidoctor's test suite (`--tests`, `target/compare-html/tests-embedded.json`):
-** an attribute value with substitutions of its own (`:name: pass:q[_big_]`): Ruby applies
-   them to the value, and the reference inserts the result (4 inputs);
-** macros in `attribution` and `citetitle` (a link: 2 inputs);
+** a reference, in the value of an attribute, to one set by `pass:q[...]`
+   (`:bigfoot: {big}foot`): its text goes in without the markup;
 ** an explicit substitution order that puts `attributes` before `specialcharacters`
    (`subs="attributes+,-verbatim,+specialcharacters"`): the tree substitutes in Ruby's
    default order;
@@ -425,12 +429,14 @@ both: 209 of 209 identical (one more input, an empty table, makes Asciidoctor fa
    references are at 0.583 of the size, raised by 0.85 of their ascender or lowered by their
    descender (Prawn's `Fragment#y_offset`). The footnotes end the document at the bottom of
    its last page (`footnotes_margin_top: auto`), each a bold `n.` and its text.
-** Icons (`:icons: font`): the Font Awesome fonts prawn-icon has (`fas`, `far`, `fab`) are
-   embedded (`icons.rs`). An admonition shows its icon (`admonition_icon_<type>`, else
+** Icons (`:icons: font`): the fonts prawn-icon has of Font Awesome (`fas`, `far`,
+   `fab`), Foundation (`fi`) and Material Design (`mdi`) are embedded (`icons.rs`). An admonition shows its icon (`admonition_icon_<type>`, else
    asciidoctor-pdf's `AdmonitionIcons`) in a column `size` wide (36), at `scale` of it (2/3),
    centred (`fit_icon_to_bounds`); an `icon:` macro is its character in the font of its set
-   (`name@set`, `set`, `icon-set`, Font Awesome 4 names through prawn-icon's shims), `lg` or
-   `Nx` larger, else `[alt]`. A line's leading is the block's, whatever the sizes on it.
+   (`name@set`, `set`, `icon-set`, Font Awesome 4 names through asciidoctor-pdf's
+   `fa-legacy-mapping.yml`), `lg` or `Nx` larger, else `[alt]`. Under other `icons`, both are
+   images of `iconsdir` (a missing one gives the label, or `[name]`); not the theme's
+   `admonition_icon_<type>_image`. A line's leading is the block's, whatever the sizes on it.
 ** A section title with the `separator` (or `title-separator`) and a space in it is split
    into the title and, on a line of its own, a subtitle in the `role_subtitle` style.
 ** A line that ends with a hard break has the base font's metrics too (Prawn's `\n` is a
@@ -646,9 +652,8 @@ both: 209 of 209 identical (one more input, an empty table, makes Asciidoctor fa
   cell's font in Ruby, of the code font here (the 1 to 5 pt offsets of a few documents);
   the text of a theme on the base theme (no `extends`: `Helvetica`) is measured with Noto
   Sans, not Helvetica's metrics, so its lines are as wide as Ruby's only by chance;
-  inline images (shown as their alt text); icons of the `fi` and `mdi` sets and image icons;
-  the
-  character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
+  the lines with an enlarged `fi` or `mdi` icon (1 to 2 pt lower: Prawn leaves the icon
+  font's line gap out of a first line); the character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
   draws a `.notdef` box, as here; krilla maps that glyph to one character per font and puts
   the others in `/ActualText` spans, which pdf-reader doesn't read, so the comparison leaves
   out the characters the two default text fonts don't both have).
@@ -690,8 +695,7 @@ both: 209 of 209 identical (one more input, an empty table, makes Asciidoctor fa
   (base64). Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Edge cases not covered: remote images (`allow-uri-read`), icons of the `fi` and `mdi`
-  sets, orphans and widows, PDF/A, per-side widths of a block's border (an array
+* Edge cases not covered: remote images (`allow-uri-read`), orphans and widows, PDF/A, per-side widths of a block's border (an array
   `<category>_border_width`: the first is used), PDF pages as covers, the `position` of a
   page background image.
 

@@ -448,6 +448,9 @@ struct AdmonitionIcon {
     set: &'static str,
     glyph: char,
     color: Rgb,
+    /// An image icon (`:icons:` other than `font`, or an `icon` of the block's own) in place of
+    /// the character: its data, and its height for a width of 1.
+    image: Option<(Rc<Vec<u8>>, f32)>,
     width: f32,
     size: f32,
 }
@@ -2958,7 +2961,29 @@ impl Layout<'_> {
             self.bottom()
         };
         let mut label_ops = crate::page::Pages::new(self.pages.width, self.pages.height);
-        if let Some(icon) = &icon {
+        if let Some((AdmonitionIcon { size, .. }, (data, ratio))) =
+            icon.as_ref().and_then(|i| Some((i, i.image.as_ref()?)))
+        {
+            // as wide as the icon, no higher than the block, centred on it
+            let label_height = first_bottom - start.y;
+            let (mut w, mut h) = (*size, size * ratio);
+            if h > label_height {
+                w *= label_height / h;
+                h = label_height;
+            }
+            let left = match label_base.align {
+                Alignment::Left => 0.0,
+                Alignment::Right => label_width - w,
+                _ => (label_width - w) / 2.0,
+            };
+            label_ops.push(Op::Image {
+                x: label_x + left,
+                y: start.y + (label_height - h) / 2.0,
+                w,
+                h,
+                data: data.clone(),
+            });
+        } else if let Some(icon) = &icon {
             // `fit_icon_to_bounds`: no larger than the block, and smaller when the font is
             // taller than its size; then centred
             let label_height = first_bottom - start.y;
@@ -3036,9 +3061,13 @@ impl Layout<'_> {
     /// `admonition_icon_<type>` (`name`, `stroke_color`, `size`, `scale`) over asciidoctor-pdf's
     /// `AdmonitionIcons`. `None` without font icons, or with an `icon` of the block's own.
     fn admonition_icon(&self, block: &Block, name: &str) -> Option<AdmonitionIcon> {
-        if self.attr_here("icons") != Some("font") || block.metadata.attr("icon").is_some() {
-            return None;
-        }
+        let icons = self.attr_here("icons")?;
+        let own = block.metadata.attr("icon");
+        let image = if icons != "font" || own.is_some() {
+            Some(self.admonition_image(own, name)?)
+        } else {
+            None
+        };
         let (default, color) = match name {
             "caution" => ("fas-fire", [0xBF, 0x34, 0x00]),
             "important" => ("fas-exclamation-circle", [0xBF, 0x00, 0x00]),
@@ -3063,15 +3092,67 @@ impl Layout<'_> {
             Some(Value::Color(c)) => to_rgb(c).unwrap_or(color),
             _ => color,
         };
-        let width = get("size").and_then(Value::as_f64).unwrap_or(36.0) as f32;
+        let size = if image.is_some() { "width" } else { "size" };
+        let width = get(size).and_then(Value::as_f64).unwrap_or(36.0) as f32;
         let scale = get("scale").and_then(Value::as_f64).unwrap_or(2.0 / 3.0) as f32;
         Some(AdmonitionIcon {
             set,
             glyph,
             color,
+            image,
             width,
             size: width * scale,
         })
+    }
+
+    /// The image of an admonition's icon (`get_icon_image_path`): the block's own (`own`), or
+    /// the one of its type, in `iconsdir`; and its height for a width of 1. `None` with a
+    /// warning when it can't be read: the label is shown.
+    fn admonition_image(&self, own: Option<&str>, name: &str) -> Option<(Rc<Vec<u8>>, f32)> {
+        let target = match own {
+            Some(own) if std::path::Path::new(own).extension().is_some() => own.to_owned(),
+            own => self.icon_target(own.unwrap_or(name)),
+        };
+        let size = |data: &[u8]| {
+            if crate::page::is_svg(data) {
+                crate::page::svg_size(data, (self.width, self.bottom()), None)
+                    .map(|(w, h, _)| (w, h))
+            } else {
+                crate::page::image_size(data).map(|(w, h)| (w as f32, h as f32))
+            }
+        };
+        let found = self
+            .read_image(&target, Some(&self.icons_dir()))
+            .and_then(|data| {
+                let (w, h) = size(&data)?;
+                (w > 0.0).then(|| (Rc::new(data), h / w))
+            });
+        if found.is_none() {
+            let what = match own {
+                Some(_) => String::new(),
+                None => format!(" for {}", name.to_uppercase()),
+            };
+            eprintln!(
+                "asciidocrs-pdf: WARNING: admonition icon image{what} not found or not readable: {target}"
+            );
+        }
+        found
+    }
+
+    /// The file of an image icon: its name with `icontype` (`png`).
+    fn icon_target(&self, name: &str) -> String {
+        format!("{name}.{}", self.doc_attr("icontype").unwrap_or("png"))
+    }
+
+    /// `iconsdir`, by default `icons` in `imagesdir`.
+    fn icons_dir(&self) -> String {
+        match self.doc_attr("iconsdir") {
+            Some(dir) => dir.to_owned(),
+            None => match self.doc_attr("imagesdir").unwrap_or_default() {
+                "" => "./images/icons".to_owned(),
+                dir => format!("{dir}/icons"),
+            },
+        }
     }
 
     /// `convert_pass`: the content as it is, in the code font and the base font's colour,
@@ -5440,8 +5521,22 @@ impl Layout<'_> {
                         }
                         rich.push(&glyph.to_string(), Some(s));
                     }
+                    // an image icon, as high as its line (`fit="line"`)
                     None if icons.is_some() && icons != Some("font") => {
-                        rich.push(&format!("[{target}]"), styled(style));
+                        let mut fit = std::collections::BTreeMap::new();
+                        fit.insert("fit".to_owned(), "line".to_owned());
+                        fit.insert("imagesdir".to_owned(), self.icons_dir());
+                        let file = self.icon_target(target);
+                        match self.inline_image(&file, &fit, style, base) {
+                            Some(image) => {
+                                let mut s = style.clone();
+                                s.size = Some(image.1);
+                                s.spacing = Some(image.2);
+                                s.image = Some(Rc::new(image.0));
+                                rich.push(IMAGE_PLACEHOLDER, Some(s));
+                            }
+                            None => rich.push(&format!("[{target}]"), styled(style)),
+                        }
                     }
                     None => {
                         rich.push("[", styled(style));

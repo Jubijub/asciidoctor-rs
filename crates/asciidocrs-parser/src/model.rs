@@ -360,6 +360,7 @@ pub fn document(parse: &crate::Parse) -> Document {
         manpage: parse.doctype == "manpage",
         section_levels: parse.section_levels.clone(),
         reference_values: parse.reference_values.clone(),
+        reference_markup: parse.reference_markup.clone(),
         entry_values: parse.entry_values.clone(),
         footnotes: Default::default(),
         callouts: Default::default(),
@@ -382,6 +383,7 @@ pub fn inlines(parse: &crate::Parse) -> Vec<Inline> {
         manpage: false,
         section_levels: Default::default(),
         reference_values: parse.reference_values.clone(),
+        reference_markup: parse.reference_markup.clone(),
         entry_values: Default::default(),
         footnotes: Default::default(),
         callouts: Default::default(),
@@ -723,6 +725,8 @@ struct Lowering<'s> {
     section_levels: HashMap<usize, usize>,
     /// `Parse::reference_values`.
     reference_values: HashMap<usize, String>,
+    /// `Parse::reference_markup`.
+    reference_markup: HashMap<usize, crate::inline::Subs>,
     /// `Parse::entry_values`.
     entry_values: HashMap<usize, Option<String>>,
     /// The text of each footnote with an id, for the footnotes that refer to it.
@@ -1455,6 +1459,14 @@ impl Lowering<'_> {
         };
         if let Some(attribution) = attribution {
             let (who, title) = attribution.parts();
+            // the line gets the normal substitutions, then is split (`block.apply_subs`)
+            if let Some(inlines) = attribution.inlines() {
+                let (who, title) = split_attribution(self.inlines(&inlines.inlines()));
+                metadata.substituted.insert("attribution".into(), who);
+                if let Some(title) = title {
+                    metadata.substituted.insert("citetitle".into(), title);
+                }
+            }
             metadata.attributes.insert("attribution".into(), who);
             if let Some(title) = title {
                 metadata.attributes.insert("citetitle".into(), title);
@@ -1733,6 +1745,7 @@ impl Lowering<'_> {
             manpage: self.manpage,
             section_levels: Default::default(),
             reference_values: parse.reference_values.clone(),
+            reference_markup: parse.reference_markup.clone(),
             entry_values: Default::default(),
             footnotes: Default::default(),
             callouts: Default::default(),
@@ -1979,7 +1992,10 @@ impl Lowering<'_> {
                     if let Some(raw) = raw {
                         value = raw.to_string();
                     }
-                    if replace && let Some(values) = self.value_macros(token, &value) {
+                    let nodes = self
+                        .value_markup(token, &value, replace)
+                        .or_else(|| replace.then(|| self.value_macros(token, &value))?);
+                    if let Some(values) = nodes {
                         if let Some(r) = run.take() {
                             self.push_run(&mut out, r, Edge::Tag);
                         }
@@ -2328,6 +2344,41 @@ impl Lowering<'_> {
         Some(self.parsed_inlines(&parse, token_loc(token)))
     }
 
+    /// The inlines of the value of an attribute set by `pass:subs[content]`: Asciidoctor
+    /// stores it with these substitutions applied, and a reference inserts the result, which
+    /// then gets those after the references (macros, replacements). `None` when that makes no
+    /// difference to its text.
+    fn value_markup(&self, token: &SyntaxToken, value: &str, replace: bool) -> Option<Vec<Inline>> {
+        let subs = *self.reference_markup.get(&start_of(token))?;
+        let is_set = |name: &str| {
+            self.attributes
+                .is_some_and(|a| a.get(name, start_of(token)).is_some())
+        };
+        let context = crate::inline::Context {
+            // the passthroughs are taken out only with the macros (`apply_subs`)
+            value: !subs.macros,
+            subs: crate::inline::Subs {
+                attributes: false,
+                replacements: subs.replacements || replace,
+                macros: true,
+                ..subs
+            },
+            experimental: is_set("experimental"),
+            compat: is_set("compat-mode"),
+            ..Default::default()
+        };
+        let parse = crate::parser::parse_inline_in(value, context);
+        let mut inlines = self.parsed_inlines(&parse, token_loc(token));
+        let text_only = inlines.iter().all(|i| matches!(i, Inline::Text { .. }));
+        if text_only && (subs.specialchars || !value.contains(['<', '>', '&'])) {
+            return None;
+        }
+        if !subs.specialchars {
+            mark_raw(&mut inlines);
+        }
+        Some(inlines)
+    }
+
     /// The inlines of a section title or document title; with `anchored` (the block has no
     /// id of its own), without the inline anchor ending it, which gives the id, and the space
     /// before it (`Parser.parse_section_title`).
@@ -2405,6 +2456,7 @@ impl Lowering<'_> {
             manpage: self.manpage,
             section_levels: Default::default(),
             reference_values: parse.reference_values.clone(),
+            reference_markup: parse.reference_markup.clone(),
             entry_values: Default::default(),
             footnotes: RefCell::new(self.footnotes.take()),
             callouts: Default::default(),
@@ -2783,6 +2835,39 @@ fn split_callouts(
         }
     }
     out
+}
+
+/// The inlines of an attribution line, split at the first `, ` of its text: who, and the cited
+/// title.
+fn split_attribution(mut inlines: Vec<Inline>) -> (Vec<Inline>, Option<Vec<Inline>>) {
+    let found = inlines.iter().enumerate().find_map(|(k, i)| match i {
+        Inline::Text { value, .. } => value.find(", ").map(|at| (k, at)),
+        _ => None,
+    });
+    let Some((k, at)) = found else {
+        return (inlines, None);
+    };
+    let mut rest = inlines.split_off(k + 1);
+    if let Some(Inline::Text {
+        value,
+        raw,
+        location,
+    }) = inlines.last_mut()
+    {
+        let after = value.split_off(at)[2..].to_owned();
+        let title = Inline::Text {
+            value: after.clone(),
+            raw: *raw,
+            location: *location,
+        };
+        if value.is_empty() {
+            inlines.pop();
+        }
+        if !after.is_empty() {
+            rest.insert(0, title);
+        }
+    }
+    (inlines, Some(rest))
 }
 
 /// Marks the text of `values` (and of the nodes in them) raw.

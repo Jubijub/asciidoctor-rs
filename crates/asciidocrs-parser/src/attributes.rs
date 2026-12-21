@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::inline::Subs;
+
 /// The name of an attribute as an entry sets it (`sanitize_attribute_name`): its word
 /// characters and hyphens, in lower case (`:man manual:` sets `manmanual`).
 pub fn sanitize_name(name: &str) -> String {
@@ -112,6 +114,10 @@ pub struct Attributes {
     locked: BTreeSet<String>,
     /// The counters (`{counter:name}`), which a locked attribute doesn't hold.
     counters: BTreeMap<String, String>,
+    /// The substitutions of the values set by `pass:subs[content]`: Asciidoctor stores their
+    /// HTML, so a reference gives that rather than text. Here the value stays as written, and
+    /// the references to it get these substitutions ([`Self::markup`]).
+    markup: BTreeMap<String, Subs>,
 }
 
 impl Attributes {
@@ -267,6 +273,16 @@ impl Attributes {
         self.values.get(name).map(String::as_str)
     }
 
+    /// The substitutions the value of the attribute was set with, by `pass:subs[content]`.
+    pub fn markup(&self, name: &str) -> Option<Subs> {
+        self.markup.get(&name.to_lowercase()).copied()
+    }
+
+    /// Records the substitutions of a value just set (see [`Self::markup`]).
+    pub(crate) fn set_markup(&mut self, name: &str, subs: Subs) {
+        self.markup.insert(stored_name(name), subs);
+    }
+
     pub fn is_set(&self, name: &str) -> bool {
         self.values.contains_key(name)
     }
@@ -284,6 +300,7 @@ impl Attributes {
         if self.locked.contains(&name) {
             return false;
         }
+        self.markup.remove(&name);
         if name == "showtitle" && !self.locked.contains("notitle") {
             match value {
                 Some(_) => self.values.remove("notitle"),
@@ -521,6 +538,9 @@ pub struct AttributeTimeline {
     initial: Attributes,
     /// What each attribute entry that took effect sets (`None`: unsets), by its offset.
     changes: Vec<(usize, String, Option<String>)>,
+    /// The substitutions of the values set by `pass:subs[content]`, by the offset of their
+    /// entry ([`Attributes::markup`]).
+    markup: BTreeMap<usize, Subs>,
 }
 
 impl AttributeTimeline {
@@ -528,7 +548,13 @@ impl AttributeTimeline {
         Self {
             initial,
             changes: Vec::new(),
+            markup: BTreeMap::new(),
         }
+    }
+
+    /// Records the substitutions of the value the entry at `offset` sets.
+    pub(crate) fn record_markup(&mut self, offset: usize, subs: Subs) {
+        self.markup.insert(offset, subs);
     }
 
     /// Records the change an attribute entry at `offset` makes; entries come in order.
@@ -560,7 +586,11 @@ impl AttributeTimeline {
     pub fn at(&self, offset: usize) -> Attributes {
         let mut attributes = self.initial.clone();
         let end = self.changes.partition_point(|(o, _, _)| *o < offset);
-        for (_, name, value) in &self.changes[..end] {
+        for (offset, name, value) in &self.changes[..end] {
+            attributes.markup.remove(name);
+            if let Some(subs) = self.markup.get(offset) {
+                attributes.markup.insert(name.clone(), *subs);
+            }
             match value {
                 Some(v) => {
                     attributes.values.insert(name.clone(), v.clone());

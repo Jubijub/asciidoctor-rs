@@ -1,4 +1,5 @@
-// differs: an attribute value with substitutions of its own. Ruby applies them to the value (pass:q makes _big_ emphasis); the reference here inserts the text.
+// works: attribute values with substitutions of their own: emphasis with pass:q, raw HTML with pass:[].
 :big: pass:q[_big_]
+:under: pass:[<u>underlined</u>]
 
-A {big} deal.
+A {big}, {under} deal.
