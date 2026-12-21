@@ -217,9 +217,12 @@ module AsciidocTck
       # A block whose first line comes from an include (a delimited block around an include
       # directive) gets the line before the first line of the included file: it starts on the
       # line before the include directive in the document.
-      if lineno < 1 && (path = node.source_location.path) &&
-          (idx = @source_lines.index {|l| (l.start_with? 'include::') && ((@doc.sub_attributes l).include? path) })
-        return @source_lines[idx - 1] if idx > 0
+      # With a tag= or lines= include, the lines are numbered from the first one selected, so a
+      # verbatim block (whose content holds no other block) from an included file starts there
+      # too when a delimiter comes right before the include directive.
+      if (path = node.source_location&.path) && (lineno < 1 || ([:listing, :literal, :pass].include? node.context)) &&
+          (idx = @source_lines.index {|l| (l.start_with? 'include::') && ((@doc.sub_attributes l).include? path) }) && idx > 0
+        return @source_lines[idx - 1] if lineno < 1 || DELIMITER_RX.match?(@source_lines[idx - 1].rstrip)
       end
       lines = lines_of node
       idx = lineno - 1

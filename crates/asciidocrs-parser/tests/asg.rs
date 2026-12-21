@@ -1132,3 +1132,67 @@ fn attribute_lines_see_the_entries_above_them() {
     let doc = full("----\nx\n----\n:m: +quotes\n\n[subs=\"{m}\"]\n----\n*b*\n----\n");
     assert_eq!(doc["blocks"][1]["inlines"][0]["variant"], json!("strong"));
 }
+
+#[test]
+fn a_list_continuation_ends_a_paragraph_outside_lists_too() {
+    // `read_paragraph_lines` breaks at `+`, which is then a paragraph of its own
+    assert_eq!(skeleton("normal text\n+\n"), json!([para(), para()]));
+}
+
+#[test]
+fn directives_in_comments_are_not_processed() {
+    // a comment block or paragraph is read with `skip_processing`
+    assert_eq!(
+        skeleton(".title\n////\nifdef::asciidoctor[////]\n////\nshown\n"),
+        json!([para()])
+    );
+    assert_eq!(
+        skeleton("[comment]\nfirst\nifdef::asciidoctor[////]\n\nshown\n"),
+        json!([para()])
+    );
+}
+
+#[test]
+fn conditionals_as_asciidoctor_reads_them() {
+    // text in an endif closes nothing
+    assert_eq!(skeleton("ifdef::x[]\na\nendif::x[t]\nb\n"), json!([]));
+    // a malformed directive while skipping opens nothing
+    assert_eq!(
+        skeleton("ifdef::x[]\na\nifdef::[]\nb\nendif::[]\nc\n"),
+        json!([para()])
+    );
+    // a missing attribute is dropped from an ifeval expression
+    assert_eq!(
+        skeleton("ifeval::['{foo}' == '']\na\nendif::[]\n"),
+        json!([para()])
+    );
+    assert_eq!(skeleton("ifeval::[{foo} == 0]\na\nendif::[]\n"), json!([]));
+    // a comparison Ruby can't make skips the content
+    assert_eq!(skeleton("ifeval::[2.1 > true]\na\nendif::[]\n"), json!([]));
+}
+
+#[test]
+fn discrete_headings() {
+    // setext, with a directive between the title and its underline
+    assert_eq!(
+        skeleton("[discrete]\nTitle\nifdef::asciidoctor[]\n-----\nendif::[]\n"),
+        json!([{ "name": "heading", "level": 1 }])
+    );
+    // leveloffset applies
+    assert_eq!(
+        skeleton(":leveloffset: 1\n\n[float]\n= Title\n"),
+        json!([{ "name": "heading", "level": 1 }])
+    );
+}
+
+#[test]
+fn a_block_macro_whose_target_drops_its_line_is_dropped() {
+    assert_eq!(
+        skeleton(":attribute-missing: drop-line\n\nimage::{bogus}[]\n"),
+        json!([])
+    );
+    assert_eq!(
+        skeleton(":attribute-missing: drop-line\n\nimage::{empty}[]\n"),
+        json!([{ "name": "image", "form": "macro" }])
+    );
+}

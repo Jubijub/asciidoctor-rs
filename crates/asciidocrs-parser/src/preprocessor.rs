@@ -79,9 +79,80 @@ pub struct Preprocessed<'s> {
 }
 
 struct Frame {
+    /// The directive as Asciidoctor names it in messages: `ifdef::x[]`, `ifeval::[expr]`.
+    directive: String,
     target: String,
     /// Whether lines are skipped while this frame is open (including because of an outer frame).
     skipping: bool,
+}
+
+/// What the preprocessor must know of the block structure. Asciidoctor preprocesses lines
+/// as the parser reads them, and reads those of a comment block or paragraph without
+/// processing them (`skip_processing`): their directives and includes stay text. A `////`
+/// in a verbatim block or a table is content, so those are followed too.
+#[derive(Default)]
+struct Blocks<'s> {
+    /// The closing delimiter of the verbatim block, table or comment block lines are in.
+    open: Option<(&'s str, bool)>,
+    /// Whether the lines are those of a comment paragraph (`[comment]`), up to a blank line.
+    comment_paragraph: bool,
+    /// Whether a block attribute line with the `comment` style comes before the next block.
+    comment_style: bool,
+    /// The last line of content, for setext section titles (whose underline is no
+    /// delimiter): directive lines don't come between them.
+    previous: &'s str,
+}
+
+impl<'s> Blocks<'s> {
+    /// Whether the line is read without being processed (in a comment block or paragraph).
+    fn unprocessed(&self) -> bool {
+        self.comment_paragraph || self.open.is_some_and(|(_, comment)| comment)
+    }
+
+    /// Follows a line of content (one that is no directive).
+    fn line(&mut self, text: &'s str) {
+        let previous = std::mem::replace(&mut self.previous, text);
+        if let Some((closing, _)) = self.open {
+            if text == closing {
+                self.open = None;
+            }
+            return;
+        }
+        if self.comment_paragraph {
+            // `read_lines_until break_on_blank_lines, break_on_list_continuation`
+            self.comment_paragraph = !(text.is_empty() || lines::is_list_continuation(text));
+            return;
+        }
+        if text.is_empty() || lines::block_title(text).is_some() {
+            return;
+        }
+        if lines::is_block_attribute_line(text) {
+            let style = text[1..text.len() - 1]
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim();
+            self.comment_style |= style == "comment";
+            return;
+        }
+        let comment_style = std::mem::take(&mut self.comment_style);
+        let setext = !previous.is_empty() && lines::setext_title(previous, text).is_some();
+        match lines::delimiter(text).filter(|_| !setext).map(|d| d.kind) {
+            Some(lines::DelimiterKind::Comment) => self.open = Some((text, true)),
+            Some(lines::DelimiterKind::Open | lines::DelimiterKind::TildeOpen) if comment_style => {
+                self.open = Some((text, true));
+            }
+            Some(
+                lines::DelimiterKind::Listing
+                | lines::DelimiterKind::Literal
+                | lines::DelimiterKind::Pass
+                | lines::DelimiterKind::Table,
+            ) => self.open = Some((text, false)),
+            Some(lines::DelimiterKind::Fenced) => self.open = Some(("```", false)),
+            Some(_) => {}
+            None => self.comment_paragraph = comment_style,
+        }
+    }
 }
 
 /// A conditional directive line (`ConditionalDirectiveRx`).
@@ -91,6 +162,17 @@ struct Directive<'s> {
     target: &'s str,
     /// The text between the brackets, with its range in the line.
     text: Option<(&'s str, Range<usize>)>,
+}
+
+impl Directive<'_> {
+    /// How Asciidoctor names an open conditional: `ifdef::x[]` (its target in lower case,
+    /// without the text) or `ifeval::[expr]`.
+    fn display(&self) -> String {
+        match self.name {
+            "ifeval" => format!("ifeval::[{}]", self.text.as_ref().map_or("", |(t, _)| t)),
+            name => format!("{name}::{}[]", self.target.to_lowercase()),
+        }
+    }
 }
 
 /// `ConditionalDirectiveRx = /^(\\)?(ifdef|ifndef|ifeval|endif)::(\S*?(?:([,+])\S*?)?)\[(.+)?\]$/`
@@ -152,6 +234,7 @@ pub(crate) fn run<'s>(
         ..Default::default()
     };
     let mut stack: Vec<Frame> = Vec::new();
+    let mut blocks = Blocks::default();
     let mut pos = 0;
     let mut lineno = 0;
     // The inclusions the current line is in, innermost last, with the line number to go
@@ -209,8 +292,12 @@ pub(crate) fn run<'s>(
         let skipping = stack.last().is_some_and(|f| f.skipping);
         let diagnostics_before = out.diagnostics.len();
 
-        if !asciidoc {
-            // The lines of a file that isn't AsciiDoc aren't preprocessed.
+        if !asciidoc || (!skipping && blocks.unprocessed()) {
+            // The lines of a file that isn't AsciiDoc, and those of a comment, aren't
+            // preprocessed.
+            if asciidoc {
+                blocks.line(text);
+            }
             push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
             pos = term_end;
             continue;
@@ -305,6 +392,7 @@ pub(crate) fn run<'s>(
                         offset: start,
                         lineno,
                     });
+                    blocks.line(&src[start..end]);
                     out.trivia.push(Trivia {
                         range: end..text_end,
                         kind: SyntaxKind::DIRECTIVE,
@@ -340,18 +428,19 @@ pub(crate) fn run<'s>(
                 }
                 out.attributes.set_from_document(name, value.as_deref());
             }
+            blocks.line(text);
             push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
         }
         pos = term_end;
     }
-    if let Some(frame) = stack.last() {
+    for frame in &stack {
         out.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             line: lineno.max(1),
             path: None,
             message: format!(
-                "unterminated preprocessor conditional directive: {}",
-                frame.target
+                "detected unterminated preprocessor conditional directive: {}",
+                frame.directive
             ),
         });
     }
@@ -409,14 +498,22 @@ fn evaluate(
     };
     if d.name == "endif" {
         match stack.last() {
+            // text in an endif is an error, and it closes nothing
+            _ if d.text.is_some() => error(format!(
+                "malformed preprocessor directive - text not permitted: endif::{}[{}]",
+                d.target,
+                d.text.as_ref().map_or("", |(t, _)| t)
+            )),
             None => error(format!(
                 "unmatched preprocessor directive: endif::{}[]",
                 d.target
             )),
-            Some(frame) if !d.target.is_empty() && frame.target != d.target => error(format!(
-                "mismatched preprocessor directive: endif::{}[], expected endif::{}[]",
-                d.target, frame.target
-            )),
+            Some(frame) if !d.target.is_empty() && frame.target != d.target.to_lowercase() => {
+                error(format!(
+                    "mismatched preprocessor directive: endif::{}[], expected endif::{}[]",
+                    d.target, frame.target
+                ))
+            }
             Some(_) => {
                 stack.pop();
             }
@@ -424,9 +521,22 @@ fn evaluate(
         return false;
     }
     if skipping {
-        if d.text.is_none() {
+        // `preprocess_conditional_directive`: while skipping, a directive opens a block if it
+        // is well formed (an ifeval with an expression; an ifdef or ifndef with a target and
+        // no text); the others are dropped
+        let opens = match d.name {
+            "ifeval" => {
+                d.target.is_empty()
+                    && d.text
+                        .as_ref()
+                        .is_some_and(|(t, _)| split_expression(t.trim()).is_some())
+            }
+            _ => !d.target.is_empty() && d.text.is_none(),
+        };
+        if opens {
             stack.push(Frame {
-                target: d.target.to_owned(),
+                directive: d.display(),
+                target: d.target.to_lowercase(),
                 skipping: true,
             });
         }
@@ -485,7 +595,8 @@ fn evaluate(
         return holds;
     }
     stack.push(Frame {
-        target: d.target.to_owned(),
+        directive: d.display(),
+        target: d.target.to_lowercase(),
         skipping: !holds,
     });
     false
@@ -500,8 +611,8 @@ enum Value {
     Nil,
 }
 
-/// `EvalExpressionRx = /^(.+?) *([=!><]=|[><]) *(.+)$/`, then `resolve_expr_val` on both sides.
-fn eval_expression(expr: &str, attrs: &Attributes) -> Option<bool> {
+/// `EvalExpressionRx = /^(.+?) *([=!><]=|[><]) *(.+)$/`: the two sides and the operator.
+fn split_expression(expr: &str) -> Option<(&str, &str, &str)> {
     let bytes = expr.as_bytes();
     let (op_start, op) = (1..bytes.len()).find_map(|i| {
         let two = expr
@@ -518,6 +629,14 @@ fn eval_expression(expr: &str, attrs: &Attributes) -> Option<bool> {
     if lhs.is_empty() || rhs.is_empty() {
         return None;
     }
+    Some((lhs, op, rhs))
+}
+
+/// The expression of an `ifeval` ([`split_expression`]), `resolve_expr_val` on both sides:
+/// whether it holds; `None` if it is no expression. A comparison Ruby can't make (`2.1 >
+/// true`, `nil < 1`) raises there, which skips the content: false.
+fn eval_expression(expr: &str, attrs: &Attributes) -> Option<bool> {
+    let (lhs, op, rhs) = split_expression(expr.trim())?;
     let (l, r) = (resolve_value(lhs, attrs), resolve_value(rhs, attrs));
     use std::cmp::Ordering;
     let ord = match (&l, &r) {
@@ -531,10 +650,10 @@ fn eval_expression(expr: &str, attrs: &Attributes) -> Option<bool> {
     Some(match op {
         "==" => ord.map_or(l == r, |o| o == Ordering::Equal),
         "!=" => ord.map_or(l != r, |o| o != Ordering::Equal),
-        "<" => ord? == Ordering::Less,
-        "<=" => ord? != Ordering::Greater,
-        ">" => ord? == Ordering::Greater,
-        _ => ord? != Ordering::Less,
+        "<" => ord.is_some_and(|o| o == Ordering::Less),
+        "<=" => ord.is_some_and(|o| o != Ordering::Greater),
+        ">" => ord.is_some_and(|o| o == Ordering::Greater),
+        _ => ord.is_some_and(|o| o != Ordering::Less),
     })
 }
 
@@ -542,17 +661,40 @@ fn resolve_value(val: &str, attrs: &Attributes) -> Value {
     let quoted = val.len() >= 2
         && ((val.starts_with('"') && val.ends_with('"'))
             || (val.starts_with('\'') && val.ends_with('\'')));
+    // the references with `attribute-missing: drop`
+    let substitute = |text: &str| {
+        attrs.substitute_by(text, &|name| {
+            Some(attrs.reference(name).unwrap_or_default().to_owned())
+        })
+    };
     if quoted {
-        return Value::Str(attrs.substitute(&val[1..val.len() - 1]));
+        return Value::Str(substitute(&val[1..val.len() - 1]));
     }
-    let val = attrs.substitute(val);
+    let val = substitute(val);
     match val.as_str() {
-        "" | "nil" => Value::Nil,
+        "" => Value::Nil,
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
-        v if v.contains('.') => v.parse().map(Value::Float).unwrap_or(Value::Float(0.0)),
+        v if v.trim_end().is_empty() => Value::Str(" ".to_owned()),
+        v if v.contains('.') => Value::Float(leading_float(v)),
         v => Value::Int(leading_int(v)),
     }
+}
+
+/// The number at the start of `v` (Ruby's `String#to_f`: `2.1.0` gives 2.1), 0 if there is
+/// none.
+fn leading_float(v: &str) -> f64 {
+    let v = v.trim_start();
+    let sign = usize::from(v.starts_with(['-', '+']));
+    let int = v[sign..].bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = sign + int;
+    if v[end..].starts_with('.') {
+        let frac = v[end + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        if frac > 0 {
+            end += 1 + frac;
+        }
+    }
+    v[..end].parse().unwrap_or(0.0)
 }
 
 /// The integer at the start of `v` (Ruby's `String#to_i`), 0 if there is none.

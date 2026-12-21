@@ -221,10 +221,13 @@ class AsgBuilder {
     // A block whose first line comes from an include (a delimited block around an include
     // directive) gets the line before the first line of the included file: it starts on the
     // line before the include directive in the document.
+    // With a tag= or lines= include, the lines are numbered from the first one selected, so a
+    // verbatim block (whose content holds no other block) from an included file starts there
+    // too when a delimiter comes right before the include directive.
     const path = node.sourceLocation?.path
-    if (lineno < 1 && path != null) {
+    if (path != null && (lineno < 1 || ['listing', 'literal', 'pass'].includes(node.context))) {
       const idx = this.sourceLines.findIndex((l) => l.startsWith('include::') && this.doc.subAttributes(l).includes(path))
-      if (idx > 0) return this.sourceLines[idx - 1]
+      if (idx > 0 && (lineno < 1 || DELIMITER_RX.test(this.sourceLines[idx - 1].trimEnd()))) return this.sourceLines[idx - 1]
     }
     const lines = this.linesOf(node)
     let idx = lineno - 1

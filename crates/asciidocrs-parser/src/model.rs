@@ -1057,7 +1057,14 @@ impl Lowering<'_> {
                     .map(|i| self.title_inlines(&i, meta.shorthand.id.is_none()))
                     .unwrap_or_default();
                 out.title = Some(title);
-                out.level = Some(h.level());
+                // the level the parser gave it, `leveloffset` applied, by its first line
+                let first_line = h
+                    .syntax()
+                    .children_with_tokens()
+                    .find(|e| matches!(e.kind(), HEADING_MARKER | INLINES))
+                    .map(|e| usize::from(e.text_range().start()));
+                let level = first_line.and_then(|o| self.section_levels.get(&o).copied());
+                out.level = Some(level.unwrap_or_else(|| h.level()));
             }
             AstBlock::Paragraph(p) => {
                 if style.as_deref() == Some("comment") {
@@ -1231,6 +1238,14 @@ impl Lowering<'_> {
                 out.name = m.name();
                 out.form = Some("macro");
                 out.target = m.target_with(&|t| self.token_text(t));
+                // a target a reference dropped the line of: no block (`Parser.next_block`)
+                if out
+                    .target
+                    .as_deref()
+                    .is_some_and(|t| t.contains(crate::attributes::DROP_LINE))
+                {
+                    return None;
+                }
             }
         }
         // an empty id is none; a section or heading without one takes that of an inline

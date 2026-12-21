@@ -375,7 +375,12 @@ fn resolve(
             p.lineno,
         )])
     };
-    let parsed = AttrList::parse(attrlist);
+    // `parse_attributes attrlist, [], sub_input: true`: the references substituted first
+    let parsed = if attrlist.contains('{') {
+        AttrList::parse(&attrs.substitute(attrlist))
+    } else {
+        AttrList::parse(attrlist)
+    };
     let optional = ["opts", "options"].iter().any(|n| {
         parsed
             .get(n)

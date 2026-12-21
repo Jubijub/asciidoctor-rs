@@ -1190,11 +1190,21 @@ impl<'s> Parser<'s> {
             // (`strict_verbatim_paragraphs`): `[source]` then `image::a.png[]` is a listing.
             self.paragraph(checkpoint, b, ctx, &meta);
         } else if let Some(t) = lines::section_title(text).filter(|_| discrete) {
+            // `[discrete]`: a heading, atx or setext, its level offset as a section's
+            self.section_levels
+                .insert(b.offset, Self::offset_level(t.level, offset));
             self.start_block(checkpoint, DISCRETE_HEADING, b);
             self.heading_tokens(b, &t);
             self.sink.finish();
             self.sink.eol();
             self.i += 1;
+        } else if let Some(level) = self.setext_at(k).filter(|_| discrete) {
+            self.section_levels
+                .insert(b.offset, Self::offset_level(level, offset));
+            self.start_block(checkpoint, DISCRETE_HEADING, b);
+            self.setext_tokens();
+            self.sink.finish();
+            self.sink.eol();
         } else if let Some(kind) = lines::break_line(text) {
             self.start_block(
                 checkpoint,
@@ -1220,6 +1230,18 @@ impl<'s> Parser<'s> {
             self.tok(MACRO_NAME, b, m.name.clone());
             if let Some(target) = m.target {
                 self.record_substituted(b, target.clone());
+                // `Parser.next_block`: a target that a reference empties by dropping its line
+                // (`attribute-missing: drop-line`) drops the block; the model sees DROP_LINE
+                let raw = &text[target.clone()];
+                if raw.contains('{')
+                    && self.reference_values.get(&(b.offset + target.start)) == Some(&String::new())
+                    && self.substitute_references(&format!("{raw} ")).0.is_empty()
+                {
+                    self.reference_values.insert(
+                        b.offset + target.start,
+                        crate::attributes::DROP_LINE.to_string(),
+                    );
+                }
                 self.tok(MACRO_TARGET, b, target);
             }
             self.record_substituted(b, m.attrlist.clone());
@@ -1551,12 +1573,14 @@ impl<'s> Parser<'s> {
     }
 
     /// Whether `text` ends a paragraph (`StartOfBlockProc`, plus `StartOfListProc` in lists).
+    /// Whether a line after the first ends a paragraph (`read_paragraph_lines`: a blank line,
+    /// a list continuation, wherever the paragraph is, and a block's start).
     fn ends_paragraph(text: &str, ctx: Ctx) -> bool {
         text.is_empty()
+            || lines::is_list_continuation(text)
             || lines::delimiter(text).is_some()
             || lines::is_block_attribute_line(text)
-            || (ctx.in_list
-                && (Self::item_trait(text).is_some() || lines::is_list_continuation(text)))
+            || (ctx.in_list && Self::item_trait(text).is_some())
     }
 
     /// Reads the lines of a paragraph starting at the current line: up to a blank line or a
