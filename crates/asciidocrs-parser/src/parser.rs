@@ -103,6 +103,17 @@ pub struct Parse {
     pub source: String,
     /// Where the pieces of `source` inserted by include directives come from.
     pub source_map: SourceMap,
+    /// How the includes were resolved, when from the file system: the documents of AsciiDoc
+    /// table cells resolve theirs the same way.
+    pub includes: Option<FsIncludes>,
+}
+
+/// The settings of includes resolved from the file system (see [`Parse::includes`]).
+#[derive(Debug, Clone)]
+pub struct FsIncludes {
+    pub loader: crate::include::FsLoader,
+    pub dir: String,
+    pub path: String,
 }
 
 impl Parse {
@@ -128,15 +139,29 @@ pub fn parse_document(src: &str, attributes: Attributes) -> Parse {
     )
 }
 
-/// Parses the document of an AsciiDoc table cell (a nested document, `Document#nested?`).
-pub(crate) fn parse_nested_document(src: &str, attributes: Attributes) -> Parse {
-    parse_expanded(
-        src.to_owned(),
-        SourceMap::default(),
-        Vec::new(),
-        attributes,
-        true,
-    )
+/// Parses the document of an AsciiDoc table cell (a nested document, `Document#nested?`),
+/// its includes resolved as those of its parent were.
+pub(crate) fn parse_nested_document(
+    src: &str,
+    attributes: Attributes,
+    includes: Option<&FsIncludes>,
+) -> Parse {
+    let Some(fs) = includes else {
+        let map = SourceMap {
+            nested: true,
+            ..Default::default()
+        };
+        return parse_expanded(src.to_owned(), map, Vec::new(), attributes, true);
+    };
+    let settings = Includes {
+        loader: &fs.loader,
+        dir: fs.dir.clone(),
+        path: fs.path.clone(),
+    };
+    let (text, map, diagnostics) = include::expand_with(src, &attributes, &settings, true);
+    let mut parse = parse_expanded(text, map, diagnostics, attributes, true);
+    parse.includes = Some(fs.clone());
+    parse
 }
 
 /// Parses a whole document, processing its include directives. The text of the tree is the
@@ -148,7 +173,13 @@ pub fn parse_document_with_includes(
     includes: &Includes,
 ) -> Parse {
     let (text, map, diagnostics) = include::expand(src, &attributes, includes);
-    parse_expanded(text, map, diagnostics, attributes, false)
+    let mut parse = parse_expanded(text, map, diagnostics, attributes, false);
+    parse.includes = includes.loader.fs().map(|loader| FsIncludes {
+        loader: loader.clone(),
+        dir: includes.dir.clone(),
+        path: includes.path.clone(),
+    });
+    parse
 }
 
 fn parse_expanded(
@@ -216,6 +247,7 @@ fn parse_expanded(
         attributes: p.timeline,
         source: text,
         source_map: map,
+        includes: None,
     }
 }
 
@@ -275,6 +307,7 @@ pub(crate) fn parse_inline_on(
         attributes: crate::attributes::AttributeTimeline::new(Attributes::with_defaults()),
         source: src.to_owned(),
         source_map: SourceMap::default(),
+        includes: None,
     }
 }
 

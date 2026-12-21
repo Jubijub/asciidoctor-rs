@@ -996,7 +996,7 @@ impl Html5<'_> {
                 .replace(matches!(block.name.as_str(), "listing" | "literal"));
             let out = self.block_content_of(block);
             self.verbatim.set(before);
-            return out;
+            return strip_blank_end_lines(out);
         }
         self.with_hardbreaks(block, || self.block_content_of(block))
     }
@@ -1726,15 +1726,22 @@ impl Html5<'_> {
     }
 
     fn stem(&self, block: &Block) -> String {
+        // `[stem]`: the type is the second positional value, or the document's `stem`
+        let stem = match block.style.as_deref() {
+            Some("stem") => block
+                .metadata
+                .attr("$2")
+                .or_else(|| self.attr(block, "stem")),
+            _ => self.attr(block, "stem"),
+        };
         let style = match block.style.as_deref() {
             Some(s @ ("latexmath" | "asciimath")) => s.to_owned(),
-            _ => self.attr(block, "stem").filter(|s| !s.is_empty()).map_or(
-                "asciimath".to_owned(),
-                |s| match s {
+            _ => stem
+                .filter(|s| !s.is_empty())
+                .map_or("asciimath".to_owned(), |s| match s {
                     "latexmath" | "latex" | "tex" => "latexmath".to_owned(),
                     _ => "asciimath".to_owned(),
-                },
-            ),
+                }),
         };
         let (open, close) = if style == "latexmath" {
             ("\\[", "\\]")
@@ -3687,6 +3694,27 @@ fn without_dimensions(tag: &str) -> String {
 }
 
 /// Decodes base64 (the standard alphabet, padding optional); `None` if it isn't.
+/// `Block#content` for verbatim and raw content: the blank lines at both ends, after the
+/// substitutions, go (when there are two lines or more).
+fn strip_blank_end_lines(text: String) -> String {
+    if !text.contains('\n') {
+        return text;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let start = lines.iter().position(|l| !l.trim_end().is_empty());
+    let Some(start) = start else {
+        return String::new();
+    };
+    let end = lines
+        .iter()
+        .rposition(|l| !l.trim_end().is_empty())
+        .unwrap_or(start);
+    if start == 0 && end == lines.len() - 1 {
+        return text;
+    }
+    lines[start..=end].join("\n")
+}
+
 /// Base 64 (`Base64.strict_encode64`).
 fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

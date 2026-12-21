@@ -65,6 +65,9 @@ pub struct SourceMap {
     pub(crate) handled: Vec<(usize, bool)>,
     /// The include depth limit of the document itself.
     pub(crate) max_depth: Option<MaxDepth>,
+    /// Whether this is a nested document (an AsciiDoc table cell), read with a plain `Reader`:
+    /// only its first line is preprocessed (the table's reader preprocessed the others).
+    pub(crate) nested: bool,
 }
 
 impl SourceMap {
@@ -124,6 +127,11 @@ pub struct Loaded {
 pub trait Loader {
     /// Loads `target`, relative to `dir` (the directory of the including file).
     fn load(&self, dir: &str, target: &str) -> Result<Loaded, LoadError>;
+
+    /// The file system loader this is, if it is one (nested documents load with it too).
+    fn fs(&self) -> Option<&FsLoader> {
+        None
+    }
 }
 
 /// Loads include targets from the file system.
@@ -186,6 +194,10 @@ impl FsLoader {
 }
 
 impl Loader for FsLoader {
+    fn fs(&self) -> Option<&FsLoader> {
+        Some(self)
+    }
+
     fn load(&self, dir: &str, target: &str) -> Result<Loaded, LoadError> {
         let path = self.resolve(dir, target);
         let file = path.to_string_lossy().into_owned();
@@ -325,6 +337,16 @@ pub fn expand(
     attributes: &Attributes,
     includes: &Includes,
 ) -> (String, SourceMap, Vec<Diagnostic>) {
+    expand_with(src, attributes, includes, false)
+}
+
+/// [`expand`], for a nested document if `nested` (see [`SourceMap::nested`]).
+pub(crate) fn expand_with(
+    src: &str,
+    attributes: &Attributes,
+    includes: &Includes,
+    nested: bool,
+) -> (String, SourceMap, Vec<Diagnostic>) {
     let mut text = src.to_owned();
     // The reader reads `max-include-depth` once, when it's created.
     let abs = attributes
@@ -336,6 +358,7 @@ pub fn expand(
             curr: abs as usize,
             rel: abs as usize,
         }),
+        nested,
         ..Default::default()
     };
     let mut diagnostics = Vec::new();

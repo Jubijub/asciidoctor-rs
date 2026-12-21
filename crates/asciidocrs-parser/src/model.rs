@@ -370,6 +370,7 @@ pub fn document(parse: &crate::Parse) -> Document {
         attributes: Some(&parse.attributes),
         imagesdir: Some(&parse.imagesdir),
         refs: Refs::of(&parse.syntax()),
+        includes: parse.includes.clone(),
     };
     lx.document(&doc)
 }
@@ -391,6 +392,7 @@ pub fn inlines(parse: &crate::Parse) -> Vec<Inline> {
         attributes: None,
         imagesdir: None,
         refs: Default::default(),
+        includes: None,
     };
     let root = ast::InlineRoot::cast(parse.syntax()).expect("an INLINE_ROOT node");
     lx.inlines(&root.inlines())
@@ -735,6 +737,8 @@ struct Lowering<'s> {
     attributes: Option<&'s crate::attributes::AttributeTimeline>,
     /// The ids of the document and their reference texts, for cross references.
     refs: Rc<Refs>,
+    /// `Parse::includes`, for the documents of AsciiDoc table cells.
+    includes: Option<crate::parser::FsIncludes>,
     /// `Parse::source_attributes`.
     source_attributes: Option<&'s HashMap<usize, crate::parser::SourceAttributes>>,
     /// `Parse::verbatim_layouts`.
@@ -1583,7 +1587,11 @@ impl Lowering<'_> {
                 } else {
                     text.trim_start()
                 };
-                let parse = crate::parser::parse_nested_document(text, attributes.nested());
+                let parse = crate::parser::parse_nested_document(
+                    text,
+                    attributes.nested(),
+                    self.includes.as_ref(),
+                );
                 let mut doc = document(&parse);
                 doc.nested = Some(NestedParse(std::sync::Arc::new(parse)));
                 CellContent::Document(Box::new(doc))
@@ -1735,6 +1743,7 @@ impl Lowering<'_> {
             attributes: None,
             imagesdir: None,
             refs: self.refs.clone(),
+            includes: None,
         };
         let mut values = lx.inlines(&root.inlines());
         relocate(&mut values, (0, 0));
@@ -2406,6 +2415,7 @@ impl Lowering<'_> {
             attributes: None,
             imagesdir: None,
             refs: self.refs.clone(),
+            includes: None,
         };
         let mut values = lx.inlines(&root.inlines());
         self.footnotes.replace(lx.footnotes.take());

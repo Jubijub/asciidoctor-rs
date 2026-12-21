@@ -292,13 +292,30 @@ pub(crate) fn run<'s>(
         let skipping = stack.last().is_some_and(|f| f.skipping);
         let diagnostics_before = out.diagnostics.len();
 
+        if map.nested && within.is_empty() && lineno > 1 {
+            // a nested document's own lines after the first were preprocessed already
+            push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
+            pos = term_end;
+            continue;
+        }
         if !asciidoc || (!skipping && blocks.unprocessed()) {
             // The lines of a file that isn't AsciiDoc, and those of a comment, aren't
             // preprocessed.
             if asciidoc {
                 blocks.line(text);
+                push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
+            } else {
+                // the lines of another file keep their trailing blanks (`normalize: :chomp`)
+                push_line(
+                    &mut out,
+                    src,
+                    pos,
+                    content_end,
+                    content_end,
+                    term_end,
+                    lineno,
+                );
             }
-            push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
             pos = term_end;
             continue;
         }
