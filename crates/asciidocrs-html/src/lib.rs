@@ -11,6 +11,7 @@
 pub mod embed;
 pub mod highlight;
 pub mod html5;
+pub mod manpage;
 
 use std::path::{Path, PathBuf};
 

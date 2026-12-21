@@ -204,14 +204,14 @@ impl Html5<'_> {
         self.parse.attributes.get(name, offset)
     }
 
-    /// A document attribute, as the header leaves it (Asciidoctor plays the attribute
-    /// entries of the body back as it converts, and reads the document's at the end of the
-    /// header).
     /// The document attributes as the header leaves them.
     fn header_attributes(&self) -> asciidocrs_parser::Attributes {
         self.parse.attributes.at(self.body_start.get())
     }
 
+    /// A document attribute, as the header leaves it (Asciidoctor plays the attribute
+    /// entries of the body back as it converts, and reads the document's at the end of the
+    /// header).
     fn doc_attr(&self, name: &str) -> Option<&str> {
         self.parse.attributes.get(name, self.body_start.get())
     }

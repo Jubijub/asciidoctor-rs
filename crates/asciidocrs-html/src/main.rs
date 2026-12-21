@@ -74,9 +74,9 @@ struct Cli {
     /// for the standard input, the current directory)
     #[arg(short = 'B', long = "base-dir", value_name = "DIR")]
     base_dir: Option<PathBuf>,
-    /// html5 (the default) or xhtml5 (void elements closed with />, boolean attributes with
-    /// values)
-    #[arg(short, long, value_name = "BACKEND", value_parser = ["html5", "html", "xhtml5", "xhtml"])]
+    /// html5 (the default), xhtml5 (void elements closed with />, boolean attributes with
+    /// values) or manpage (a man page, troff: the document's doctype must be manpage)
+    #[arg(short, long, value_name = "BACKEND", value_parser = ["html5", "html", "xhtml5", "xhtml", "manpage"])]
     backend: Option<String>,
     /// article (the default), book, manpage or inline
     #[arg(short, long, value_name = "DOCTYPE")]
@@ -128,6 +128,8 @@ struct Run {
     failure_level: Level,
     /// The name the program was run as (`asciidoctor` through a link), for its messages.
     program: String,
+    /// Whether to write a man page (`-b manpage`).
+    manpage: bool,
 }
 
 fn main() -> ExitCode {
@@ -142,6 +144,25 @@ fn main() -> ExitCode {
         safe: cli.safe_mode.unwrap_or(asciidocrs_html::SafeMode::Unsafe),
         ..Default::default()
     };
+    let manpage = cli.backend.as_deref() == Some("manpage");
+    if manpage {
+        // `update_backend_attributes` for the manpage converter
+        for (name, value) in [
+            ("backend", Some("manpage")),
+            ("backend-manpage", Some("")),
+            ("backend-html5", None),
+            ("basebackend", Some("manpage")),
+            ("basebackend-manpage", Some("")),
+            ("basebackend-html", None),
+            ("filetype", Some("man")),
+            ("filetype-man", Some("")),
+            ("filetype-html", None),
+        ] {
+            options
+                .attributes
+                .push((name.to_owned(), value.map(str::to_owned)));
+        }
+    }
     if matches!(cli.backend.as_deref(), Some("xhtml5" | "xhtml")) {
         // `update_backend_attributes`: the html5 converter in XML syntax
         options
@@ -185,6 +206,7 @@ fn main() -> ExitCode {
         quiet: cli.quiet,
         failure_level: cli.failure_level.unwrap_or(Level::Fatal),
         program,
+        manpage,
     };
     let mut failed = false;
     for input in &cli.files {
@@ -258,12 +280,22 @@ fn run(input: &str, run_options: &Run, options: &Options) -> io::Result<Option<L
             run_options.program, d.line, d.message
         );
     }
-    let html = asciidocrs_html::html5::convert(&parse, options.standalone);
+    let html = if run_options.manpage {
+        asciidocrs_html::manpage::convert(&parse, options.standalone)
+            .map_err(|e| io::Error::other(format!("ERROR: {e}")))?
+    } else {
+        asciidocrs_html::html5::convert(&parse, options.standalone)
+    };
     let out = match out_file {
         Some(out) => out.to_owned(),
         None if input == "-" => "-".to_owned(),
         None => {
-            let name = Path::new(input).with_extension("html");
+            // a man page goes to `name.volume`, in the input's directory
+            let name =
+                match asciidocrs_html::manpage::file_name(&parse).filter(|_| run_options.manpage) {
+                    Some(file) => Path::new(input).with_file_name(file),
+                    None => Path::new(input).with_extension("html"),
+                };
             match &run_options.destination_dir {
                 Some(dir) => dir
                     .join(name.file_name().unwrap_or_default())

@@ -47,7 +47,7 @@ Text in the model holds the characters a reader sees (`©`, not `&#169;`).
 Text that no `specialchars` substitution escaped (passthroughs, blocks without it in `subs`)
 is kept apart as raw text, which HTML outputs as is.
 
-== HTML 5 (`crates/asciidocrs-html`, binary `asciidoctor-rs`)
+== HTML 5 (`crates/asciidocrs-html`, binary `asciidocrs`)
 
 * Follows Ruby's `lib/asciidoctor/converter/html5.rb` element for element, with the default
   stylesheet (`data/stylesheets/asciidoctor-default.css`, MIT) embedded.
@@ -197,18 +197,18 @@ xhtml5, html5s, docbook5, docbook45, manpage), `-r EXTENSION` (plus `-a diagram-
 `--trace`, `--failure-level warn`, `--safe-mode MODE`. It takes the table of contents out of
 the first `div` or `nav` with the id `toc`.
 
-`asciidoctor-rs` takes that command line (and the rest of Asciidoctor's CLI options it can
+`asciidocrs` takes that command line (and the rest of Asciidoctor's CLI options it can
 honour: `-D`, `-d`, `-q`, `-e`, `--failure-level` by unique prefix, as Ruby's option parser).
 It writes the messages of the parser to the standard error as Asciidoctor does
 (`asciidoctor: WARNING: <stdin>: line N: ...`, under the name it was run as), and exits
 with 1 when one is at the failure level. Linked or copied as `asciidoctor` ahead of Ruby's on
-`PATH`, it stands in for it: with Hugo's command lines, `asciidoctor-rs` and Asciidoctor give
+`PATH`, it stands in for it: with Hugo's command lines, `asciidocrs` and Asciidoctor give
 the same HTML byte for byte on a page with a table of contents, sections, a listing with
 callouts, lists and a table, with each option (`tests/cli.rs` runs them). What it can't do:
 
 * `-r`: no Ruby extension is loaded (asciidoctor-diagram, asciidoctor-html5s, custom ones):
   a warning, and the document converts without it, as Asciidoctor would without the library;
-* backends other than html5 and xhtml5 (`html5s`, `docbook5`, `manpage`): an error;
+* backends other than html5, xhtml5 and manpage (`html5s`, `docbook5`): an error;
 * `source-highlighter=rouge`, `coderay`, `pygments` (Ruby gems): the code isn't highlighted
   (`highlight.js` and `prettify` work in the browser as with Ruby; `shiki` highlights with
   giallo);
@@ -234,8 +234,8 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
 . Release (asked 2026-12-20: to be published): clean public APIs (one documented entry point
   per crate, fewer public internals), crate documentation and examples, user
   documentation of each tool, shell completions (bash, zsh, fish) for the command lines,
-  man pages written in AsciiDoc (which needs the `manpage` backend, a goal of the project
-  not started, as DocBook 5 and EPUB 3), crates.io metadata, a published VS Code extension.
+  man pages written in AsciiDoc (the `manpage` backend: done, section "Man pages"; DocBook 5
+  and EPUB 3 not started), crates.io metadata, a published VS Code extension.
 . The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): what it
   has that ours doesn't yet: scroll sync and a locked preview, preview style settings
   (stylesheet, editor style, font), export to PDF, HTML and DocBook, completion (attribute
@@ -256,7 +256,34 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
 . `scripts/showcase.py` renders `docs/showcase` (HTML next to Ruby's, the formatter, the
   linter) into `target/showcase/index.html`: what works and what doesn't, to see.
 
-== PDF (`crates/asciidocrs-pdf`, binary `asciidoctor-pdf`)
+== Man pages (`crates/asciidocrs-html/src/manpage.rs`, `asciidocrs -b manpage`)
+
+The `manpage` backend of `asciidocrs` writes a man page (troff, for groff and mandoc) as
+Asciidoctor's `ManPageConverter` (`lib/asciidoctor/converter/manpage.rb`) does, one function
+per `convert_*` method: `asciidocrs -b manpage git-commit.adoc` writes `git-commit.1` (the
+name from the Name section, the volume from the title, as `parse_manpage_header` sets
+`docname` and `outfilesuffix`). The document's doctype must be `manpage` (in the header or
+`-d manpage`); without a conforming `name(volume)` title or Name section, Asciidoctor's
+fallbacks (the title, then `docname`, then `command`).
+
+Inline markup becomes troff font escapes marked with `ESC` (`\fB`, `\fI`, `\f(CR`) and the
+`.URL` / `.MTO` macros of links, which `manify` keeps while it escapes the text; the model's
+characters (`—`, `’`, `©`...) become their troff names (`\(em`, `\(cq`, `\(co`), where
+Asciidoctor gets there from the character references of its replacements: groff shows both
+the same. The document attributes are those the header leaves (`man-linkstyle`,
+`manmanual`, `mansource`), as Asciidoctor restores them before it converts.
+
+Colours: a man page carries no colour of its own, only bold, italic and monospace; the pager
+shows them (bold, underline), and colours come from the reader's settings
+(`LESS_TERMCAP_*`, `MANPAGER`, groff's `-P -c`/SGR). `man-linkstyle` (default `blue R < >`)
+styles the links where groff's `www.tmac` is loaded.
+
+Status (2026-12-21): `scripts/compare-manpage-with-ruby.py` converts the documents of the
+sibling clones that set `:doctype: manpage` and the inputs of `test/manpage_test.rb` with
+both: 209 of 209 identical (one more input, an empty table, makes Asciidoctor fail with a
+`NoMethodError`).
+
+== PDF (`crates/asciidocrs-pdf`, binary `asciidocrs-pdf`)
 
 * A separate binary, as Ruby ships `asciidoctor-pdf` as a separate gem.
 * Native layout following asciidoctor-pdf's architecture (themes, running content), on

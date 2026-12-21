@@ -13,6 +13,16 @@ inputs = []
 
 walk = lambda do |node, file|
   case node
+  when Prism::InterpolatedStringNode
+    # Prism splits a squiggly heredoc into one part per line when its lines have
+    # different indentations; without interpolation the parts are its value
+    if node.parts.all? {|part| Prism::StringNode === part }
+      value = node.parts.map(&:unescaped).join
+      if node.opening_loc&.slice.to_s.start_with?('<<') || value.include?("\n")
+        inputs << { 'file' => file, 'line' => node.location.start_line, 'contents' => value } if value.valid_encoding?
+      end
+      return
+    end
   when Prism::StringNode
     opening = node.opening_loc&.slice.to_s
     value = node.unescaped

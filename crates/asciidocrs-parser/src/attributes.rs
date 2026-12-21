@@ -2,6 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The name of an attribute as an entry sets it (`sanitize_attribute_name`): its word
+/// characters and hyphens, in lower case (`:man manual:` sets `manmanual`).
+pub fn sanitize_name(name: &str) -> String {
+    name.chars()
+        .filter(|&c| crate::lines::is_word_char(c) || c == '-')
+        .collect::<String>()
+        .to_lowercase()
+}
+
 /// `INTRINSIC_ATTRIBUTES`: what a reference to these gives when they are not set.
 const INTRINSIC: &[(&str, &str)] = &[
     ("startsb", "["),
@@ -161,15 +170,16 @@ impl Attributes {
         self.locked.contains(name)
     }
 
-    /// Sets (`Some`) or unsets (`None`) an attribute from an attribute entry in the document.
-    /// Returns false if the API locked the attribute.
+    /// Sets (`Some`) or unsets (`None`) an attribute from an attribute entry in the document,
+    /// its name sanitized ([`sanitize_name`]). Returns false if the API locked the attribute.
     pub fn set_from_document(&mut self, name: &str, value: Option<&str>) -> bool {
-        if self.locked.contains(name) {
+        let name = sanitize_name(name);
+        if self.locked.contains(&name) {
             return false;
         }
         match value {
-            Some(value) => self.values.insert(name.to_owned(), value.to_owned()),
-            None => self.values.remove(name),
+            Some(value) => self.values.insert(name, value.to_owned()),
+            None => self.values.remove(&name),
         };
         true
     }
@@ -406,7 +416,7 @@ impl AttributeTimeline {
     /// Records the change an attribute entry at `offset` makes; entries come in order.
     pub(crate) fn record(&mut self, offset: usize, name: &str, value: Option<&str>) {
         self.changes
-            .push((offset, name.to_lowercase(), value.map(str::to_owned)));
+            .push((offset, sanitize_name(name), value.map(str::to_owned)));
     }
 
     /// The attributes in effect at `offset`, after the entries before it.
