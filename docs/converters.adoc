@@ -29,7 +29,7 @@ source ──parse──▶ lossless syntax tree (rowan)      ← formatter, lin
 ----
 
 Decided 2026-12-14.
-The converters read a typed *semantic model* in `asciidoc-parser` (`model.rs`), not the syntax tree
+The converters read a typed *semantic model* in `asciidocrs-parser` (`model.rs`), not the syntax tree
 and not the ASG JSON.
 The model is what Asciidoctor's own AST holds once a document is parsed: blocks with their context,
 style, id, roles, options and attributes resolved; titles and text as inline nodes, with the
@@ -47,7 +47,7 @@ Text in the model holds the characters a reader sees (`©`, not `&#169;`).
 Text that no `specialchars` substitution escaped (passthroughs, blocks without it in `subs`)
 is kept apart as raw text, which HTML outputs as is.
 
-== HTML 5 (`crates/asciidoctor`, binary `asciidoctor-rs`)
+== HTML 5 (`crates/asciidocrs-html`, binary `asciidoctor-rs`)
 
 * Follows Ruby's `lib/asciidoctor/converter/html5.rb` element for element, with the default
   stylesheet (`data/stylesheets/asciidoctor-default.css`, MIT) embedded.
@@ -64,7 +64,7 @@ is kept apart as raw text, which HTML outputs as is.
 
 === Syntax highlighting
 
-`:source-highlighter:` picks the highlighter, as in Asciidoctor (`crates/asciidoctor/src/highlight.rs`
+`:source-highlighter:` picks the highlighter, as in Asciidoctor (`crates/asciidocrs-html/src/highlight.rs`
 wraps giallo; `syntax_highlighted` in `html5.rs` is `SyntaxHighlighter#format`):
 
 * `shiki` (or `giallo`): highlighted while converting, with giallo. Its options are document
@@ -150,7 +150,7 @@ cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 === Embeds (an extension of asciidoctor-rs, decided 2026-12-20)
 
 Rich content from a URL, for the HTML converter (so for Hugo too) and the PDF one
-(`crates/asciidoctor/src/embed.rs`). Asciidoctor has no such macro: it shows the line as
+(`crates/asciidocrs-html/src/embed.rs`). Asciidoctor has no such macro: it shows the line as
 text, as it does a block macro of an extension it doesn't have.
 
 * `embed::https://...[]`, a paragraph of one line (attribute lines, anchor and title above
@@ -216,7 +216,7 @@ callouts, lists and a table, with each option (`tests/cli.rs` runs them). What i
   `--failure-level warn` fails a build less often.
 
 Checked end to end with Hugo 0.172.4 (2026-12-20): `scripts/compare-hugo-with-ruby.sh`
-builds `crates/asciidoctor/fixtures/hugo-site` (front matter, a table of contents Hugo takes
+builds `crates/asciidocrs-html/fixtures/hugo-site` (front matter, a table of contents Hugo takes
 out, an include with `workingFolderCurrent`, a listing with callouts, a `video::` macro, a
 Hugo shortcode, `{{< youtube >}}`, which Hugo expands before the converter sees the page)
 with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are identical.
@@ -224,10 +224,10 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
 === Next steps
 
 . The remaining HTML differences above, none worth matching.
-. The PDF converter (`crates/asciidoctor-pdf`): done, apart from the edge cases listed in
+. The PDF converter (`crates/asciidocrs-pdf`): done, apart from the edge cases listed in
   its section.
 . The formatter and the linter: first versions done (sections below).
-. A language server (`crates/asciidoc-lsp`) on the linter and the formatter, and a VS Code
+. A language server (`crates/asciidocrs-lsp`) on the linter and the formatter, and a VS Code
   extension using it (asked 2026-12-20).
 . Whether Hugo can use this tooling in place of Asciidoctor (asked 2026-12-20): yes, see
   "Hugo" above, checked with Hugo itself.
@@ -256,7 +256,7 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
 . `scripts/showcase.py` renders `docs/showcase` (HTML next to Ruby's, the formatter, the
   linter) into `target/showcase/index.html`: what works and what doesn't, to see.
 
-== PDF (`crates/asciidoctor-pdf`, binary `asciidoctor-pdf`)
+== PDF (`crates/asciidocrs-pdf`, binary `asciidoctor-pdf`)
 
 * A separate binary, as Ruby ships `asciidoctor-pdf` as a separate gem.
 * Native layout following asciidoctor-pdf's architecture (themes, running content), on
@@ -276,10 +276,10 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
 
 === Status (2026-12-19)
 
-* Themes: `crates/asciidoctor-pdf/src/theme.rs` loads asciidoctor-pdf's YAML themes as
+* Themes: `crates/asciidocrs-pdf/src/theme.rs` loads asciidoctor-pdf's YAML themes as
   `theme_loader.rb` does. `scripts/compare-pdf-themes-with-ruby.py` loads the bundled themes and
   those of asciidoctor-pdf's test fixtures with both: 28 of 28 identical.
-* The converter (`asciidoctor-pdf` binary): `fonts.rs` registers the theme's font catalog with
+* The converter (`asciidocrs-pdf` binary): `fonts.rs` registers the theme's font catalog with
   parley under the theme's family names (the embedded subsets, or files; the PDF base fonts
   `Helvetica`, `Times-Roman`, `Courier` stand for Noto Sans, Noto Serif and M+ 1mn); `text.rs`
   lays out styled text with parley; `page.rs` keeps a display list per page and writes it with
@@ -481,7 +481,7 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
    a block box breaks across pages, a dashed line 1.2 times the border wide covers its edge
    in the colour of the page or of the block (`theme_fill_and_stroke_block`). Admonitions,
    quotes and verses take `<category>_background_color` and `_border_width`; a verse reads
-   the `verse_*` keys. `crates/asciidoctor-pdf/fixtures/styles` exercises them, identical to
+   the `verse_*` keys. `crates/asciidocrs-pdf/fixtures/styles` exercises them, identical to
    Ruby's in text, positions and, rendered, looks.
 ** Tables: the columns of an `autowidth` table are as Prawn's `ColumnWidthCalculator` makes
    them (each as wide as its widest cell on one line, the rows holding part of a cell over
@@ -526,11 +526,11 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   markup: placeholders stand for them in the content until it is converted.
   `running_content_start_at` and `page_numbering_start_at` (`title`, `toc`, `after-toc`,
   `body` or a number) choose where they start, page numbers before that in lower case roman
-  numerals (the table of contents too). `crates/asciidoctor-pdf/fixtures/running` holds
+  numerals (the table of contents too). `crates/asciidocrs-pdf/fixtures/running` holds
   documents and themes that exercise it, all identical to Ruby's in text and positions:
   `for t in header-footer valign start-at start-at-number; do scripts/compare-pdf-with-ruby.py
-  -a pdf-theme=$PWD/crates/asciidoctor-pdf/fixtures/running/$t-theme.yml
-  crates/asciidoctor-pdf/fixtures/running/*.adoc; done`. The running content's background
+  -a pdf-theme=$PWD/crates/asciidocrs-pdf/fixtures/running/$t-theme.yml
+  crates/asciidocrs-pdf/fixtures/running/*.adoc; done`. The running content's background
   image (`<periphery>_background_image`) is fitted to the periphery as Ruby's.
 * A title page shows the title partitioned at the last `title-separator` (`:`) and a space:
   the title, then the subtitle (`title_page_subtitle_*`). An article with a title page
@@ -557,7 +557,7 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   `index_columns` (2) columns `index_column_gap` apart, flowing from column to column and page
   to page. An `[index]` section without terms is left out, as is its entry in the table of
   contents. A term's page is the page its block starts on (Ruby's: the page of its line).
-  `crates/asciidoctor-pdf/fixtures/index` is identical to Ruby's.
+  `crates/asciidocrs-pdf/fixtures/index` is identical to Ruby's.
 * Covers and backgrounds (`ink_cover_page`, `init_page`, `stamp_foreground_image`): the front
   cover (`front-cover-image`, `cover_front_image`; blank when empty) is the first page, which
   the running content and the page numbers count as Ruby's `num_front_matter_pages` do
@@ -634,7 +634,7 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   line's height with `fit=line`); one more than 1.5 times as high as the line's font makes the
   line as high as itself and sits on the font's descender, else it is centred in the line.
   Each takes the place of a private use character spaced to its width (Prawn's U+2063 spaced
-  so), which breaks lines as Prawn does. `crates/asciidoctor-pdf/fixtures/images` has block and
+  so), which breaks lines as Prawn does. `crates/asciidocrs-pdf/fixtures/images` has block and
   inline images, identical to Ruby's in positions and, rendered, in looks. Images in the
   running content (`image:path[alt,width]`, from the theme's directory) and the logo of the
   title page (`title-logo-image`, `title_page_logo_image`, at `title_page_logo_top`, aligned
@@ -696,7 +696,7 @@ and `@elastic/docs-lint` could not be read).
   listing, open and table blocks, unbalanced conditionals, shell redirection in code without
   `subs=verbatim`. `OpenShiftAsciiDoc` (16, house rules): hard-wrapped lines, xrefs to
   `.html`, xrefs without text, line ranges in includes, ids without `_{context}`...
-  `dataliquid/asciidoc-linter` (Java): declarative YAML rules on the document's shape
+  `dataliquid/asciidocrs-linter` (Java): declarative YAML rules on the document's shape
   (required attributes and sections, allowed blocks, lengths, patterns), and author
   guidelines generated from them. The VS Code extension's specification: Asciidoctor's
   warnings, missing xref targets, includes and images, deprecated syntax, SARIF output.
@@ -706,27 +706,27 @@ and `@elastic/docs-lint` could not be read).
   remark-lint (undefined and unused definitions, duplicate headings, several top-level
   headings, heading increments, empty URLs, empty sections).
 
-=== Rules, numbered for both tools (`asciidoc-format/src/rules.rs`)
+=== Rules, numbered for both tools (`asciidocrs-format/src/rules.rs`)
 
 Decided 2026-12-19 (the user): every rule has a code and a name, shared by the formatter and
 the linter, and each can be turned off. `AD0xx` are style rules: the formatter makes their
 changes, the linter reports what is left (`[*]`); `AD1xx` are about meaning, the linter's
-only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose-wrap`
+only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `prose-wrap`
 (`wrap`, the default, or `sentence`, `never`, `keep`), not a rule.
 
 * The formatter: `[format] ignore = ["AD010", "table-alignment"]` in `asciidoc.toml`; and
-  `// asciidoc-format off` ... `// asciidoc-format on` lines, between which nothing changes
+  `// asciidocrs-format off` ... `// asciidocrs-format on` lines, between which nothing changes
   (to the end of the document without `on`).
 * The linter: `[lint] select`, `extend-select`, `ignore`, `[lint.per-file-ignores]` (globs,
   relative to the configuration file: `*`, `?` in a path component, `**` across them);
-  comments `// asciidoc-lint-disable [RULES]` ... `// asciidoc-lint-enable [RULES]`,
-  `// asciidoc-lint-disable-next-line [RULES]`, `// asciidoc-lint-disable-file [RULES]`
-  (no rules: all of them). Between `asciidoc-format off` and `on`, the linter doesn't report
+  comments `// asciidocrs-lint-disable [RULES]` ... `// asciidocrs-lint-enable [RULES]`,
+  `// asciidocrs-lint-disable-next-line [RULES]`, `// asciidocrs-lint-disable-file [RULES]`
+  (no rules: all of them). Between `asciidocrs-format off` and `on`, the linter doesn't report
   the rules the formatter fixes.
 
-=== The formatter (`crates/asciidoc-format`)
+=== The formatter (`crates/asciidocrs-format`)
 
-* `asciidoc-format [--check] [--line-width N] [--prose-wrap MODE] [--config FILE] [PATH]...`
+* `asciidocrs-format [--check] [--line-width N] [--prose-wrap MODE] [--config FILE] [PATH]...`
   formats the files given, and the `.adoc`, `.asciidoc`, `.asc` and `.ad` files of the
   directories given, in place (`-`: the standard input to the standard output); `--check`
   writes nothing, lists the files that would change and exits with 1. The configuration is
@@ -785,17 +785,17 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
   result changes nothing. The prose of 8 inputs is kept as written, all rightly (a
   `{set:...}` line, the spaces after a checkbox, an `image:` macro whose target holds a line
   break, which joining the lines would make an image).
-* `cargo run -p asciidoc-format --example check -- FILE [MODE] [WIDTH]` shows where the
+* `cargo run -p asciidocrs-format --example check -- FILE [MODE] [WIDTH]` shows where the
   unchecked result of a file parts from the source.
 * The changes of AD009-AD011 are recorded (`changes()`), which the linter reports.
 * Not yet: spacing in attribute lists.
 
-=== The linter (`crates/asciidoc-lint`)
+=== The linter (`crates/asciidocrs-lint`)
 
-* `asciidoc-lint [--select RULES] [--extend-select RULES] [--ignore RULES] [--line-width N]
+* `asciidocrs-lint [--select RULES] [--extend-select RULES] [--ignore RULES] [--line-width N]
   [-a NAME] [--fix] [--output-format text|json] [--config FILE] [--list-rules] [PATH]...`
   (`--fix`: formats the files first, with their configuration) prints
-  `file:line:column: CODE [*] message` (`[*]`: `asciidoc-format` fixes it) and exits with 1
+  `file:line:column: CODE [*] message` (`[*]`: `asciidocrs-format` fixes it) and exits with 1
   when it finds something. Rules are named by code or name (`AD001`, `trailing-whitespace`,
   `ALL`), in `[lint]` of `asciidoc.toml` too, where `attributes` lists the attributes the
   documents are converted with (`-a`).
@@ -836,19 +836,19 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
   cross reference in the specification's `header.adoc`, example fragments meant to be
   included elsewhere).
 
-=== The language server (`crates/asciidoc-lsp`) and the VS Code extension (`editors/vscode`)
+=== The language server (`crates/asciidocrs-lsp`) and the VS Code extension (`editors/vscode`)
 
-* `asciidoc-lsp` speaks the Language Server Protocol over the standard input and output
+* `asciidocrs-lsp` speaks the Language Server Protocol over the standard input and output
   (`lsp-server`, the messages as JSON). Positions in UTF-8 when the client offers it, else
   UTF-16. Full document synchronization.
-* Diagnostics: `asciidoc-lint` on each open, change and save of a document, with the
-  settings of its `asciidoc.toml` (`asciidoc_lint::settings_for`: the nearest, with its
+* Diagnostics: `asciidocrs-lint` on each open, change and save of a document, with the
+  settings of its `asciidoc.toml` (`asciidocrs_lint::settings_for`: the nearest, with its
   `per-file-ignores`). Severity: error for what Asciidoctor reports as errors (AD106,
   AD107, AD111), warning for the other rules about meaning, information for style. The code
   is the rule's (`AD001`), the message ends with its name.
-* Formatting (`textDocument/formatting`): `asciidoc-format` with the file's options, checked
+* Formatting (`textDocument/formatting`): `asciidocrs-format` with the file's options, checked
   as on the command line (an error response when it would change the document).
-* Code actions: `source.fixAll` (format); on a diagnostic, *Fix with asciidoc-format* for a
+* Code actions: `source.fixAll` (format); on a diagnostic, *Fix with asciidocrs-format* for a
   rule the formatter fixes, *Disable ADxxx for this line* (a comment above the line, not
   offered in verbatim content, tables or the header, where it would be content) and *for
   this file* (after any front matter).
@@ -873,7 +873,7 @@ only. `asciidoc-lint --list-rules` lists them. Prose layout is the option `prose
   Asciidoctor extension). The `asciidoc` language (`.adoc`, `.asciidoc`, `.asc`, `.ad`),
   the TextMate grammar and language configuration of the Asciidoctor extension 4.3.0 (MIT,
   `syntaxes/NOTICE`), a TypeScript client (`vscode-languageclient`) starting
-  `asciidoc-rs.server.path` (`asciidoc-lsp` on `PATH` by default), a preview (`preview.ts`:
+  `asciidocrs.server.path` (`asciidocrs-lsp` on `PATH` by default), a preview (`preview.ts`:
   a webview of `asciidoc/render`'s HTML following the active AsciiDoc editor, updated 250
   ms after a change, with a content security policy, a `<base>` at the document's folder
   for images, `#` links scrolled to, other links opened outside, the scroll position kept).

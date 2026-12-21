@@ -74,7 +74,7 @@ export class ImageDrop implements vscode.DocumentDropEditProvider {
 }
 
 /// Pasting an image (a screenshot) saves it next to the document, in the folder of
-/// `asciidoc-rs.pasteImage.folder`, and inserts its macro.
+/// `asciidocrs.pasteImage.folder`, and inserts its macro.
 export class ImagePaste implements vscode.DocumentPasteEditProvider {
   static readonly kind = vscode.DocumentDropOrPasteEditKind.Empty.append("asciidoc", "image");
 
@@ -93,7 +93,7 @@ export class ImagePaste implements vscode.DocumentPasteEditProvider {
       }
       const bytes = await file.data();
       const folder = vscode.workspace
-        .getConfiguration("asciidoc-rs")
+        .getConfiguration("asciidocrs")
         .get<string>("pasteImage.folder", "images");
       const dir = path.join(path.dirname(document.uri.fsPath), folder);
       const extension = mime.split("/")[1] === "jpeg" ? "jpg" : mime.split("/")[1];

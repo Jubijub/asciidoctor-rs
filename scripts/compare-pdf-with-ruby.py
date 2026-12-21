@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACE = REPO.parent
-RS = REPO / "target/release/asciidoctor-pdf"
+RS = REPO / "target/release/asciidocrs-pdf"
 CLONES = ["asciidoc-lang", "asciidoctor", "asciidoctor.org"]
 
 RUBY_CONVERT = r"""
@@ -135,7 +135,7 @@ puts JSON.generate(sets.reduce(:&))
 
 
 def coverage():
-    fonts = [REPO / "crates/asciidoctor-pdf/data/fonts" / name
+    fonts = [REPO / "crates/asciidocrs-pdf/data/fonts" / name
              for name in ("notoserif-regular-subset.ttf", "mplus1mn-regular-subset.ttf")]
     r = subprocess.run(["ruby", "-e", RUBY_COVERAGE, *map(str, fonts)], capture_output=True, text=True)
     return {chr(c) for c in json.loads(r.stdout)}
@@ -161,7 +161,7 @@ def main():
                         help="a document attribute for both (NAME=VALUE)")
     parser.add_argument("files", nargs="*", help="documents to compare instead of the corpus")
     args = parser.parse_args()
-    subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoctor-pdf"], cwd=REPO,
+    subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidocrs-pdf"], cwd=REPO,
                    check=True)
     if args.files:
         paths = [pathlib.Path(f).resolve() for f in args.files]

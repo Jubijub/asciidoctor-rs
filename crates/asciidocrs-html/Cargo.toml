@@ -1,0 +1,20 @@
+[package]
+name = "asciidocrs-html"
+description = "Converts AsciiDoc to HTML 5, as Asciidoctor (Ruby) does"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asciidocrs"
+path = "src/main.rs"
+
+[dependencies]
+asciidocrs-parser.workspace = true
+giallo.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+# the embeds: oEmbed and Open Graph, fetched with allow-uri-read
+ureq = "3"

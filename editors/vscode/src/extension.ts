@@ -1,4 +1,4 @@
-// The VS Code client of `asciidoc-lsp`: it starts the server for AsciiDoc documents (files
+// The VS Code client of `asciidocrs-lsp`: it starts the server for AsciiDoc documents (files
 // and unsaved ones) and restarts it on demand or when its path changes.
 
 import * as vscode from "vscode";
@@ -19,8 +19,8 @@ import * as path from "path";
 // separator) taken from the first workspace folder, a bare name looked for on PATH.
 function serverPath(): string {
   let command = vscode.workspace
-    .getConfiguration("asciidoc-rs")
-    .get<string>("server.path", "asciidoc-lsp");
+    .getConfiguration("asciidocrs")
+    .get<string>("server.path", "asciidocrs-lsp");
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   if (folder) {
     command = command.replace(/\$\{workspaceFolder\}/g, folder);
@@ -48,8 +48,8 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     },
   };
   client = new LanguageClient(
-    "asciidoc-rs",
-    "AsciiDoc (asciidoctor-rs)",
+    "asciidocrs",
+    "AsciiDoc (asciidocrs)",
     serverOptions,
     clientOptions,
   );
@@ -59,7 +59,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     client = undefined;
     void vscode.window.showErrorMessage(
       `Cannot start the AsciiDoc language server (${command}): ${error}. ` +
-        "Install it (cargo install --path crates/asciidoc-lsp) or set asciidoc-rs.server.path.",
+        "Install it (cargo install --path crates/asciidocrs-lsp) or set asciidocrs.server.path.",
     );
   }
 }
@@ -81,30 +81,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   context.subscriptions.push(
     preview,
-    vscode.commands.registerCommand("asciidoc-rs.preview", () => showPreview(false)),
-    vscode.commands.registerCommand("asciidoc-rs.previewToSide", () => showPreview(true)),
-    vscode.commands.registerCommand("asciidoc-rs.lockedPreviewToSide", () => {
+    vscode.commands.registerCommand("asciidocrs.preview", () => showPreview(false)),
+    vscode.commands.registerCommand("asciidocrs.previewToSide", () => showPreview(true)),
+    vscode.commands.registerCommand("asciidocrs.lockedPreviewToSide", () => {
       const editor = vscode.window.activeTextEditor;
       if (editor && editor.document.languageId === "asciidoc") {
         preview.show(editor.document, true, true);
       }
     }),
-    vscode.commands.registerCommand("asciidoc-rs.exportHtml", () => exportDocument(client, "html")),
-    vscode.commands.registerCommand("asciidoc-rs.exportPdf", () => exportDocument(client, "pdf")),
-    vscode.commands.registerCommand("asciidoc-rs.toggleBold", () => toggleSpan("*")),
-    vscode.commands.registerCommand("asciidoc-rs.toggleItalic", () => toggleSpan("_")),
-    vscode.commands.registerCommand("asciidoc-rs.toggleMonospace", () => toggleSpan("`")),
+    vscode.commands.registerCommand("asciidocrs.exportHtml", () => exportDocument(client, "html")),
+    vscode.commands.registerCommand("asciidocrs.exportPdf", () => exportDocument(client, "pdf")),
+    vscode.commands.registerCommand("asciidocrs.toggleBold", () => toggleSpan("*")),
+    vscode.commands.registerCommand("asciidocrs.toggleItalic", () => toggleSpan("_")),
+    vscode.commands.registerCommand("asciidocrs.toggleMonospace", () => toggleSpan("`")),
     vscode.languages.registerDocumentDropEditProvider({ language: "asciidoc" }, new ImageDrop()),
     vscode.languages.registerDocumentPasteEditProvider({ language: "asciidoc" }, new ImagePaste(), {
       providedPasteEditKinds: [ImagePaste.kind],
       pasteMimeTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"],
     }),
-    vscode.commands.registerCommand("asciidoc-rs.restartServer", async () => {
+    vscode.commands.registerCommand("asciidocrs.restartServer", async () => {
       await stop();
       await start(context);
     }),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
-      if (event.affectsConfiguration("asciidoc-rs.server.path")) {
+      if (event.affectsConfiguration("asciidocrs.server.path")) {
         await stop();
         await start(context);
       }

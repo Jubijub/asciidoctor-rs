@@ -1,0 +1,24 @@
+[package]
+name = "asciidocrs-pdf"
+description = "Converts AsciiDoc to PDF, following asciidoctor-pdf (Ruby): its themes, fonts and layout"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asciidocrs-pdf"
+path = "src/main.rs"
+
+[dependencies]
+asciidocrs-parser.workspace = true
+asciidocrs-html = { path = "../asciidocrs-html" }
+hypher = "0.1.8"
+krilla = "0.8"
+krilla-svg = "0.8.1"
+parley = { version = "0.14", default-features = false, features = ["std"] }
+saphyr = "0.0"
+serde_json.workspace = true
+skrifa = "0.42.1"
+usvg = { version = "0.47", default-features = false, features = ["text"] }

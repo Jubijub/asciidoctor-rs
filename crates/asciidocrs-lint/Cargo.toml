@@ -1,0 +1,19 @@
+[package]
+name = "asciidocrs-lint"
+description = "Lints AsciiDoc documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asciidocrs-lint"
+path = "src/main.rs"
+
+[dependencies]
+asciidocrs-parser.workspace = true
+asciidocrs-format = { path = "../asciidocrs-format" }
+asciidocrs-html = { path = "../asciidocrs-html" }
+serde_json.workspace = true
+rowan.workspace = true

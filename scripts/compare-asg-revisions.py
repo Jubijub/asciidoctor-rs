@@ -17,12 +17,12 @@ rev = sys.argv[1]
 work = REPO / "target/asg-revision"
 subprocess.run(["git", "worktree", "remove", "--force", str(work / "tree")], cwd=REPO, capture_output=True)
 subprocess.run(["git", "worktree", "add", "-q", "--detach", str(work / "tree"), rev], cwd=REPO, check=True)
-build = ["cargo", "build", "-q", "--release", "-p", "asciidoc-tck-adapter"]
+build = ["cargo", "build", "-q", "--release", "-p", "asciidocrs-tck-adapter"]
 subprocess.run(build, cwd=work / "tree", env={**__import__("os").environ, "CARGO_TARGET_DIR": str(work / "target")}, check=True)
 subprocess.run(build, cwd=REPO, check=True)
 subprocess.run(["git", "worktree", "remove", "--force", str(work / "tree")], cwd=REPO, check=True)
-old = str(work / "target/release/asciidoc-tck-adapter")
-new = str(REPO / "target/release/asciidoc-tck-adapter")
+old = str(work / "target/release/asciidocrs-tck-adapter")
+new = str(REPO / "target/release/asciidocrs-tck-adapter")
 def cases():
     for label, contents, cwd in cmp.corpus():
         yield ("block", label, contents, cwd); yield ("inline", "inline:" + label, contents, cwd)

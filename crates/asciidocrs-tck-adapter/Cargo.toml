@@ -1,0 +1,13 @@
+[package]
+name = "asciidocrs-tck-adapter"
+description = "AsciiDoc TCK adapter for asciidocrs-parser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+asciidocrs-parser.workspace = true
+serde_json.workspace = true

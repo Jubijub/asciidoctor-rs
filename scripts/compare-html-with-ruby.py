@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACE = REPO.parent
-RS = REPO / "target/release/asciidoctor-rs"
+RS = REPO / "target/release/asciidocrs"
 CLONES = ["asciidoc-lang", "asciidoc-tck", "asciidoctor", "asciidoctor.js", "asciidoctor.org"]
 
 RUBY = r"""
@@ -186,7 +186,7 @@ def main():
     args = parser.parse_args()
     global BACKEND
     BACKEND = "xhtml5" if args.xhtml else "html5"
-    subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoctor"], cwd=REPO, check=True)
+    subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidocrs-html"], cwd=REPO, check=True)
     if args.tests:
         cases = [c for c in test_inputs() if not args.only or args.only in c[0]]
         rb = ruby_tests(cases, args.standalone)

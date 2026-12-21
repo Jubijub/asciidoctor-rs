@@ -1,7 +1,7 @@
-= The asciidoc-parser crate
+= The asciidocrs-parser crate
 :toc: macro
 
-`crates/asciidoc-parser` parses AsciiDoc into a lossless syntax tree, gives a typed view of it,
+`crates/asciidocrs-parser` parses AsciiDoc into a lossless syntax tree, gives a typed view of it,
 and lowers it to the AsciiDoc ASG that the TCK checks.
 The future CLIs (converter, formatter, linter) are meant to build on it.
 
@@ -12,7 +12,7 @@ toc::[]
 ----
 Cargo.toml                         # workspace
 crates/
-├── asciidoc-parser/
+├── asciidocrs-parser/
 │   ├── src/
 │   │   ├── lib.rs                 # public API: parse_document(_with_includes), parse_inline
 │   │   ├── syntax.rs              # SyntaxKind (every node and token kind), rowan glue
@@ -37,7 +37,7 @@ crates/
 │   └── examples/
 │       ├── dump_tree.rs           # cargo run --example dump_tree -- $'= Title\n\ntext'
 │       └── check_lossless.rs      # reads stdin, exits 1 if the tree is not lossless
-└── asciidoc-tck-adapter/          # the TCK adapter (JSON on stdin, ASG on stdout)
+└── asciidocrs-tck-adapter/          # the TCK adapter (JSON on stdin, ASG on stdout)
 ----
 
 == Design
@@ -569,7 +569,7 @@ footnote with that id, or the id).
   substitutions in the model (`Metadata::substituted`), as Asciidoctor gives them; the ASG keeps
   them as written (the Ruby adapter shows the placeholders of its own inline converter there).
 * `docdate`, `doctime`, `docyear`, `docdatetime`, `localdate`... are set by the converter
-  (`crates/asciidoctor`, with the time zone of the system), not by `Attributes::with_defaults`.
+  (`crates/asciidocrs-html`, with the time zone of the system), not by `Attributes::with_defaults`.
 * A link whose target holds brackets (`link:https://example.org/?q=[a b][text]`) isn't found.
 * A character reference in brackets at the start of a list item (`[&#10004;] done`) is left
   escaped.
@@ -588,9 +588,9 @@ To compare a case with the reference, run both adapters on the same request:
 
 [source,sh]
 ----
-cargo build --release -p asciidoc-tck-adapter
+cargo build --release -p asciidocrs-tck-adapter
 req=$(python3 -c 'import json,sys; print(json.dumps({"contents": sys.argv[1], "path": "x.adoc", "type": "block"}))' $'* a\n----\nb\n----')
-printf '%s' "$req" | target/release/asciidoc-tck-adapter
+printf '%s' "$req" | target/release/asciidocrs-tck-adapter
 printf '%s' "$req" | ruby tck/adapters/asciidoctor-ruby/adapter.rb
 ----
 

@@ -89,7 +89,7 @@ const SCRIPT = `
 })();
 `;
 
-/// The colours of the editor's theme for the preview (`asciidoc-rs.preview.useEditorStyle`).
+/// The colours of the editor's theme for the preview (`asciidocrs.preview.useEditorStyle`).
 const EDITOR_STYLE = `
 body, #content, #header, #footnotes, #footer { background: var(--vscode-editor-background) !important; color: var(--vscode-editor-foreground) !important; }
 #footer { border-top: 1px solid var(--vscode-panel-border); }
@@ -145,7 +145,7 @@ export class Preview implements vscode.Disposable {
         }
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration("asciidoc-rs.preview")) {
+        if (event.affectsConfiguration("asciidocrs.preview")) {
           this.schedule(0);
         }
       }),
@@ -162,7 +162,7 @@ export class Preview implements vscode.Disposable {
       this.panel.reveal(column, true);
     } else {
       this.panel = vscode.window.createWebviewPanel(
-        "asciidoc-rs.preview",
+        "asciidocrs.preview",
         this.title(),
         { viewColumn: column, preserveFocus: true },
         {
@@ -300,5 +300,5 @@ export class Preview implements vscode.Disposable {
 }
 
 function setting<T>(name: string, fallback: T): T {
-  return vscode.workspace.getConfiguration("asciidoc-rs").get<T>(name, fallback);
+  return vscode.workspace.getConfiguration("asciidocrs").get<T>(name, fallback);
 }

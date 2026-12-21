@@ -1,5 +1,5 @@
 // Runs the extension's test in VS Code (an isolated instance: its own user data and
-// extensions), against the debug build of asciidoc-lsp. `npm test`; set VSCODE_PATH to use
+// extensions), against the debug build of asciidocrs-lsp. `npm test`; set VSCODE_PATH to use
 // an installed VS Code rather than downloading one.
 
 import * as fs from "fs";

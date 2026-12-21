@@ -61,7 +61,7 @@ def same(a, b):
 
 
 def main():
-    subprocess.run(["cargo", "build", "-q", "-p", "asciidoctor-pdf", "--example", "dump_theme"],
+    subprocess.run(["cargo", "build", "-q", "-p", "asciidocrs-pdf", "--example", "dump_theme"],
                    cwd=REPO, check=True)
     names = [p.name[:-10] for p in sorted((PDF / "data/themes").glob("*-theme.yml"))]
     files = [str(p) for p in sorted((PDF / "spec/fixtures").glob("*theme*.yml"))]

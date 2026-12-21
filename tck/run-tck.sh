@@ -30,9 +30,9 @@ run() {
 
 case $impl in
   rs)
-    cargo build --quiet --release --manifest-path "$here/../Cargo.toml" -p asciidoc-tck-adapter
+    cargo build --quiet --release --manifest-path "$here/../Cargo.toml" -p asciidocrs-tck-adapter
     target_dir=$(cargo metadata --format-version 1 --no-deps --manifest-path "$here/../Cargo.toml" | sed -E 's/.*"target_directory":"([^"]*)".*/\1/')
-    run 'asciidoctor-rs' "'$target_dir/release/asciidoc-tck-adapter'" ${@+"$@"}
+    run 'asciidoctor-rs' "'$target_dir/release/asciidocrs-tck-adapter'" ${@+"$@"}
     ;;
   ruby) run 'Asciidoctor (Ruby)' "ruby '$here/adapters/asciidoctor-ruby/adapter.rb'" ${@+"$@"} ;;
   js) run 'Asciidoctor.js' "node '$here/adapters/asciidoctor-js/adapter.js'" ${@+"$@"} ;;

@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACE = REPO.parent
-RS = REPO / "target/release/asciidoc-tck-adapter"
+RS = REPO / "target/release/asciidocrs-tck-adapter"
 RB = ["ruby", str(REPO / "tck/adapters/asciidoctor-ruby/adapter.rb")]
 CLONES = ["asciidoc-lang", "asciidoc-tck", "asciidoctor", "asciidoctor.js", "asciidoctor.org"]
 KEYS = ("form", "variant", "level", "delimiter", "marker")
@@ -103,7 +103,7 @@ def main():
     global FULL
     FULL = args.full
     if args.build:
-        subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoc-tck-adapter"],
+        subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidocrs-tck-adapter"],
                        cwd=REPO, check=True)
     out_dir = REPO / "target/compare-with-ruby"
     out_dir.mkdir(parents=True, exist_ok=True)

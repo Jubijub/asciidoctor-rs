@@ -59,14 +59,14 @@ export async function run(): Promise<void> {
   }
 
   // the preview opens beside the editor
-  await vscode.commands.executeCommand("asciidoc-rs.previewToSide");
+  await vscode.commands.executeCommand("asciidocrs.previewToSide");
   const previewTab = await until("the preview", () =>
     vscode.window.tabGroups.all
       .flatMap((group) => group.tabs)
       .find(
         (tab) =>
           tab.input instanceof vscode.TabInputWebview &&
-          tab.input.viewType.includes("asciidoc-rs.preview"),
+          tab.input.viewType.includes("asciidocrs.preview"),
       ),
   );
   assert.strictEqual(previewTab.label, "Preview sample.adoc");
@@ -92,10 +92,10 @@ export async function run(): Promise<void> {
   // bold toggles on the word under the cursor, and back
   const editor = vscode.window.activeTextEditor!;
   editor.selection = new vscode.Selection(2, 4, 2, 4);
-  await vscode.commands.executeCommand("asciidoc-rs.toggleBold");
+  await vscode.commands.executeCommand("asciidocrs.toggleBold");
   assert.strictEqual(scratch.lineAt(2).text, "== *One*");
   editor.selection = new vscode.Selection(2, 5, 2, 5);
-  await vscode.commands.executeCommand("asciidoc-rs.toggleBold");
+  await vscode.commands.executeCommand("asciidocrs.toggleBold");
   assert.strictEqual(scratch.lineAt(2).text, "== One");
   await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
   console.log("extension test passed");

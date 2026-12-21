@@ -1,9 +1,9 @@
 {
-  "name": "asciidoc-rs",
-  "displayName": "AsciiDoc (asciidoctor-rs)",
-  "description": "AsciiDoc in VS Code with asciidoctor-rs: highlighting, a preview rendered by asciidoctor-rs, diagnostics from asciidoc-lint, formatting with asciidoc-format, the outline and go to definition.",
+  "name": "asciidocrs",
+  "displayName": "AsciiDoc (asciidocrs)",
+  "description": "AsciiDoc in VS Code with asciidoctor-rs: highlighting, a preview rendered by asciidoctor-rs, diagnostics from asciidocrs-lint, formatting with asciidocrs-format, the outline and go to definition.",
   "version": "0.1.0",
-  "publisher": "asciidoctor-rs",
+  "publisher": "asciidocrs",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -40,53 +40,53 @@
     ],
     "commands": [
       {
-        "command": "asciidoc-rs.restartServer",
-        "title": "AsciiDoc (asciidoctor-rs): Restart the language server"
+        "command": "asciidocrs.restartServer",
+        "title": "AsciiDoc (asciidocrs): Restart the language server"
       },
       {
-        "command": "asciidoc-rs.preview",
-        "title": "AsciiDoc (asciidoctor-rs): Open Preview",
+        "command": "asciidocrs.preview",
+        "title": "AsciiDoc (asciidocrs): Open Preview",
         "icon": "$(open-preview)"
       },
       {
-        "command": "asciidoc-rs.previewToSide",
-        "title": "AsciiDoc (asciidoctor-rs): Open Preview to the Side",
+        "command": "asciidocrs.previewToSide",
+        "title": "AsciiDoc (asciidocrs): Open Preview to the Side",
         "icon": "$(open-preview)"
       },
       {
-        "command": "asciidoc-rs.lockedPreviewToSide",
-        "title": "AsciiDoc (asciidoctor-rs): Open Locked Preview to the Side"
+        "command": "asciidocrs.lockedPreviewToSide",
+        "title": "AsciiDoc (asciidocrs): Open Locked Preview to the Side"
       },
       {
-        "command": "asciidoc-rs.exportHtml",
-        "title": "AsciiDoc (asciidoctor-rs): Export to HTML"
+        "command": "asciidocrs.exportHtml",
+        "title": "AsciiDoc (asciidocrs): Export to HTML"
       },
       {
-        "command": "asciidoc-rs.exportPdf",
-        "title": "AsciiDoc (asciidoctor-rs): Export to PDF"
+        "command": "asciidocrs.exportPdf",
+        "title": "AsciiDoc (asciidocrs): Export to PDF"
       },
       {
-        "command": "asciidoc-rs.toggleBold",
-        "title": "AsciiDoc (asciidoctor-rs): Toggle Bold"
+        "command": "asciidocrs.toggleBold",
+        "title": "AsciiDoc (asciidocrs): Toggle Bold"
       },
       {
-        "command": "asciidoc-rs.toggleItalic",
-        "title": "AsciiDoc (asciidoctor-rs): Toggle Italic"
+        "command": "asciidocrs.toggleItalic",
+        "title": "AsciiDoc (asciidocrs): Toggle Italic"
       },
       {
-        "command": "asciidoc-rs.toggleMonospace",
-        "title": "AsciiDoc (asciidoctor-rs): Toggle Monospace"
+        "command": "asciidocrs.toggleMonospace",
+        "title": "AsciiDoc (asciidocrs): Toggle Monospace"
       }
     ],
     "configuration": {
-      "title": "AsciiDoc (asciidoctor-rs)",
+      "title": "AsciiDoc (asciidocrs)",
       "properties": {
-        "asciidoc-rs.server.path": {
+        "asciidocrs.server.path": {
           "type": "string",
-          "default": "asciidoc-lsp",
-          "markdownDescription": "The `asciidoc-lsp` executable: a name looked for on `PATH`, or a path (`${workspaceFolder}` stands for the first workspace folder; a relative path starts from it). Build it with `cargo install --path crates/asciidoc-lsp`."
+          "default": "asciidocrs-lsp",
+          "markdownDescription": "The `asciidocrs-lsp` executable: a name looked for on `PATH`, or a path (`${workspaceFolder}` stands for the first workspace folder; a relative path starts from it). Build it with `cargo install --path crates/asciidocrs-lsp`."
         },
-        "asciidoc-rs.trace.server": {
+        "asciidocrs.trace.server": {
           "type": "string",
           "enum": [
             "off",
@@ -96,22 +96,22 @@
           "default": "off",
           "description": "Trace the messages between VS Code and the language server (in the output panel)."
         },
-        "asciidoc-rs.preview.scrollPreviewWithEditor": {
+        "asciidocrs.preview.scrollPreviewWithEditor": {
           "type": "boolean",
           "default": true,
           "description": "Scroll the preview with the editor."
         },
-        "asciidoc-rs.preview.scrollEditorWithPreview": {
+        "asciidocrs.preview.scrollEditorWithPreview": {
           "type": "boolean",
           "default": true,
           "description": "Scroll the editor with the preview."
         },
-        "asciidoc-rs.preview.useEditorStyle": {
+        "asciidocrs.preview.useEditorStyle": {
           "type": "boolean",
           "default": false,
           "description": "Give the preview the colours of the editor's theme rather than Asciidoctor's default stylesheet."
         },
-        "asciidoc-rs.preview.styles": {
+        "asciidocrs.preview.styles": {
           "type": "array",
           "items": {
             "type": "string"
@@ -119,7 +119,7 @@
           "default": [],
           "markdownDescription": "Stylesheets added to the preview after the document's own: URLs, or paths relative to the workspace folder."
         },
-        "asciidoc-rs.pasteImage.folder": {
+        "asciidocrs.pasteImage.folder": {
           "type": "string",
           "default": "images",
           "description": "The folder, relative to the document, where pasted images are saved."
@@ -136,67 +136,67 @@
     "menus": {
       "editor/title": [
         {
-          "command": "asciidoc-rs.previewToSide",
+          "command": "asciidocrs.previewToSide",
           "when": "editorLangId == asciidoc",
           "group": "navigation"
         }
       ],
       "commandPalette": [
         {
-          "command": "asciidoc-rs.preview",
+          "command": "asciidocrs.preview",
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidoc-rs.previewToSide",
+          "command": "asciidocrs.previewToSide",
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidoc-rs.lockedPreviewToSide",
+          "command": "asciidocrs.lockedPreviewToSide",
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidoc-rs.exportHtml",
+          "command": "asciidocrs.exportHtml",
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidoc-rs.exportPdf",
+          "command": "asciidocrs.exportPdf",
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidoc-rs.toggleBold",
+          "command": "asciidocrs.toggleBold",
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidoc-rs.toggleItalic",
+          "command": "asciidocrs.toggleItalic",
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidoc-rs.toggleMonospace",
+          "command": "asciidocrs.toggleMonospace",
           "when": "editorLangId == asciidoc"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "asciidoc-rs.preview",
+        "command": "asciidocrs.preview",
         "key": "ctrl+shift+v",
         "mac": "cmd+shift+v",
         "when": "editorLangId == asciidoc"
       },
       {
-        "command": "asciidoc-rs.previewToSide",
+        "command": "asciidocrs.previewToSide",
         "key": "ctrl+k v",
         "mac": "cmd+k v",
         "when": "editorLangId == asciidoc"
       },
       {
-        "command": "asciidoc-rs.toggleBold",
+        "command": "asciidocrs.toggleBold",
         "key": "ctrl+b",
         "mac": "cmd+b",
         "when": "editorTextFocus && editorLangId == asciidoc"
       },
       {
-        "command": "asciidoc-rs.toggleItalic",
+        "command": "asciidocrs.toggleItalic",
         "key": "ctrl+i",
         "mac": "cmd+i",
         "when": "editorTextFocus && editorLangId == asciidoc"

@@ -1,0 +1,20 @@
+[package]
+name = "asciidocrs-format"
+description = "Formats AsciiDoc documents, keeping what they mean"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asciidocrs-format"
+path = "src/main.rs"
+
+[dependencies]
+asciidocrs-parser.workspace = true
+toml = "1"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json.workspace = true

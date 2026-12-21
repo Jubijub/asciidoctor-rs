@@ -1,0 +1,12 @@
+[package]
+name = "asciidocrs-parser"
+description = "Lossless AsciiDoc parser: a concrete syntax tree, a typed AST over it, and its lowering to the AsciiDoc ASG"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rowan.workspace = true
+serde_json.workspace = true

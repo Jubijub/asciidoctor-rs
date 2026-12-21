@@ -3,8 +3,8 @@
 
 * docs/showcase/html/*.adoc: the source, then Asciidoctor (Ruby, from ../asciidoctor) and
   asciidoctor-rs side by side, with whether their HTML is the same;
-* docs/showcase/format/*.adoc: the source and what asciidoc-format makes of it;
-* docs/showcase/lint/*.adoc: the source and what asciidoc-lint finds (all rules).
+* docs/showcase/format/*.adoc: the source and what asciidocrs-format makes of it;
+* docs/showcase/lint/*.adoc: the source and what asciidocrs-lint finds (all rules).
 
 The first line of a snippet may be a comment (`// works: ...`, `// differs: ...`, `// ours
 only: ...`) shown as its caption. The page goes to target/showcase/index.html. Builds the
@@ -22,7 +22,7 @@ WORKSPACE = REPO.parent
 SHOWCASE = REPO / "docs/showcase"
 OUT = REPO / "target/showcase"
 BIN = REPO / "target/release"
-CSS = (REPO / "crates/asciidoctor/data/asciidoctor-default.css").read_text()
+CSS = (REPO / "crates/asciidocrs-html/data/asciidoctor-default.css").read_text()
 
 CHAR_REF = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
 
@@ -81,7 +81,7 @@ def section_html(path):
 def format_html(path):
     source = path.read_text()
     note, css = caption(source)
-    result = subprocess.run([str(BIN / "asciidoc-format"), "-"], input=source,
+    result = subprocess.run([str(BIN / "asciidocrs-format"), "-"], input=source,
                             capture_output=True, text=True)
     changed = result.stdout != source
     verdict = ("<span class='diff'>reformatted</span>" if changed
@@ -92,28 +92,28 @@ def format_html(path):
 <p class="note">{html.escape(note)}</p>
 <div class="cols">
 <div class="col"><div class="label">before</div><pre class="src">{html.escape(source)}</pre></div>
-<div class="col"><div class="label">after asciidoc-format</div><pre class="src">{html.escape(result.stdout)}</pre></div>
+<div class="col"><div class="label">after asciidocrs-format</div><pre class="src">{html.escape(result.stdout)}</pre></div>
 </div>
 </section>"""
 
 
 def lint_html(path):
     source = path.read_text()
-    result = subprocess.run([str(BIN / "asciidoc-lint"), "--select", "ALL", "-"], input=source,
+    result = subprocess.run([str(BIN / "asciidocrs-lint"), "--select", "ALL", "-"], input=source,
                             capture_output=True, text=True)
     return f"""
 <section class="snippet info">
 <h3>{html.escape(path.name)}</h3>
 <div class="cols">
 <div class="col"><div class="label">source</div><pre class="src">{html.escape(source)}</pre></div>
-<div class="col"><div class="label">asciidoc-lint --select ALL</div><pre class="src">{html.escape(result.stdout)}</pre></div>
+<div class="col"><div class="label">asciidocrs-lint --select ALL</div><pre class="src">{html.escape(result.stdout)}</pre></div>
 </div>
 </section>"""
 
 
 def main():
-    subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidoctor",
-                    "-p", "asciidoc-format", "-p", "asciidoc-lint"], cwd=REPO, check=True)
+    subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidocrs-html",
+                    "-p", "asciidocrs-format", "-p", "asciidocrs-lint"], cwd=REPO, check=True)
     parts = ["<h2>HTML: Asciidoctor (Ruby) and asciidoctor-rs</h2>"]
     parts += [section_html(p) for p in sorted((SHOWCASE / "html").glob("*.adoc"))]
     parts.append("<h2>Formatter</h2>")

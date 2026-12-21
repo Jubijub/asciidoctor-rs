@@ -6,7 +6,7 @@ Asciidoctor (Ruby) and Asciidoctor.js, plus a script that runs the
 https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck[AsciiDoc TCK] against them.
 The goal is a baseline: the expected ASG for any input can be checked against
 what the reference implementations actually do, before asciidoctor-rs is held to it.
-The script runs asciidoctor-rs itself too, through its adapter `crates/asciidoc-tck-adapter`
+The script runs asciidoctor-rs itself too, through its adapter `crates/asciidocrs-tck-adapter`
 (see `../docs/parser.adoc`).
 
 toc::[]

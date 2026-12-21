@@ -36,60 +36,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
-name = "asciidoc-format"
+name = "asciidocrs-format"
 version = "0.1.0"
 dependencies = [
- "asciidoc-parser",
+ "asciidocrs-parser",
  "serde",
  "serde_json",
  "toml",
 ]
 
 [[package]]
-name = "asciidoc-lint"
+name = "asciidocrs-html"
 version = "0.1.0"
 dependencies = [
- "asciidoc-format",
- "asciidoc-parser",
- "asciidoctor",
- "rowan",
- "serde_json",
-]
-
-[[package]]
-name = "asciidoc-lsp"
-version = "0.1.0"
-dependencies = [
- "asciidoc-format",
- "asciidoc-lint",
- "asciidoc-parser",
- "asciidoctor",
- "asciidoctor-pdf",
- "lsp-server",
- "serde_json",
-]
-
-[[package]]
-name = "asciidoc-parser"
-version = "0.1.0"
-dependencies = [
- "rowan",
- "serde_json",
-]
-
-[[package]]
-name = "asciidoc-tck-adapter"
-version = "0.1.0"
-dependencies = [
- "asciidoc-parser",
- "serde_json",
-]
-
-[[package]]
-name = "asciidoctor"
-version = "0.1.0"
-dependencies = [
- "asciidoc-parser",
+ "asciidocrs-parser",
  "giallo",
  "jiff",
  "serde_json",
@@ -97,11 +57,43 @@ dependencies = [
 ]
 
 [[package]]
-name = "asciidoctor-pdf"
+name = "asciidocrs-lint"
 version = "0.1.0"
 dependencies = [
- "asciidoc-parser",
- "asciidoctor",
+ "asciidocrs-format",
+ "asciidocrs-html",
+ "asciidocrs-parser",
+ "rowan",
+ "serde_json",
+]
+
+[[package]]
+name = "asciidocrs-lsp"
+version = "0.1.0"
+dependencies = [
+ "asciidocrs-format",
+ "asciidocrs-html",
+ "asciidocrs-lint",
+ "asciidocrs-parser",
+ "asciidocrs-pdf",
+ "lsp-server",
+ "serde_json",
+]
+
+[[package]]
+name = "asciidocrs-parser"
+version = "0.1.0"
+dependencies = [
+ "rowan",
+ "serde_json",
+]
+
+[[package]]
+name = "asciidocrs-pdf"
+version = "0.1.0"
+dependencies = [
+ "asciidocrs-html",
+ "asciidocrs-parser",
  "hypher",
  "krilla",
  "krilla-svg",
@@ -110,6 +102,14 @@ dependencies = [
  "serde_json",
  "skrifa",
  "usvg",
+]
+
+[[package]]
+name = "asciidocrs-tck-adapter"
+version = "0.1.0"
+dependencies = [
+ "asciidocrs-parser",
+ "serde_json",
 ]
 
 [[package]]

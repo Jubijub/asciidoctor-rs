@@ -185,7 +185,7 @@
     "body": [
       "embed::${1:https://}[]"
     ],
-    "description": "Rich content from a URL (asciidoctor-rs)"
+    "description": "Rich content from a URL (asciidocrs)"
   },
   "Footnote": {
     "prefix": "footnote",
