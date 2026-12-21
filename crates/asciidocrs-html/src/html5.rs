@@ -102,6 +102,7 @@ impl<'p> Html5<'p> {
             highlighted: Cell::new(false),
             verbatim: Cell::new(false),
             doc_blocks: Vec::new(),
+            doc_header: None,
             manname_id: None,
             in_part: Cell::new(false),
             converted_footnotes: RefCell::new(HashMap::new()),
@@ -183,6 +184,8 @@ struct Html5<'p> {
     verbatim: Cell<bool>,
     /// The blocks of the document, for `toc::[]`.
     doc_blocks: Vec<Block>,
+    /// The document's header, for references to the document.
+    doc_header: Option<model::Header>,
     /// The id generated for the Name section of a man page.
     manname_id: Option<String>,
     /// Whether the blocks being converted are those of a part (a level-0 section of a book).
@@ -289,9 +292,24 @@ impl Html5<'_> {
         for block in &mut doc.blocks {
             self.prepare_block(block, &mut state, &mut refs);
         }
+        // the document's id refers to it, by its reference text or title
+        if let Some(header) = &doc.header
+            && let Some(id) = &header.id
+        {
+            let text = match &header.reftext {
+                Some(reftext) if !reftext.is_empty() => RefText::Written(reftext.clone()),
+                _ => RefText::Title(header.title.clone()),
+            };
+            refs.entry(id.clone()).or_insert(Some(text));
+        }
+        self.doc_header = doc.header.clone();
         self.refs = refs;
         self.title_ids = state.title_ids;
         self.doc_blocks = doc.blocks.clone();
+        // the footnotes of titles converted for their ids are numbered, then the counter
+        // starts again as Asciidoctor restores the attributes before converting (so footnotes
+        // in headings are numbered out of sequence)
+        self.footnote_number.set(0);
     }
 
     fn prepare_blocks(
@@ -3057,8 +3075,10 @@ impl Html5<'_> {
             if this_doc {
                 fragment = x.fragment.clone().unwrap_or_default();
                 if fragment.is_empty() {
+                    // the document itself: its reference text or title (`Document#xreftext`)
                     let text = if inlines.is_empty() {
-                        "[^top]".to_owned()
+                        self.document_xreftext()
+                            .unwrap_or_else(|| "[^top]".to_owned())
                     } else {
                         self.inlines(inlines)
                     };
@@ -3104,9 +3124,10 @@ impl Html5<'_> {
         };
         let fragment = fragment.as_str();
         if fragment.is_empty() {
-            // the top of the document
+            // the top of the document: its reference text or title (`Document#xreftext`)
             let text = if inlines.is_empty() {
-                "[^top]".to_owned()
+                self.document_xreftext()
+                    .unwrap_or_else(|| "[^top]".to_owned())
             } else {
                 self.inlines(inlines)
             };
@@ -3143,6 +3164,15 @@ impl Html5<'_> {
             }
         };
         format!("<a href=\"#{fragment}\"{class}>{text}</a>")
+    }
+
+    /// `Document#xreftext`: its reference text, else its title.
+    fn document_xreftext(&self) -> Option<String> {
+        let header = self.doc_header.as_ref()?;
+        match &header.reftext {
+            Some(reftext) if !reftext.is_empty() => Some(escape(reftext)),
+            _ => (!header.title.is_empty()).then(|| self.inlines(&header.title)),
+        }
     }
 
     fn footnote(

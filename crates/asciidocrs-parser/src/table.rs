@@ -265,6 +265,10 @@ pub fn parse_colspecs(records: &str) -> Vec<ColumnSpec> {
             to_usize(&records)
         ];
     }
+    // nothing (`"".split` is empty in Ruby): no specs, the first row gives the columns
+    if records.is_empty() {
+        return Vec::new();
+    }
     let separator = if records.contains(',') { ',' } else { ';' };
     let mut specs = Vec::new();
     for record in records.split(separator) {

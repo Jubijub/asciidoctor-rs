@@ -70,6 +70,9 @@ pub struct Header {
     /// The id and roles the attribute lines and anchor above the title give.
     pub id: Option<String>,
     pub roles: Vec<String>,
+    /// The reference text the attribute lines or anchor above the title give
+    /// (`Document#reftext`).
+    pub reftext: Option<String>,
     pub authors: Vec<crate::Author>,
     /// `None` for a header that is only the title the `doctitle` attribute gives.
     pub location: Option<Loc>,
@@ -832,6 +835,7 @@ impl Lowering<'_> {
                 title: title.clone(),
                 id: None,
                 roles: Vec::new(),
+                reftext: None,
                 authors: Vec::new(),
                 location: None,
             });
@@ -851,13 +855,17 @@ impl Lowering<'_> {
                     end = Some(e);
                 }
                 // the attribute lines and anchors above the title
-                let (mut id, mut roles) = (None, Vec::new());
+                let (mut id, mut roles, mut reftext) = (None, Vec::new(), None);
                 for child in header.syntax().children() {
                     match child.kind() {
                         BLOCK_ATTRIBUTE_LINE => {
                             if let Some(list) = token_of(&child, ATTRLIST) {
-                                let sh = crate::attrlist::AttrList::parse(&self.token_text(&list))
-                                    .shorthand();
+                                let list =
+                                    crate::attrlist::AttrList::parse(&self.token_text(&list));
+                                if let Some(r) = list.get("reftext") {
+                                    reftext = Some(r.to_owned());
+                                }
+                                let sh = list.shorthand();
                                 id = sh.id.or(id);
                                 roles.extend(sh.roles);
                             }
@@ -865,7 +873,11 @@ impl Lowering<'_> {
                         BLOCK_ANCHOR => {
                             if let Some(list) = token_of(&child, ATTRLIST) {
                                 let text = list.text();
-                                id = Some(text.split(',').next().unwrap_or(text).to_owned());
+                                let (anchor, text) = text.split_once(',').unwrap_or((text, ""));
+                                id = Some(anchor.to_owned());
+                                if !text.trim().is_empty() {
+                                    reftext = Some(text.trim().to_owned());
+                                }
                             }
                         }
                         DOCUMENT_TITLE => break,
@@ -876,6 +888,7 @@ impl Lowering<'_> {
                     title,
                     id: id.filter(|i| !i.is_empty()),
                     roles,
+                    reftext,
                     authors: self.authors.clone(),
                     location,
                 });
@@ -994,7 +1007,21 @@ impl Lowering<'_> {
                 }))
         };
         if intro_len == 0 || is_intro(lowered[0].0) {
-            return lowered.into_iter().map(|(_, v, _)| v).collect();
+            // an open block there is the introduction (`new_block.style = 'partintro'`)
+            return lowered
+                .into_iter()
+                .enumerate()
+                .map(|(k, (_, mut v, _))| {
+                    if k == 0
+                        && intro_len > 0
+                        && v.name == "open"
+                        && matches!(v.style.as_deref(), None | Some("open"))
+                    {
+                        v.style = Some("partintro".into());
+                    }
+                    v
+                })
+                .collect();
         }
         let mut lowered = lowered.into_iter();
         let intro: Vec<_> = lowered.by_ref().take(intro_len).collect();

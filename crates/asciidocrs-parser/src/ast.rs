@@ -804,8 +804,8 @@ impl InlineMacro {
     /// For an anchor: its id and reference text.
     pub fn anchor(&self) -> (String, Option<String>) {
         if let Some(target) = token(&self.0, MACRO_TARGET) {
-            // `anchor:id[reftext]`
-            let reftext = token(&self.0, ATTRLIST).map(|t| t.text().to_owned());
+            // `anchor:id[reftext]`, its escaped brackets unescaped
+            let reftext = token(&self.0, ATTRLIST).map(|t| t.text().replace("\\]", "]"));
             return (target.text().to_owned(), reftext.filter(|r| !r.is_empty()));
         }
         let list = token(&self.0, ATTRLIST).map_or(String::new(), |t| t.text().to_owned());
