@@ -1263,10 +1263,13 @@ impl Lowering<'_> {
             .clone()
             .filter(|id| !id.is_empty())
             .or_else(|| title_anchor.map(|(id, _)| id));
-        if let Some(title) = &meta.title
-            && !matches!(block, AstBlock::Section(_) | AstBlock::DiscreteHeading(_))
-        {
-            out.title = Some(self.inlines(&title.inlines()));
+        if !matches!(block, AstBlock::Section(_) | AstBlock::DiscreteHeading(_)) {
+            if let Some(title) = &meta.title {
+                out.title = Some(self.inlines(&title.inlines()));
+            } else if let Some(title) = meta.attributes.get("title") {
+                // a `title` attribute is the block's title too (`attributes['title']`)
+                out.title = Some(self.text_inlines(title));
+            }
         }
         let (positional_names, macro_attrs): (&[&str], _) = match block {
             AstBlock::BlockMacro(m) => {

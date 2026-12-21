@@ -43,6 +43,8 @@ impl AttrList {
             }
             let (name, value, next, single_quoted) = read_entry(&chars, i);
             match name {
+                // `name=None`, unquoted, is ignored (`AttributeList#parse_attribute`)
+                Some(_) if value.as_deref() == Some(NONE) => {}
                 Some(name) => {
                     if single_quoted && name != "title" && name != "reftext" {
                         list.single_quoted.push(name.clone());
@@ -136,7 +138,7 @@ impl AttrList {
     }
 }
 
-fn parse_shorthand(value: &str, sh: &mut Shorthand) {
+pub(crate) fn parse_shorthand(value: &str, sh: &mut Shorthand) {
     let mut kind = 's';
     let mut current = String::new();
     let flush = |kind: char, current: &mut String, sh: &mut Shorthand| {
@@ -161,6 +163,9 @@ fn parse_shorthand(value: &str, sh: &mut Shorthand) {
     }
     flush(kind, &mut current, sh);
 }
+
+/// Stands for an unquoted `None` value, which drops its attribute.
+const NONE: &str = "\u{0}None";
 
 /// Reads one entry at `i`; returns its name (if named), its value, where it ends, and whether
 /// the value is single-quoted (closed, and not starting with a quote itself).
@@ -189,6 +194,9 @@ fn read_entry(chars: &[char], i: usize) -> (Option<String>, Option<String>, usiz
             let (v, n) = read_value(chars, j);
             next = n;
             let quoted = single(j, &v);
+            if !matches!(chars.get(j), Some('"' | '\'')) && v.as_deref() == Some("None") {
+                return (Some(name.to_owned()), Some(NONE.to_owned()), next, false);
+            }
             return (Some(name.to_owned()), v, next, quoted);
         }
     }

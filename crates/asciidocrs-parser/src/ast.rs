@@ -174,6 +174,7 @@ impl Block {
     /// [`Self::metadata`], with `text` giving the text of the attribute lists.
     pub fn metadata_with(&self, text: TokenText<'_>) -> BlockMetadata {
         let mut meta = BlockMetadata::default();
+        let mut options: Vec<String> = Vec::new();
         for element in self.syntax().children_with_tokens() {
             if !is_metadata_element(&element) {
                 break;
@@ -183,39 +184,91 @@ impl Block {
             };
             match child.kind() {
                 BLOCK_ATTRIBUTE_LINE => {
+                    // the lines go into the same attributes, one after the other, as
+                    // `parse_block_metadata_line` reads them: a positional value replaces the
+                    // one at its index, a named one the one of its name; the shorthand of a
+                    // first positional value applies at once (`parse_style_attribute`): its id,
+                    // its roles after the current ones, its options, and its style, if it has
+                    // one, in place of the current style
                     let list = BlockAttributeLine(child).attributes_with(text);
-                    let sh = list.shorthand();
-                    if sh.style.is_some() {
-                        meta.shorthand.style = sh.style;
+                    if list.get("title").is_some() {
+                        // the last title wins, a line's or an attribute's
+                        meta.title = None;
                     }
-                    if sh.id.is_some() {
-                        meta.shorthand.id = sh.id;
+                    let merged = &mut meta.attributes;
+                    let current_style = merged.positional.first().cloned().flatten();
+                    options.extend(list.named_options());
+                    for (name, value) in list.named.iter().cloned() {
+                        merged.named.retain(|(n, _)| *n != name);
+                        merged.single_quoted.retain(|k| *k != name);
+                        merged.named.push((name, value));
                     }
-                    meta.shorthand.roles.extend(sh.roles);
-                    meta.shorthand.options.extend(sh.options);
-                    // the positional values follow those of the lists before
-                    let shift = meta.attributes.positional.len();
-                    meta.attributes
+                    for (n, value) in list.positional.iter().cloned().enumerate() {
+                        let Some(value) = value else { continue };
+                        if merged.positional.len() <= n {
+                            merged.positional.resize(n + 1, None);
+                        }
+                        merged.positional[n] = Some(value);
+                        let key = format!("${}", n + 1);
+                        merged.single_quoted.retain(|k| *k != key);
+                    }
+                    merged
                         .single_quoted
-                        .extend(list.single_quoted.iter().map(|key| {
-                            match key.strip_prefix('$').and_then(|n| n.parse::<usize>().ok()) {
-                                Some(n) => format!("${}", n + shift),
-                                None => key.clone(),
+                        .extend(list.single_quoted.iter().cloned());
+                    if let Some(Some(first)) = list.positional.first() {
+                        let style = if first.contains(' ') {
+                            Some(first.clone())
+                        } else {
+                            let mut sh = Shorthand::default();
+                            crate::attrlist::parse_shorthand(first, &mut sh);
+                            if let Some(id) = sh.id {
+                                merged.named.retain(|(n, _)| n != "id");
+                                merged.named.push(("id".to_owned(), id));
                             }
-                        }));
-                    meta.attributes.positional.extend(list.positional);
-                    meta.attributes.named.extend(list.named);
+                            if !sh.roles.is_empty() {
+                                let role = match merged.get("role").filter(|r| !r.is_empty()) {
+                                    Some(existing) => format!("{existing} {}", sh.roles.join(" ")),
+                                    None => sh.roles.join(" "),
+                                };
+                                merged.named.retain(|(n, _)| n != "role");
+                                merged.named.push(("role".to_owned(), role));
+                            }
+                            options.extend(sh.options);
+                            sh.style
+                        };
+                        merged.positional[0] = style.or(current_style);
+                    }
                 }
                 BLOCK_ANCHOR => {
                     if let Some(id) = BlockAnchor(child).id() {
-                        meta.shorthand.id = Some(id);
+                        meta.attributes.named.retain(|(n, _)| n != "id");
+                        meta.attributes.named.push(("id".to_owned(), id));
                     }
                 }
-                BLOCK_TITLE => meta.title = BlockTitle(child).inlines(),
+                BLOCK_TITLE => {
+                    meta.attributes.named.retain(|(n, _)| n != "title");
+                    meta.title = BlockTitle(child).inlines();
+                }
                 ATTRIBUTE_ENTRY => meta.attribute_entries.push(AttributeEntry(child)),
                 _ => {}
             }
         }
+        let mut unique = Vec::new();
+        for option in options {
+            if !unique.contains(&option) {
+                unique.push(option);
+            }
+        }
+        meta.shorthand = Shorthand {
+            style: meta.attributes.positional.first().cloned().flatten(),
+            id: meta.attributes.get("id").map(str::to_owned),
+            roles: meta
+                .attributes
+                .get("role")
+                .map(|r| r.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            options: unique,
+        };
         meta
     }
 
