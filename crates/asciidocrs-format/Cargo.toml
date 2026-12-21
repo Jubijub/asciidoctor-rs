@@ -12,6 +12,8 @@ name = "asciidocrs-format"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+clap_complete.workspace = true
 asciidocrs-parser.workspace = true
 toml = "1"
 serde = { version = "1", features = ["derive"] }

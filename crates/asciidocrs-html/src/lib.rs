@@ -297,3 +297,18 @@ pub fn parse(src: &str, options: &Options) -> asciidocrs_parser::Parse {
     };
     parse_document_with_includes(src, attributes, &includes)
 }
+
+/// An attribute of the command line (`-a`): `NAME`, `NAME=VALUE`, or `NAME!` or `!NAME` to
+/// unset it, `@` at the end letting the document change it (as Asciidoctor's CLI and API
+/// take it).
+pub fn attribute_arg(arg: &str) -> (String, Option<String>) {
+    match arg.split_once('=') {
+        Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
+        None if arg.ends_with('!') || arg.ends_with("!@") => (arg.to_owned(), None),
+        None if arg.starts_with('!') && arg.len() > 1 => {
+            let soft = if arg.ends_with('@') { "@" } else { "" };
+            (format!("{}!{soft}", arg[1..].trim_end_matches('@')), None)
+        }
+        None => (arg.to_owned(), Some(String::new())),
+    }
+}

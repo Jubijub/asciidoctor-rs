@@ -12,6 +12,8 @@ name = "asciidocrs-pdf"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+clap_complete.workspace = true
 asciidocrs-parser.workspace = true
 asciidocrs-html = { path = "../asciidocrs-html" }
 hypher = "0.1.8"

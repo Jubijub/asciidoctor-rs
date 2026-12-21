@@ -35,9 +35,28 @@ use serde_json::{Value, json};
 
 use text::{LineIndex, path_to_uri, uri_to_path};
 
+/// A language server for AsciiDoc, over the standard input and output: an editor starts it.
+#[derive(clap::Parser)]
+#[command(name = "asciidocrs-lsp", version, max_term_width = 100)]
+struct Cli {
+    /// Talk over the standard input and output (the only way; accepted as editors pass it)
+    #[arg(long)]
+    stdio: bool,
+    /// Print the completion script of a shell
+    #[arg(long, value_name = "SHELL")]
+    completions: Option<clap_complete::Shell>,
+}
+
 fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
-    if std::env::args().any(|a| a == "--version" || a == "-V") {
-        println!("asciidocrs-lsp {}", env!("CARGO_PKG_VERSION"));
+    use clap::{CommandFactory, Parser};
+    let cli = Cli::parse();
+    if let Some(shell) = cli.completions {
+        clap_complete::generate(
+            shell,
+            &mut Cli::command(),
+            "asciidocrs-lsp",
+            &mut std::io::stdout(),
+        );
         return Ok(());
     }
     let (connection, io) = Connection::stdio();

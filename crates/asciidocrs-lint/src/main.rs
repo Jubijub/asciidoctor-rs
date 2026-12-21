@@ -7,127 +7,103 @@ use std::process::ExitCode;
 use asciidocrs_format::config::{self, Config};
 use asciidocrs_lint::{Diagnostic, RULES, Settings, find_rule, lint};
 
-const USAGE: &str = "\
-Usage: asciidocrs-lint [OPTIONS] [PATH]...
-
-Lints AsciiDoc documents: the files given, and the .adoc, .asciidoc, .asc and .ad files in the
-directories given (the current directory by default); `-` reads the standard input.
-
-Options:
-      --select <RULES>         Run these rules (codes or names, comma-separated, or ALL)
-      --extend-select <RULES>  Run these rules too
-      --ignore <RULES>         Don't run these rules
-      --line-width <N>         The width of line-too-long (default 80)
-  -a, --attribute <NAME>       Take this attribute as set (as `-a` when converting)
-      --fix                    Format the files first (asciidocrs-format, with their
-                               configuration), which fixes the rules marked [*]
-      --output-format <FORMAT> text (default) or json
-      --config <FILE>          Use this configuration file rather than the nearest
-                               asciidoc.toml
-      --list-rules             List the rules
-  -h, --help                   Print this help
-  -V, --version                Print the version
-
-Exit status: 0 when nothing is found, 1 when something is, 2 on an error.
-";
-
-#[derive(Default)]
+/// Lints AsciiDoc documents: the files given, and the .adoc, .asciidoc, .asc and .ad files of
+/// the directories given (the current directory by default); `-` reads the standard input.
+/// The configuration is the nearest asciidoc.toml.
+///
+/// Exit status: 0 when nothing is found, 1 when something is, 2 on an error.
+#[derive(clap::Parser)]
+#[command(name = "asciidocrs-lint", version, max_term_width = 100)]
 struct Args {
-    select: Option<Vec<String>>,
-    extend_select: Vec<String>,
-    ignore: Vec<String>,
-    line_width: Option<usize>,
-    attributes: Vec<String>,
-    json: bool,
-    fix: bool,
-    config: Option<PathBuf>,
+    /// Files or directories (`-`: the standard input)
+    #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
-}
-
-fn split(list: &str) -> Vec<String> {
-    list.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
+    /// Run these rules (codes or names, comma-separated, or ALL)
+    #[arg(long, value_name = "RULES", value_delimiter = ',')]
+    select: Option<Vec<String>>,
+    /// Run these rules too
+    #[arg(long = "extend-select", value_name = "RULES", value_delimiter = ',')]
+    extend_select: Vec<String>,
+    /// Don't run these rules
+    #[arg(long, value_name = "RULES", value_delimiter = ',')]
+    ignore: Vec<String>,
+    /// The width of line-too-long (default 80)
+    #[arg(long = "line-width", value_name = "N")]
+    line_width: Option<usize>,
+    /// Take this attribute as set (as `-a` when converting)
+    #[arg(short = 'a', long = "attribute", value_name = "NAME")]
+    attributes: Vec<String>,
+    /// Format the files first (asciidocrs-format, with their configuration), which fixes the
+    /// rules marked [*]
+    #[arg(long)]
+    fix: bool,
+    /// The format of the report
+    #[arg(long = "output-format", value_name = "FORMAT", value_parser = ["text", "json"], default_value = "text")]
+    output_format: String,
+    /// Use this configuration file rather than the nearest asciidoc.toml
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// List the rules
+    #[arg(long = "list-rules", exclusive = true)]
+    list_rules: bool,
+    /// Print the completion script of a shell
+    #[arg(long, value_name = "SHELL", exclusive = true)]
+    completions: Option<clap_complete::Shell>,
+    #[arg(skip)]
+    json: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args::default();
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
-            _ => (arg.clone(), None),
-        };
-        let mut value = |what: &str| {
-            inline
-                .clone()
-                .or_else(|| it.next())
-                .ok_or_else(|| format!("{name} needs {what}"))
-        };
-        match name.as_str() {
-            "-h" | "--help" => {
-                print!("{USAGE}");
-                std::process::exit(0);
-            }
-            "-V" | "--version" => {
-                println!("asciidocrs-lint {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
-            "--list-rules" => {
-                for rule in RULES {
-                    println!(
-                        "{} {:<26} {}{}{}",
-                        rule.code,
-                        rule.name,
-                        rule.summary,
-                        if rule.default {
-                            ""
-                        } else {
-                            " [off by default]"
-                        },
-                        if rule.fixable {
-                            " [fixed by asciidocrs-format]"
-                        } else {
-                            ""
-                        },
-                    );
-                }
-                std::process::exit(0);
-            }
-            "--fix" => args.fix = true,
-            "--select" => args.select = Some(split(&value("rules")?)),
-            "--extend-select" => args.extend_select.extend(split(&value("rules")?)),
-            "--ignore" => args.ignore.extend(split(&value("rules")?)),
-            "--line-width" => {
-                let v = value("a number")?;
-                args.line_width = Some(v.parse().map_err(|_| format!("bad line width: {v}"))?);
-            }
-            "-a" | "--attribute" => {
-                let v = value("an attribute")?;
-                let name = v.split('=').next().unwrap_or("").trim_end_matches('@');
-                args.attributes.push(name.to_owned());
-            }
-            "--output-format" => match value("a format")?.as_str() {
-                "text" => args.json = false,
-                "json" => args.json = true,
-                other => return Err(format!("bad output format: {other}")),
-            },
-            "--config" => args.config = Some(PathBuf::from(value("a file")?)),
-            "-" => args.paths.push(PathBuf::from("-")),
-            _ if name.starts_with('-') => return Err(format!("unknown option: {arg}")),
-            _ => args.paths.push(PathBuf::from(arg)),
+    use clap::{CommandFactory, Parser};
+    let mut args = Args::parse();
+    if let Some(shell) = args.completions {
+        clap_complete::generate(
+            shell,
+            &mut Args::command(),
+            "asciidocrs-lint",
+            &mut std::io::stdout(),
+        );
+        std::process::exit(0);
+    }
+    if args.list_rules {
+        for rule in RULES {
+            println!(
+                "{} {:<26} {}{}{}",
+                rule.code,
+                rule.name,
+                rule.summary,
+                if rule.default {
+                    ""
+                } else {
+                    " [off by default]"
+                },
+                if rule.fixable {
+                    " [fixed by asciidocrs-format]"
+                } else {
+                    ""
+                },
+            );
         }
+        std::process::exit(0);
     }
-    if args.paths.is_empty() {
-        args.paths.push(PathBuf::from("."));
-    }
+    // the attributes are named, without their value
+    args.attributes = args
+        .attributes
+        .iter()
+        .map(|a| {
+            a.split('=')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('@')
+                .to_owned()
+        })
+        .collect();
+    args.json = args.output_format == "json";
     Ok(args)
 }
 
-/// The settings of the linter and the formatting options for a file: its configuration
-/// (`--config`, else the nearest `asciidoc.toml`), its `per-file-ignores`, the command line.
+const USAGE: &str = "Run asciidocrs-lint --help for the options.";
+
 fn settings(args: &Args, path: &Path) -> Result<(Settings, asciidocrs_format::Options), String> {
     let file = match &args.config {
         Some(file) => Some(file.clone()),

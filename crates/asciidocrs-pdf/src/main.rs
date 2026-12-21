@@ -5,84 +5,74 @@
 //! asciidocrs-pdf -a pdf-theme=my.yml doc.adoc
 //! ```
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use asciidocrs_pdf::convert::{Options, convert};
+use clap::{CommandFactory, Parser};
 
-const USAGE: &str = "\
-Usage: asciidocrs-pdf [OPTION]... FILE...
-Converts AsciiDoc files to PDF.
+fn safe_mode(name: &str) -> Result<asciidocrs_html::SafeMode, String> {
+    asciidocrs_html::SafeMode::from_name(name)
+        .ok_or_else(|| format!("{name}: expected unsafe, safe, server or secure"))
+}
 
-  -o, --out-file FILE       write to FILE; default: the input with .pdf
-  -a, --attribute NAME[=VALUE]
-                            set a document attribute (NAME! unsets it); pdf-theme,
-                            pdf-themesdir and pdf-fontsdir choose the theme and fonts
-  -S, --safe-mode MODE      unsafe (the default), safe, server or secure: from safe on,
-                            includes stay in the document's directory
-      --theme THEME         the theme: a name, or a file ending in .yml
-  -h, --help                show this help
-  -V, --version             show the version
-";
+/// Converts AsciiDoc files to PDF (`-` reads the standard input), with asciidoctor-pdf's
+/// themes, fonts and layout.
+#[derive(Parser)]
+#[command(name = "asciidocrs-pdf", version, max_term_width = 100)]
+struct Cli {
+    /// The files to convert (`-`: the standard input)
+    #[arg(required_unless_present = "completions")]
+    files: Vec<String>,
+    /// Write to FILE; default: the input with .pdf (for the standard input, the standard
+    /// output)
+    #[arg(short, long = "out-file", value_name = "FILE")]
+    out_file: Option<String>,
+    /// Write the output files in DIR
+    #[arg(short = 'D', long = "destination-dir", value_name = "DIR")]
+    destination_dir: Option<PathBuf>,
+    /// The directory includes and images resolve against (default: the document's)
+    #[arg(short = 'B', long = "base-dir", value_name = "DIR")]
+    base_dir: Option<PathBuf>,
+    /// Set a document attribute: NAME, NAME=VALUE, NAME! or !NAME to unset it (pdf-theme,
+    /// pdf-themesdir and pdf-fontsdir choose the theme and the fonts)
+    #[arg(short, long = "attribute", value_name = "NAME[=VALUE]")]
+    attribute: Vec<String>,
+    /// unsafe (the default), safe, server or secure: from safe on, includes stay in the base
+    /// directory
+    #[arg(short = 'S', long = "safe-mode", value_name = "MODE", value_parser = safe_mode)]
+    safe_mode: Option<asciidocrs_html::SafeMode>,
+    /// The theme: a name (default, base, default-for-print, default-sans...), or a .yml file
+    #[arg(long, value_name = "THEME")]
+    theme: Option<String>,
+    /// Print the completion script of a shell
+    #[arg(long, value_name = "SHELL", exclusive = true)]
+    completions: Option<clap_complete::Shell>,
+}
 
 fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Some(shell) = cli.completions {
+        clap_complete::generate(
+            shell,
+            &mut Cli::command(),
+            "asciidocrs-pdf",
+            &mut std::io::stdout(),
+        );
+        return ExitCode::SUCCESS;
+    }
     let mut options = Options::default();
     // unsafe by default, as Asciidoctor's CLI
-    options.parse.safe = asciidocrs_html::SafeMode::Unsafe;
-    let mut out_file: Option<String> = None;
-    let mut inputs = Vec::new();
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        let mut value = |name: &str| {
-            args.next().ok_or_else(|| {
-                eprintln!("asciidocrs-pdf: {name} needs a value\n\n{USAGE}");
-                ExitCode::FAILURE
-            })
-        };
-        match arg.as_str() {
-            "-h" | "--help" => {
-                print!("{USAGE}");
-                return ExitCode::SUCCESS;
-            }
-            "-V" | "--version" => {
-                println!("asciidocrs-pdf {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
-            }
-            "-o" | "--out-file" => match value(&arg) {
-                Ok(v) => out_file = Some(v),
-                Err(code) => return code,
-            },
-            "-S" | "--safe-mode" => match value(&arg) {
-                Ok(v) => match asciidocrs_html::SafeMode::from_name(&v) {
-                    Some(mode) => options.parse.safe = mode,
-                    None => {
-                        eprintln!("asciidocrs-pdf: unknown safe mode {v}\n\n{USAGE}");
-                        return ExitCode::FAILURE;
-                    }
-                },
-                Err(code) => return code,
-            },
-            "-a" | "--attribute" => match value(&arg) {
-                Ok(v) => options.parse.attributes.push(attribute(&v)),
-                Err(code) => return code,
-            },
-            "--theme" => match value(&arg) {
-                Ok(v) => options.theme = Some(v),
-                Err(code) => return code,
-            },
-            _ if arg.starts_with('-') && arg != "-" => {
-                eprintln!("asciidocrs-pdf: unknown option {arg}\n\n{USAGE}");
-                return ExitCode::FAILURE;
-            }
-            _ => inputs.push(arg),
-        }
-    }
-    if inputs.is_empty() {
-        eprint!("{USAGE}");
-        return ExitCode::FAILURE;
-    }
-    for input in &inputs {
-        if let Err(e) = run(input, out_file.as_deref(), &options) {
+    options.parse.safe = cli.safe_mode.unwrap_or(asciidocrs_html::SafeMode::Unsafe);
+    options.theme = cli.theme.clone();
+    options.parse.attributes.extend(
+        cli.attribute
+            .iter()
+            .map(|a| asciidocrs_html::attribute_arg(a)),
+    );
+    for input in &cli.files {
+        if let Err(e) = run(input, &cli, &options) {
             eprintln!("asciidocrs-pdf: {input}: {e}");
             return ExitCode::FAILURE;
         }
@@ -90,29 +80,46 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `NAME`, `NAME=VALUE` or `NAME!` (unset).
-fn attribute(arg: &str) -> (String, Option<String>) {
-    match arg.split_once('=') {
-        Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
-        None if arg.ends_with('!') => (arg.to_owned(), None),
-        None => (arg.to_owned(), Some(String::new())),
-    }
-}
-
-fn run(input: &str, out_file: Option<&str>, options: &Options) -> Result<(), String> {
+fn run(input: &str, cli: &Cli, options: &Options) -> Result<(), String> {
     let mut options = options.clone();
-    let path = Path::new(input);
-    let src = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let dir = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
-        _ => PathBuf::from("."),
+    let (src, dir) = if input == "-" {
+        let mut src = String::new();
+        std::io::stdin()
+            .read_to_string(&mut src)
+            .map_err(|e| e.to_string())?;
+        (src, PathBuf::from("."))
+    } else {
+        let path = Path::new(input);
+        options.parse.path = Some(input.to_owned());
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
+            _ => PathBuf::from("."),
+        };
+        (
+            std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+            dir,
+        )
     };
+    let dir = cli.base_dir.clone().unwrap_or(dir);
     options.parse.base_dir = Some(dir.canonicalize().map_err(|e| e.to_string())?);
-    options.parse.path = Some(input.to_owned());
     let pdf = convert(&src, &options)?;
-    let out = match out_file {
-        Some(out) => out.to_owned(),
-        None => path.with_extension("pdf").to_string_lossy().into_owned(),
+    let out = match (&cli.out_file, input) {
+        (Some(out), _) => out.clone(),
+        (None, "-") => "-".to_owned(),
+        (None, _) => {
+            let name = Path::new(input).with_extension("pdf");
+            match &cli.destination_dir {
+                Some(dir) => dir.join(name.file_name().unwrap_or_default()),
+                None => name,
+            }
+            .to_string_lossy()
+            .into_owned()
+        }
     };
-    std::fs::write(out, pdf).map_err(|e| e.to_string())
+    if out == "-" {
+        use std::io::Write;
+        std::io::stdout().write_all(&pdf).map_err(|e| e.to_string())
+    } else {
+        std::fs::write(out, pdf).map_err(|e| e.to_string())
+    }
 }

@@ -7,89 +7,54 @@ use std::process::ExitCode;
 use asciidocrs_format::config::{self, Config};
 use asciidocrs_format::{Options, ProseWrap, format};
 
-const USAGE: &str = "\
-Usage: asciidocrs-format [OPTIONS] [PATH]...
-
-Formats AsciiDoc documents in place: the files given, and the .adoc, .asciidoc, .asc and .ad
-files in the directories given (the current directory by default). With `-`, formats the
-standard input to the standard output.
-
-Options:
-      --check              Write nothing; list the files that would change and exit with 1
-                           if any would
-      --line-width <N>     Wrap prose at N characters (default 80)
-      --prose-wrap <MODE>  wrap (default), keep, sentence or never
-      --config <FILE>      Use this configuration file rather than the nearest
-                           asciidoc.toml
-  -h, --help               Print this help
-  -V, --version            Print the version
-
-Exit status: 0 when all went well, 1 with --check when a file would change, 2 on an error.
-";
-
+/// Formats AsciiDoc documents in place: the files given, and the .adoc, .asciidoc, .asc and .ad
+/// files of the directories given (the current directory by default); `-` formats the
+/// standard input to the standard output. The configuration is the nearest asciidoc.toml.
+///
+/// Exit status: 0 when all went well, 1 with --check when a file would change, 2 on an
+/// error.
+#[derive(clap::Parser)]
+#[command(name = "asciidocrs-format", version, max_term_width = 100)]
 struct Args {
-    check: bool,
-    line_width: Option<usize>,
-    prose_wrap: Option<ProseWrap>,
-    config: Option<PathBuf>,
+    /// Files or directories (`-`: the standard input)
+    #[arg(default_value = ".")]
     paths: Vec<PathBuf>,
+    /// Write nothing; list the files that would change and exit with 1 if any would
+    #[arg(long)]
+    check: bool,
+    /// Wrap prose at N characters (default 80)
+    #[arg(long = "line-width", value_name = "N")]
+    line_width: Option<usize>,
+    /// How to lay out prose
+    #[arg(long = "prose-wrap", value_name = "MODE", value_parser = ["wrap", "keep", "sentence", "never"])]
+    prose_wrap: Option<String>,
+    /// Changes not to make (rule codes or names, comma-separated)
+    #[arg(long, value_name = "RULES", value_delimiter = ',')]
+    ignore: Vec<String>,
+    /// Use this configuration file rather than the nearest asciidoc.toml
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// Print the completion script of a shell
+    #[arg(long, value_name = "SHELL", exclusive = true)]
+    completions: Option<clap_complete::Shell>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args = Args {
-        check: false,
-        line_width: None,
-        prose_wrap: None,
-        config: None,
-        paths: Vec::new(),
-    };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n.to_owned(), Some(v.to_owned())),
-            _ => (arg.clone(), None),
-        };
-        let mut value = |what: &str| {
-            inline
-                .clone()
-                .or_else(|| it.next())
-                .ok_or_else(|| format!("{name} needs {what}"))
-        };
-        match name.as_str() {
-            "-h" | "--help" => {
-                print!("{USAGE}");
-                std::process::exit(0);
-            }
-            "-V" | "--version" => {
-                println!("asciidocrs-format {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
-            "--check" => args.check = true,
-            "--line-width" => {
-                let v = value("a number")?;
-                args.line_width = Some(v.parse().map_err(|_| format!("bad line width: {v}"))?);
-            }
-            "--prose-wrap" => {
-                let v = value("a mode")?;
-                args.prose_wrap = Some(match v.as_str() {
-                    "wrap" => ProseWrap::Wrap,
-                    "keep" => ProseWrap::Keep,
-                    "sentence" => ProseWrap::Sentence,
-                    "never" => ProseWrap::Never,
-                    _ => return Err(format!("bad prose wrap mode: {v}")),
-                });
-            }
-            "--config" => args.config = Some(PathBuf::from(value("a file")?)),
-            "-" => args.paths.push(PathBuf::from("-")),
-            _ if name.starts_with('-') => return Err(format!("unknown option: {arg}")),
-            _ => args.paths.push(PathBuf::from(arg)),
-        }
-    }
-    if args.paths.is_empty() {
-        args.paths.push(PathBuf::from("."));
+    use clap::{CommandFactory, Parser};
+    let args = Args::parse();
+    if let Some(shell) = args.completions {
+        clap_complete::generate(
+            shell,
+            &mut Args::command(),
+            "asciidocrs-format",
+            &mut std::io::stdout(),
+        );
+        std::process::exit(0);
     }
     Ok(args)
 }
+
+const USAGE: &str = "Run asciidocrs-format --help for the options.";
 
 fn options(args: &Args, path: &Path) -> Result<Options, String> {
     let config = match &args.config {
@@ -100,9 +65,17 @@ fn options(args: &Args, path: &Path) -> Result<Options, String> {
     if let Some(width) = args.line_width {
         options.line_width = width;
     }
-    if let Some(wrap) = args.prose_wrap {
-        options.prose_wrap = wrap;
+    if let Some(wrap) = &args.prose_wrap {
+        options.prose_wrap = match wrap.as_str() {
+            "keep" => ProseWrap::Keep,
+            "sentence" => ProseWrap::Sentence,
+            "never" => ProseWrap::Never,
+            _ => ProseWrap::Wrap,
+        };
     }
+    options
+        .disabled
+        .extend(asciidocrs_format::rules::resolve(&args.ignore)?);
     Ok(options)
 }
 

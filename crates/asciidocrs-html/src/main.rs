@@ -1,4 +1,5 @@
-//! `asciidocrs`: converts AsciiDoc files to HTML 5, with the options of `asciidoctor`.
+//! `asciidocrs`: converts AsciiDoc files to HTML 5, with the options of Asciidoctor's command
+//! line, so that it can stand in for it (as a program named `asciidoctor`, for Hugo).
 //!
 //! ```sh
 //! asciidocrs doc.adoc            # writes doc.html
@@ -11,39 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use asciidocrs_html::Options;
-
-const USAGE: &str = "\
-Usage: asciidocrs [OPTION]... FILE...
-Converts AsciiDoc files to HTML 5 (FILE - reads stdin). Takes the options of Asciidoctor's
-CLI, so that it can stand in for it (as a program named asciidoctor, for Hugo).
-
-  -s, -e, --embedded, --no-header-footer
-                            output the body content only, without <html>, <head> and the
-                            header and footer
-  -o, --out-file FILE       write to FILE (- for stdout); default: the input with .html
-                            (stdout for stdin)
-  -D, --destination-dir DIR write the output files in DIR
-  -B, --base-dir DIR        the directory includes and other files resolve against
-                            (default: the document's; for stdin, the current directory)
-  -b, --backend BACKEND     html5 (the default) or xhtml5 (void elements closed with />,
-                            boolean attributes with values)
-  -d, --doctype DOCTYPE     article (the default), book, manpage or inline
-  -a, --attribute NAME[=VALUE]
-                            set a document attribute (NAME! or !NAME unsets it; a
-                            trailing @ lets the document change it)
-  -n, --section-numbers     number the section titles (the sectnums attribute)
-  -S, --safe-mode MODE      unsafe (the default), safe, server or secure: from safe on,
-                            includes stay in the base directory
-  -r, --require LIBRARY     a Ruby library to load: none is loaded (asciidocrs runs no
-                            Ruby extensions), with a warning
-      --failure-level LEVEL info, warning, error or fatal (the default): exit with 1 when a
-                            message of this level or above is reported
-  -q, --quiet               report no messages
-  -v, --verbose, -w, --warnings, --trace, -t, --timings
-                            accepted; they change nothing
-  -h, --help                show this help
-  -V, --version             show the version
-";
+use clap::{CommandFactory, Parser};
 
 /// The levels of messages, as Ruby's `Logger::Severity` orders them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,27 +23,100 @@ enum Level {
     Fatal,
 }
 
-impl Level {
-    /// A level of `--failure-level`: a name or a unique start of one, in any case (as
-    /// Ruby's option parser takes it: `warn` is `warning`).
-    fn parse(name: &str) -> Option<Level> {
-        let name = name.to_lowercase();
-        let levels = [
-            ("info", Level::Info),
-            ("warning", Level::Warning),
-            ("error", Level::Error),
-            ("fatal", Level::Fatal),
-        ];
-        let found: Vec<Level> = levels
-            .iter()
-            .filter(|(full, _)| !name.is_empty() && full.starts_with(name.as_str()))
-            .map(|&(_, level)| level)
-            .collect();
-        match found.as_slice() {
-            [level] => Some(*level),
-            _ => None,
-        }
+/// A level of `--failure-level`: a name or a unique start of one, in any case (as Ruby's
+/// option parser takes it: `warn` is `warning`).
+fn level(name: &str) -> Result<Level, String> {
+    let lower = name.to_lowercase();
+    let found: Vec<Level> = [
+        ("info", Level::Info),
+        ("warning", Level::Warning),
+        ("error", Level::Error),
+        ("fatal", Level::Fatal),
+    ]
+    .iter()
+    .filter(|(full, _)| !lower.is_empty() && full.starts_with(lower.as_str()))
+    .map(|&(_, level)| level)
+    .collect();
+    match found.as_slice() {
+        [level] => Ok(*level),
+        _ => Err(format!("{name}: expected info, warning, error or fatal")),
     }
+}
+
+fn safe_mode(name: &str) -> Result<asciidocrs_html::SafeMode, String> {
+    asciidocrs_html::SafeMode::from_name(name)
+        .ok_or_else(|| format!("{name}: expected unsafe, safe, server or secure"))
+}
+
+/// Converts AsciiDoc files to HTML 5 (`-` reads the standard input), with the options of
+/// Asciidoctor's command line.
+#[derive(Parser)]
+#[command(name = "asciidocrs", version, max_term_width = 100)]
+struct Cli {
+    /// The files to convert (`-`: the standard input, written to the standard output)
+    #[arg(required_unless_present = "completions")]
+    files: Vec<String>,
+    /// Output the body only, without <html>, <head>, the header and the footer
+    #[arg(
+        short = 's',
+        long = "no-header-footer",
+        visible_short_alias = 'e',
+        visible_alias = "embedded"
+    )]
+    embedded: bool,
+    /// Write to FILE (`-`: the standard output); default: the input with .html
+    #[arg(short, long = "out-file", value_name = "FILE")]
+    out_file: Option<String>,
+    /// Write the output files in DIR
+    #[arg(short = 'D', long = "destination-dir", value_name = "DIR")]
+    destination_dir: Option<PathBuf>,
+    /// The directory includes and other files resolve against (default: the document's;
+    /// for the standard input, the current directory)
+    #[arg(short = 'B', long = "base-dir", value_name = "DIR")]
+    base_dir: Option<PathBuf>,
+    /// html5 (the default) or xhtml5 (void elements closed with />, boolean attributes with
+    /// values)
+    #[arg(short, long, value_name = "BACKEND", value_parser = ["html5", "html", "xhtml5", "xhtml"])]
+    backend: Option<String>,
+    /// article (the default), book, manpage or inline
+    #[arg(short, long, value_name = "DOCTYPE")]
+    doctype: Option<String>,
+    /// Set a document attribute: NAME, NAME=VALUE, NAME! or !NAME to unset it, a trailing @
+    /// letting the document change it
+    #[arg(short, long = "attribute", value_name = "NAME[=VALUE]")]
+    attribute: Vec<String>,
+    /// Number the section titles (the sectnums attribute)
+    #[arg(short = 'n', long = "section-numbers")]
+    section_numbers: bool,
+    /// unsafe (the default), safe, server or secure: from safe on, includes stay in the
+    /// base directory
+    #[arg(short = 'S', long = "safe-mode", value_name = "MODE", value_parser = safe_mode)]
+    safe_mode: Option<asciidocrs_html::SafeMode>,
+    /// A Ruby library to load: none is (asciidocrs runs no Ruby extensions), with a warning
+    #[arg(short = 'r', long = "require", value_name = "LIBRARY")]
+    require: Vec<String>,
+    /// Exit with 1 when a message of this level or above is reported: info, warning, error
+    /// or fatal (the default)
+    #[arg(long = "failure-level", value_name = "LEVEL", value_parser = level)]
+    failure_level: Option<Level>,
+    /// Report no messages
+    #[arg(short, long)]
+    quiet: bool,
+    /// Accepted, as Asciidoctor's: changes nothing
+    #[arg(short = 'v', long = "verbose", hide = true)]
+    _verbose: bool,
+    /// Accepted, as Asciidoctor's: changes nothing
+    #[arg(short = 'w', long = "warnings", hide = true)]
+    _warnings: bool,
+    /// Accepted, as Asciidoctor's: changes nothing
+    #[arg(long = "trace", hide = true)]
+    _trace: bool,
+    /// Accepted, as Asciidoctor's: changes nothing
+    #[arg(short = 't', long = "timings", hide = true)]
+    _timings: bool,
+    /// Print the completion script of a shell (bash, zsh, fish, elvish, powershell)
+    #[arg(long, value_name = "SHELL")]
+    completions: Option<clap_complete::Shell>,
 }
 
 /// What the command line asks for besides the conversion options.
@@ -89,12 +131,38 @@ struct Run {
 }
 
 fn main() -> ExitCode {
+    let cli = Cli::parse();
+    if let Some(shell) = cli.completions {
+        clap_complete::generate(shell, &mut Cli::command(), "asciidocrs", &mut io::stdout());
+        return ExitCode::SUCCESS;
+    }
     // unsafe by default, as Asciidoctor's CLI
     let mut options = Options {
-        standalone: true,
-        safe: asciidocrs_html::SafeMode::Unsafe,
+        standalone: !cli.embedded,
+        safe: cli.safe_mode.unwrap_or(asciidocrs_html::SafeMode::Unsafe),
         ..Default::default()
     };
+    if matches!(cli.backend.as_deref(), Some("xhtml5" | "xhtml")) {
+        // `update_backend_attributes`: the html5 converter in XML syntax
+        options
+            .attributes
+            .push(("htmlsyntax".to_owned(), Some("xml".to_owned())));
+    }
+    if let Some(doctype) = cli.doctype {
+        options
+            .attributes
+            .push(("doctype".to_owned(), Some(doctype)));
+    }
+    if cli.section_numbers {
+        options
+            .attributes
+            .push(("sectnums".to_owned(), Some(String::new())));
+    }
+    options.attributes.extend(
+        cli.attribute
+            .iter()
+            .map(|a| asciidocrs_html::attribute_arg(a)),
+    );
     let program = std::env::args()
         .next()
         .and_then(|p| {
@@ -103,120 +171,23 @@ fn main() -> ExitCode {
                 .map(|n| n.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "asciidocrs".to_owned());
-    let mut run_options = Run {
-        out_file: None,
-        destination_dir: None,
-        base_dir: None,
-        quiet: false,
-        failure_level: Level::Fatal,
+    if !cli.quiet {
+        for library in &cli.require {
+            eprintln!(
+                "{program}: WARNING: cannot load the Ruby library {library}: asciidocrs runs no Ruby extensions"
+            );
+        }
+    }
+    let run_options = Run {
+        out_file: cli.out_file,
+        destination_dir: cli.destination_dir,
+        base_dir: cli.base_dir,
+        quiet: cli.quiet,
+        failure_level: cli.failure_level.unwrap_or(Level::Fatal),
         program,
     };
-    let mut inputs: Vec<String> = Vec::new();
-    let mut args = std::env::args().skip(1).peekable();
-    while let Some(arg) = args.next() {
-        // `--name=value` as `--name value`
-        let (arg, inline) = match arg.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => {
-                (name.to_owned(), Some(value.to_owned()))
-            }
-            _ => (arg, None),
-        };
-        let mut value = |name: &str| {
-            inline.clone().or_else(|| args.next()).ok_or_else(|| {
-                eprintln!("asciidocrs: {name} needs a value\n\n{USAGE}");
-                ExitCode::FAILURE
-            })
-        };
-        macro_rules! value {
-            () => {
-                match value(&arg) {
-                    Ok(v) => v,
-                    Err(code) => return code,
-                }
-            };
-        }
-        match arg.as_str() {
-            "-h" | "--help" => {
-                print!("{USAGE}");
-                return ExitCode::SUCCESS;
-            }
-            "-V" | "--version" => {
-                println!("asciidocrs {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
-            }
-            "-s" | "-e" | "--embedded" | "--no-header-footer" => options.standalone = false,
-            "-o" | "--out-file" => run_options.out_file = Some(value!()),
-            "-D" | "--destination-dir" => {
-                run_options.destination_dir = Some(PathBuf::from(value!()))
-            }
-            "-B" | "--base-dir" => run_options.base_dir = Some(PathBuf::from(value!())),
-            "-S" | "--safe-mode" => {
-                let v = value!();
-                match asciidocrs_html::SafeMode::from_name(&v) {
-                    Some(mode) => options.safe = mode,
-                    None => {
-                        eprintln!("asciidocrs: unknown safe mode {v}\n\n{USAGE}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
-            "-b" | "--backend" => match value!().as_str() {
-                "html5" | "html" => {}
-                // `update_backend_attributes`: the html5 converter in XML syntax
-                "xhtml5" | "xhtml" => options
-                    .attributes
-                    .push(("htmlsyntax".to_owned(), Some("xml".to_owned()))),
-                other => {
-                    eprintln!(
-                        "asciidocrs: unsupported backend {other} (html5 and xhtml5 are)\n\n{USAGE}"
-                    );
-                    return ExitCode::FAILURE;
-                }
-            },
-            "-d" | "--doctype" => {
-                let doctype = value!();
-                options
-                    .attributes
-                    .push(("doctype".to_owned(), Some(doctype)));
-            }
-            "-a" | "--attribute" => options.attributes.push(attribute(&value!())),
-            "-n" | "--section-numbers" => options
-                .attributes
-                .push(("sectnums".to_owned(), Some(String::new()))),
-            "-r" | "--require" => {
-                let library = value!();
-                if !run_options.quiet {
-                    eprintln!(
-                        "{}: WARNING: cannot load the Ruby library {library}: asciidocrs runs no Ruby extensions",
-                        run_options.program
-                    );
-                }
-            }
-            "--failure-level" => {
-                let v = value!();
-                match Level::parse(&v) {
-                    Some(level) => run_options.failure_level = level,
-                    None => {
-                        eprintln!("asciidocrs: invalid failure level {v}\n\n{USAGE}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
-            "-q" | "--quiet" => run_options.quiet = true,
-            "-v" | "--verbose" | "-w" | "--warnings" | "--trace" | "-t" | "--timings" => {}
-            _ if arg.starts_with('-') && arg != "-" => {
-                eprintln!("asciidocrs: unknown option {arg}\n\n{USAGE}");
-                return ExitCode::FAILURE;
-            }
-            _ => inputs.push(arg),
-        }
-    }
-    if inputs.is_empty() {
-        eprint!("{USAGE}");
-        return ExitCode::FAILURE;
-    }
     let mut failed = false;
-    for input in &inputs {
+    for input in &cli.files {
         match run(input, &run_options, &options) {
             Ok(worst) => failed |= worst.is_some_and(|w| w >= run_options.failure_level),
             Err(e) => {
@@ -229,24 +200,6 @@ fn main() -> ExitCode {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
-    }
-}
-
-/// `NAME`, `NAME=VALUE` or `NAME!` (unset).
-fn attribute(arg: &str) -> (String, Option<String>) {
-    match arg.split_once('=') {
-        Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
-        None if arg.ends_with('!') || arg.ends_with("!@") => (arg.to_owned(), None),
-        // `!name`: unset, as `name!`
-        None if arg.starts_with('!') && arg.len() > 1 => (
-            format!(
-                "{}!{}",
-                arg[1..].trim_end_matches('@'),
-                if arg.ends_with('@') { "@" } else { "" }
-            ),
-            None,
-        ),
-        None => (arg.to_owned(), Some(String::new())),
     }
 }
 

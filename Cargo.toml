@@ -10,6 +10,8 @@ license = "MIT"
 repository = "https://github.com/Jubijub/asciidoctor-rs"
 
 [workspace.dependencies]
+clap = { version = "4", features = ["derive", "wrap_help"] }
+clap_complete = "4"
 asciidocrs-parser = { path = "crates/asciidocrs-parser" }
 rowan = "0.16"
 serde_json = "1"

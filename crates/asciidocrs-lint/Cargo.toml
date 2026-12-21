@@ -12,6 +12,8 @@ name = "asciidocrs-lint"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+clap_complete.workspace = true
 asciidocrs-parser.workspace = true
 asciidocrs-format = { path = "../asciidocrs-format" }
 asciidocrs-html = { path = "../asciidocrs-html" }

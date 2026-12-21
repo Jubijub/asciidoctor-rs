@@ -12,6 +12,8 @@ name = "asciidocrs"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
+clap_complete.workspace = true
 asciidocrs-parser.workspace = true
 giallo.workspace = true
 jiff.workspace = true
