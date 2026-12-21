@@ -33,6 +33,24 @@ pub struct Document {
     pub location: Option<Loc>,
     /// For a man page, its Name section (`Parser.parse_manpage_header`).
     pub manpage_name: Option<ManpageName>,
+    /// For the document of an AsciiDoc table cell, its parse: its attributes are its own.
+    pub nested: Option<NestedParse>,
+}
+
+/// The parse of a nested document (see [`Document::nested`]).
+#[derive(Clone)]
+pub struct NestedParse(pub std::sync::Arc<crate::Parse>);
+
+impl std::fmt::Debug for NestedParse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NestedParse")
+    }
+}
+
+impl PartialEq for NestedParse {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// The Name section of a man page, which Asciidoctor takes out of the body: `name, name2 -
@@ -891,6 +909,7 @@ impl Lowering<'_> {
             blocks: lowered,
             location: start.zip(end),
             manpage_name,
+            nested: None,
         }
     }
 
@@ -1537,8 +1556,10 @@ impl Lowering<'_> {
                 } else {
                     text.trim_start()
                 };
-                let parse = crate::parser::parse_nested_document(text, attributes.clone());
-                CellContent::Document(Box::new(document(&parse)))
+                let parse = crate::parser::parse_nested_document(text, attributes.nested());
+                let mut doc = document(&parse);
+                doc.nested = Some(NestedParse(std::sync::Arc::new(parse)));
+                CellContent::Document(Box::new(doc))
             }
             Some('l') => {
                 let text = text.trim_end().trim_start_matches('\n');

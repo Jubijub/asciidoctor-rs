@@ -21,7 +21,7 @@ pub fn convert(parse: &Parse, standalone: bool) -> String {
     let mut doc = model::document(parse);
     let mut html = Html5::new(parse);
     html.prepare(&mut doc);
-    if standalone {
+    if standalone && html.doc_attr("doctype") != Some("inline") {
         html.document(&doc)
     } else {
         html.embedded(&doc)
@@ -93,6 +93,7 @@ impl<'p> Html5<'p> {
             refs: HashMap::new(),
             footnotes: RefCell::new(Vec::new()),
             footnote_ids: RefCell::new(HashMap::new()),
+            footnote_number: std::rc::Rc::new(Cell::new(0)),
             resolving_xref: Cell::new(false),
             body_start: Cell::new(0),
             hardbreaks: Cell::new(false),
@@ -110,6 +111,25 @@ impl<'p> Html5<'p> {
             xml,
             slash: if xml { "/" } else { "" },
         }
+    }
+
+    /// The converter of a nested document (an AsciiDoc table cell), with its own attributes
+    /// and footnotes, sharing the references and the footnote numbers of this one.
+    fn nested<'q>(&self, parse: &'q Parse, blocks: &[Block]) -> Html5<'q> {
+        let mut inner = Html5::new(parse);
+        inner.refs = self.refs.clone();
+        inner.title_ids = self.title_ids.clone();
+        inner.footnote_number = self.footnote_number.clone();
+        inner.xml = self.xml;
+        inner.slash = self.slash;
+        inner.doc_blocks = blocks.to_vec();
+        inner.body_start.set(
+            blocks
+                .first()
+                .and_then(|b| b.location)
+                .map_or(parse.source.len(), |l| l.0),
+        );
+        inner
     }
 
     /// A boolean attribute (`append_boolean_attribute`): ` name`, or ` name="name"` in XML.
@@ -139,6 +159,9 @@ struct Html5<'p> {
     footnotes: RefCell<Vec<(usize, Option<String>, String)>>,
     /// The index of each footnote with an id.
     footnote_ids: RefCell<HashMap<String, usize>>,
+    /// The number of the last footnote (`footnote-number`), which nested documents share
+    /// (`Document#counter` goes to the parent document).
+    footnote_number: std::rc::Rc<Cell<usize>>,
     /// Whether a cross reference is being resolved (`@resolving_xref`).
     resolving_xref: Cell<bool>,
     /// Where the body starts: the document attributes in effect there are those of the
@@ -410,9 +433,18 @@ impl Html5<'_> {
                 {
                     for cell in row {
                         match &mut cell.content {
-                            model::CellContent::Document(doc) => {
-                                self.prepare_blocks(&mut doc.blocks, state, refs)
-                            }
+                            model::CellContent::Document(doc) => match doc.nested.clone() {
+                                // with its own attributes, and its own section numbers
+                                Some(nested) => {
+                                    let inner = self.nested(&nested.0, &doc.blocks);
+                                    let ordinals = std::mem::replace(&mut state.ordinals, vec![1]);
+                                    let parents = std::mem::take(&mut state.parents);
+                                    inner.prepare_blocks(&mut doc.blocks, state, refs);
+                                    state.ordinals = ordinals;
+                                    state.parents = parents;
+                                }
+                                None => self.prepare_blocks(&mut doc.blocks, state, refs),
+                            },
                             model::CellContent::Paragraphs(ps) => {
                                 for p in ps.iter() {
                                     collect_anchors(p, &mut anchors);
@@ -612,6 +644,9 @@ impl Html5<'_> {
 
     /// `convert_embedded`.
     fn embedded(&self, doc: &model::Document) -> String {
+        if self.doc_attr("doctype") == Some("inline") {
+            return self.inline_doctype(doc);
+        }
         let mut result: Vec<String> = Vec::new();
         let notitle = self.doc_attr("notitle").is_some() && self.doc_attr("showtitle").is_none();
         let manpage = self.doc_attr("doctype") == Some("manpage");
@@ -649,6 +684,24 @@ impl Html5<'_> {
             result.push(footnotes);
         }
         result.join(LF)
+    }
+
+    /// `Document#convert` with the `inline` doctype: the content of the first block, if it
+    /// is a paragraph, a verbatim or a raw block; nothing otherwise.
+    fn inline_doctype(&self, doc: &model::Document) -> String {
+        let Some(block) = doc.blocks.first() else {
+            return String::new();
+        };
+        match (&block.content, block.name.as_str()) {
+            (Content::Inlines(inlines), "listing" | "literal") => {
+                let before = self.verbatim.replace(true);
+                let text = self.inlines(inlines);
+                self.verbatim.set(before);
+                text
+            }
+            (Content::Inlines(inlines), _) => self.inlines(inlines),
+            _ => String::new(),
+        }
     }
 
     /// `convert_document`: a whole HTML document.
@@ -1969,7 +2022,7 @@ impl Html5<'_> {
     /// `data-uri`, the image read from its file as a data URI (`generate_data_uri`), unless
     /// the target or the directory is a URL (no `allow-uri-read`); else its web path.
     fn asset_uri(&self, target: &str, dir: &str) -> String {
-        let level = self.doc_attr("safe-mode-level").map_or(1, |l| ruby_to_i(l));
+        let level = self.doc_attr("safe-mode-level").map_or(1, ruby_to_i);
         if level >= 20 || self.doc_attr("data-uri").is_none() || is_uriish(target) || is_uriish(dir)
         {
             return web_path(target, dir);
@@ -2380,8 +2433,13 @@ impl Html5<'_> {
                     format!("<p class=\"tableblock\">{}</p>", quote(text))
                 }
             }
+            // `@inner_document.convert`: the cell's document, embedded, with its attributes
             CellContent::Document(doc) => {
-                format!("<div class=\"content\">{}</div>", self.blocks(&doc.blocks))
+                let html = match &doc.nested {
+                    Some(nested) => self.nested(&nested.0, &doc.blocks).embedded(doc),
+                    None => self.blocks(&doc.blocks),
+                };
+                format!("<div class=\"content\">{html}</div>")
             }
             CellContent::Literal(text) => {
                 let before = self.verbatim.replace(true);
@@ -3108,7 +3166,8 @@ impl Html5<'_> {
             );
         }
         let text = self.inlines(inlines);
-        let index = self.footnotes.borrow().len() + 1;
+        let index = self.footnote_number.get() + 1;
+        self.footnote_number.set(index);
         self.footnotes
             .borrow_mut()
             .push((index, id.map(str::to_owned), text));

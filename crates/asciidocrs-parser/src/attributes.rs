@@ -21,6 +21,41 @@ pub fn stored_name(name: &str) -> String {
     }
 }
 
+/// `Document#update_doctype_attributes`: the attributes setting `doctype` to `new` changes,
+/// from the current doctype, backend and basebackend (`doctype-book`,
+/// `backend-html5-doctype-book`...); nothing if the doctype stays.
+fn doctype_changes(
+    current: Option<&str>,
+    backend: Option<&str>,
+    basebackend: Option<&str>,
+    new: &str,
+) -> Vec<(String, Option<String>)> {
+    if current == Some(new) {
+        return Vec::new();
+    }
+    let mut changes = Vec::new();
+    if let Some(current) = current {
+        changes.push((format!("doctype-{current}"), None));
+        if let Some(b) = backend {
+            changes.push((format!("backend-{b}-doctype-{current}"), None));
+        }
+        if let Some(b) = basebackend {
+            changes.push((format!("basebackend-{b}-doctype-{current}"), None));
+        }
+    }
+    if let Some(b) = backend {
+        changes.push((format!("backend-{b}-doctype-{new}"), Some(String::new())));
+    }
+    if let Some(b) = basebackend {
+        changes.push((
+            format!("basebackend-{b}-doctype-{new}"),
+            Some(String::new()),
+        ));
+    }
+    changes.push((format!("doctype-{new}"), Some(String::new())));
+    changes
+}
+
 /// `INTRINSIC_ATTRIBUTES`: what a reference to these gives when they are not set.
 const INTRINSIC: &[(&str, &str)] = &[
     ("startsb", "["),
@@ -143,6 +178,66 @@ impl Attributes {
     }
 
     /// Applies attributes passed through the API: `Some(value)` sets, `None` unsets.
+    /// Sets `doctype`, and the attributes derived from it ([`doctype_changes`]).
+    fn set_doctype(&mut self, new: &str) {
+        let changes = doctype_changes(
+            self.values.get("doctype").map(String::as_str),
+            self.values.get("backend").map(String::as_str),
+            self.values.get("basebackend").map(String::as_str),
+            new,
+        );
+        for (name, value) in changes {
+            match value {
+                Some(v) => self.values.insert(name, v),
+                None => self.values.remove(&name),
+            };
+        }
+        self.values.insert("doctype".to_owned(), new.to_owned());
+    }
+
+    /// The attributes of a nested document (an AsciiDoc table cell) whose parent has these
+    /// (`Document#initialize` with a parent): the parent's attributes, locked, but for
+    /// `doctype` (article again), `toc`, `toc-position`, `notitle` (set again: the document is
+    /// embedded), `showtitle`; the parent's `toc-placement` (else `auto`) and `compat-mode`
+    /// set, not locked.
+    pub fn nested(&self) -> Attributes {
+        let mut out = self.clone();
+        let placement = out.values.remove("toc-placement");
+        let compat = out.values.remove("compat-mode");
+        for name in ["doctype", "toc", "toc-position", "notitle", "showtitle"] {
+            out.values.remove(name);
+        }
+        out.locked = self
+            .locked
+            .iter()
+            .chain(out.values.keys())
+            .filter(|n| {
+                !matches!(
+                    n.as_str(),
+                    "doctype"
+                        | "toc"
+                        | "toc-position"
+                        | "notitle"
+                        | "showtitle"
+                        | "toc-placement"
+                        | "compat-mode"
+                )
+            })
+            .cloned()
+            .collect();
+        out.set_doctype("article");
+        // converted embedded, so without its title (`Document#initialize`)
+        out.values.insert("notitle".to_owned(), String::new());
+        out.values.insert(
+            "toc-placement".to_owned(),
+            placement.unwrap_or_else(|| "auto".to_owned()),
+        );
+        if compat.is_some() {
+            out.values.insert("compat-mode".to_owned(), String::new());
+        }
+        out
+    }
+
     pub fn apply_api<'a>(&mut self, attrs: impl IntoIterator<Item = (&'a str, Option<&'a str>)>) {
         for (name, value) in attrs {
             let (name, soft) = match name.strip_suffix('@') {
@@ -154,6 +249,7 @@ impl Attributes {
                 None => (name, value),
             };
             match value {
+                Some(value) if name == "doctype" => self.set_doctype(value),
                 Some(value) => {
                     self.values.insert(name.to_owned(), value.to_owned());
                 }
@@ -195,8 +291,13 @@ impl Attributes {
             };
         }
         match value {
-            Some(value) => self.values.insert(name, value.to_owned()),
-            None => self.values.remove(&name),
+            Some(value) if name == "doctype" => self.set_doctype(value),
+            Some(value) => {
+                self.values.insert(name, value.to_owned());
+            }
+            None => {
+                self.values.remove(&name);
+            }
         };
         true
     }
@@ -436,6 +537,21 @@ impl AttributeTimeline {
         if name == "showtitle" {
             let notitle = value.is_none().then(String::new);
             self.changes.push((offset, "notitle".to_owned(), notitle));
+        }
+        if name == "doctype"
+            && let Some(new) = value
+        {
+            let current = self.get("doctype", usize::MAX).map(str::to_owned);
+            let backend = self.get("backend", usize::MAX).map(str::to_owned);
+            let basebackend = self.get("basebackend", usize::MAX).map(str::to_owned);
+            for (derived, v) in doctype_changes(
+                current.as_deref(),
+                backend.as_deref(),
+                basebackend.as_deref(),
+                new,
+            ) {
+                self.changes.push((offset, derived, v));
+            }
         }
         self.changes.push((offset, name, value.map(str::to_owned)));
     }
