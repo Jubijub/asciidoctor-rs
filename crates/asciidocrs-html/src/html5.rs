@@ -657,12 +657,21 @@ impl Html5<'_> {
     }
 
     /// The content of the document: its blocks, those before the first section in a
-    /// preamble when it has a title and sections (`Parser.parse_document`).
+    /// preamble (`Parser.next_section`): there is one when the document has a title, or in a
+    /// book whose first block isn't an abstract; it stays when there are sections, or in a
+    /// book.
     fn content(&self, doc: &model::Document) -> String {
         let has_title = doc.header.as_ref().is_some_and(|h| !h.title.is_empty());
-        let first_section = doc.blocks.iter().position(|b| b.name == "section");
+        let book = self.doc_attr("doctype") == Some("book");
+        let first_style = doc.blocks.first().and_then(|b| b.style.as_deref());
+        let preamble = has_title || (book && first_style != Some("abstract"));
+        let first_section = doc
+            .blocks
+            .iter()
+            .position(|b| b.name == "section")
+            .or((book && preamble).then_some(doc.blocks.len()));
         match first_section {
-            Some(n) if n > 0 && has_title => {
+            Some(n) if n > 0 && preamble => {
                 let preamble = self.blocks(&doc.blocks[..n]);
                 let toc_settings = self.toc_settings();
                 let toc = if let Some((placement, _, class)) = &toc_settings
@@ -686,6 +695,16 @@ impl Html5<'_> {
                 } else {
                     format!("{preamble}\n{rest}")
                 }
+            }
+            // in a book, an abstract right in the document is left out (`convert_open`)
+            _ if book => {
+                let blocks: Vec<Block> = doc
+                    .blocks
+                    .iter()
+                    .filter(|b| !(b.name == "open" && b.style.as_deref() == Some("abstract")))
+                    .cloned()
+                    .collect();
+                self.blocks(&blocks)
             }
             _ => self.blocks(&doc.blocks),
         }
@@ -1283,11 +1302,14 @@ impl Html5<'_> {
                     format!("{images}/icons")
                 }
             });
-        if let Some(icon) = block.metadata.attr("icon") {
-            return web_path(icon, &dir);
-        }
         let ext = self.attr(block, "icontype").unwrap_or("png");
-        format!("{dir}/{name}.{ext}")
+        // an icon of its own takes the icon type if it has no extension
+        let icon = match block.metadata.attr("icon") {
+            Some(icon) if has_extname(icon) => icon.to_owned(),
+            Some(icon) => format!("{icon}.{ext}"),
+            None => format!("{name}.{ext}"),
+        };
+        self.asset_uri(&icon, &dir)
     }
 
     /// Whether a listing is a source block: `[source]`, fenced code, or a `----` block with
@@ -1922,14 +1944,48 @@ impl Html5<'_> {
         Some(svg)
     }
 
-    /// `image_uri`: the target, in `imagesdir` unless it is a URL or an absolute path.
+    /// `image_uri`: the target, in `imagesdir` unless it is a URL or an absolute path; with
+    /// `data-uri`, the image itself ([`Self::asset_uri`]).
     fn image_uri(&self, block: &Block, target: &str) -> String {
         let dir = block
             .metadata
             .attr("imagesdir")
             .or_else(|| self.attr(block, "imagesdir"))
             .unwrap_or_default();
+        self.asset_uri(target, dir)
+    }
+
+    /// `media_uri`: the target of a video or audio, in `imagesdir` (never a data URI).
+    fn media_uri(&self, block: &Block, target: &str) -> String {
+        let dir = block
+            .metadata
+            .attr("imagesdir")
+            .or_else(|| self.attr(block, "imagesdir"))
+            .unwrap_or_default();
         web_path(target, dir)
+    }
+
+    /// `AbstractNode#image_uri` for a target in `dir`: below the `secure` mode and with
+    /// `data-uri`, the image read from its file as a data URI (`generate_data_uri`), unless
+    /// the target or the directory is a URL (no `allow-uri-read`); else its web path.
+    fn asset_uri(&self, target: &str, dir: &str) -> String {
+        let level = self.doc_attr("safe-mode-level").map_or(1, |l| ruby_to_i(l));
+        if level >= 20 || self.doc_attr("data-uri").is_none() || is_uriish(target) || is_uriish(dir)
+        {
+            return web_path(target, dir);
+        }
+        let mimetype = match extname(target) {
+            Some("svg") => "image/svg+xml".to_owned(),
+            Some(ext) => format!("image/{ext}"),
+            None => "application/octet-stream".to_owned(),
+        };
+        let base = self.doc_attr("docdir").unwrap_or(".");
+        // `SafeMode::SAFE` (1) and above keep the path in the base directory
+        let path = system_path(target, dir, base, level >= 1);
+        match std::fs::read(&path) {
+            Ok(bytes) => format!("data:{mimetype};base64,{}", base64_encode(&bytes)),
+            Err(_) => format!("data:{mimetype};base64,"),
+        }
     }
 
     fn audio(&self, block: &Block) -> String {
@@ -1948,7 +2004,7 @@ impl Html5<'_> {
         } else {
             String::new()
         };
-        let src = self.image_uri(block, block.target.as_deref().unwrap_or_default());
+        let src = self.media_uri(block, block.target.as_deref().unwrap_or_default());
         let flag = |o: &str, name: &str| {
             if m.has_option(o) {
                 self.boolean(name)
@@ -2126,7 +2182,7 @@ impl Html5<'_> {
             }
             poster => {
                 let poster = poster.filter(|p| !p.is_empty()).map_or(String::new(), |p| {
-                    format!(" poster=\"{}\"", self.image_uri(block, p))
+                    format!(" poster=\"{}\"", self.media_uri(block, p))
                 });
                 let preload = m
                     .attr("preload")
@@ -2151,7 +2207,7 @@ impl Html5<'_> {
                 };
                 format!(
                     "<video src=\"{}{anchor}\"{width}{height}{poster}{}{}{}{}{}{preload}>\nYour browser does not support the video tag.\n</video>",
-                    self.image_uri(block, target),
+                    self.media_uri(block, target),
                     flag("autoplay", "autoplay"),
                     flag("muted", "muted"),
                     if opt("nocontrols") {
@@ -3106,7 +3162,7 @@ impl Html5<'_> {
                         str::to_owned,
                     );
                     let ext = self.doc_attr("icontype").unwrap_or("png");
-                    src = web_path(&format!("{target}.{ext}"), &dir);
+                    src = self.asset_uri(&format!("{target}.{ext}"), &dir);
                     format!(
                         "<img src=\"{src}\" alt=\"{}\"{attrs}{slash}>",
                         encode_attribute_value(&alt)
@@ -3118,7 +3174,7 @@ impl Html5<'_> {
             let dir = get("imagesdir")
                 .or_else(|| self.doc_attr("imagesdir"))
                 .unwrap_or_default();
-            src = web_path(target, dir);
+            src = self.asset_uri(target, dir);
             let options: Vec<&str> = get("opts")
                 .or(get("options"))
                 .map(|o| o.split(',').map(str::trim).collect())
@@ -3136,7 +3192,7 @@ impl Html5<'_> {
                 let fallback = match get("fallback") {
                     Some(f) => format!(
                         "<img src=\"{}\" alt=\"{}\"{attrs}{slash}>",
-                        web_path(f, dir),
+                        self.asset_uri(f, dir),
                         encode_attribute_value(&alt)
                     ),
                     None => format!("<span class=\"alt\">{alt}</span>"),
@@ -3542,6 +3598,100 @@ fn without_dimensions(tag: &str) -> String {
 }
 
 /// Decodes base64 (the standard alphabet, padding optional); `None` if it isn't.
+/// Base 64 (`Base64.strict_encode64`).
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (k, &b)| n | (u32::from(b) << (16 - 8 * k)));
+        for k in 0..4 {
+            if k <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * k)) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// `Helpers.uriish?`: a scheme followed by a colon (two characters at least, as `c:` is a
+/// Windows drive).
+fn is_uriish(path: &str) -> bool {
+    path.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.len() > 1
+            && scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
+}
+
+/// `Helpers.extname`: the extension of the last segment of a path, without its dot.
+fn extname(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let dot = name.rfind('.')?;
+    (dot > 0 || name.len() > 1)
+        .then(|| &name[dot + 1..])
+        .filter(|e| !e.is_empty())
+}
+
+/// `Helpers.extname?`
+fn has_extname(path: &str) -> bool {
+    extname(path).is_some()
+}
+
+/// `PathResolver#system_path` for `target` in `start` (relative to `base`), resolved
+/// lexically: with `jail` (the `safe` mode and above), it stays in `base`, a `..` above it
+/// dropped as Asciidoctor recovers.
+fn system_path(target: &str, start: &str, base: &str, jail: bool) -> std::path::PathBuf {
+    use std::path::{Component, Path, PathBuf};
+    let base = Path::new(base);
+    let mut resolved: Vec<std::ffi::OsString> = Vec::new();
+    let mut floor = 0;
+    let push = |path: &Path, resolved: &mut Vec<std::ffi::OsString>, floor: usize| {
+        for component in path.components() {
+            match component {
+                Component::ParentDir => {
+                    if resolved.len() > floor {
+                        resolved.pop();
+                    }
+                }
+                Component::Normal(name) => resolved.push(name.to_owned()),
+                _ => {}
+            }
+        }
+    };
+    let target_path = Path::new(target);
+    if target_path.is_absolute() && !jail {
+        push(target_path, &mut resolved, 0);
+    } else {
+        push(base, &mut resolved, 0);
+        if jail {
+            floor = resolved.len();
+        }
+        if !target_path.is_absolute() {
+            let start_path = Path::new(start);
+            if start_path.is_absolute() && !jail {
+                resolved.clear();
+                push(start_path, &mut resolved, 0);
+            } else {
+                push(start_path, &mut resolved, floor);
+            }
+        }
+        push(target_path, &mut resolved, floor);
+    }
+    let mut out = PathBuf::from("/");
+    out.extend(resolved);
+    out
+}
+
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
     let value = |c: u8| -> Option<u32> {
         Some(match c {
