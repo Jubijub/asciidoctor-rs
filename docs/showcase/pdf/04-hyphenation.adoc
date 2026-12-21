@@ -1,0 +1,5 @@
+// differs (accepted 2026-12-19): with hyphens, words break by hyph-utf8's patterns (hypher), not text-hyphen's, so a few lines break elsewhere.
+= Hyphenation
+:hyphens:
+
+Internationalization, localization and accessibility considerations notwithstanding, characteristically incomprehensible bureaucratic documentation demonstrates the extraordinary unpredictability of hyphenation algorithms for extraordinarily long words in narrow columns.

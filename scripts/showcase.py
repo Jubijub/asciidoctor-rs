@@ -3,6 +3,11 @@
 
 * docs/showcase/html/*.adoc: the source, then Asciidoctor (Ruby, from ../asciidoctor) and
   asciidoctor-rs side by side, with whether their HTML is the same;
+* docs/showcase/man/*.adoc: the source, then the man pages of both (`-b manpage`), shown
+  through mandoc, with whether their roff is the same;
+* docs/showcase/pdf/*.adoc: the source, then the PDFs of asciidoctor-pdf (Ruby, from
+  ../asciidoctor-pdf) and asciidocrs-pdf side by side, with whether their text lines are the
+  same and at the same places (as scripts/compare-pdf-with-ruby.py compares them);
 * docs/showcase/format/*.adoc: the source and what asciidocrs-format makes of it;
 * docs/showcase/lint/*.adoc: the source and what asciidocrs-lint finds (all rules).
 
@@ -13,6 +18,8 @@ binaries first (release).
     scripts/showcase.py
 """
 import html
+import importlib.util
+import json
 import pathlib
 import re
 import subprocess
@@ -58,7 +65,7 @@ def section_html(path):
     ruby, ruby_err = run(["ruby", "-I", str(WORKSPACE / "asciidoctor/lib"),
                           str(WORKSPACE / "asciidoctor/bin/asciidoctor"), "-s", "-a",
                           "reproducible", "-o", "-"], path)
-    ours, ours_err = run([str(BIN / "asciidoctor-rs"), "-s", "-a", "reproducible", "-o", "-"], path)
+    ours, ours_err = run([str(BIN / "asciidocrs"), "-s", "-a", "reproducible", "-o", "-"], path)
     same = normalize(ruby) == normalize(ours)
     verdict = ("<span class='same'>same HTML</span>" if same
                else "<span class='diff'>different HTML</span>")
@@ -75,6 +82,95 @@ def section_html(path):
 <div class="col"><div class="label">Asciidoctor (Ruby)</div><div class="render">{ruby}</div></div>
 <div class="col"><div class="label">asciidoctor-rs</div><div class="render">{ours}</div></div>
 </div>{messages}
+</section>"""
+
+
+RUBY_ASCIIDOCTOR = ["ruby", "-I", str(WORKSPACE / "asciidoctor/lib"),
+                    str(WORKSPACE / "asciidoctor/bin/asciidoctor")]
+
+
+def mandoc(roff):
+    result = subprocess.run(["mandoc", "-T", "html", "-O", "fragment"], input=roff,
+                            capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else f"<pre>{html.escape(roff)}</pre>"
+
+
+def man_html(path):
+    source = path.read_text()
+    note, css = caption(source)
+    ruby, ruby_err = run(RUBY_ASCIIDOCTOR + ["-b", "manpage", "-a", "reproducible", "-o", "-"], path)
+    ours, ours_err = run([str(BIN / "asciidocrs"), "-b", "manpage", "-a", "reproducible", "-o", "-"],
+                         path)
+    verdict = ("<span class='same'>same roff</span>" if ruby == ours
+               else "<span class='diff'>different roff</span>")
+    messages = ""
+    for name, err in (("Ruby", ruby_err), ("asciidoctor-rs", ours_err)):
+        if err.strip():
+            messages += f"<pre class='msg'>{name}: {html.escape(err.strip())}</pre>"
+    return f"""
+<section class="snippet {css}">
+<h3>{html.escape(path.name)} {verdict}</h3>
+<p class="note">{html.escape(note)}</p>
+<pre class="src">{html.escape(source)}</pre>
+<div class="cols">
+<div class="col"><div class="label">Asciidoctor (Ruby), through mandoc</div><div class="render man">{mandoc(ruby)}</div></div>
+<div class="col"><div class="label">asciidoctor-rs, through mandoc</div><div class="render man">{mandoc(ours)}</div></div>
+</div>{messages}
+</section>"""
+
+
+def compare_pdf_module():
+    spec = importlib.util.spec_from_file_location("compare_pdf", REPO / "scripts/compare-pdf-with-ruby.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def pdf_html(path, cmp):
+    source = path.read_text()
+    note, css = caption(source)
+    out = OUT / "pdf"
+    out.mkdir(parents=True, exist_ok=True)
+    _, ruby, ours = cmp.convert(path, out)
+    ruby = ruby.rename(out / f"{path.stem}-ruby.pdf") if ruby.exists() else None
+    ours = ours.rename(out / f"{path.stem}-rs.pdf") if ours.exists() else None
+    lines = {}
+    if ruby and ours:
+        r = subprocess.run(["ruby", "-e", cmp.RUBY_EXTRACT, str(ruby), str(ours)],
+                           capture_output=True, text=True)
+        lines = json.loads(r.stdout or "{}")
+    a, b = lines.get(str(ruby)), lines.get(str(ours))
+    if isinstance(a, list) and isinstance(b, list):
+        def page_lines(pages):
+            return [[(cmp.norm(t), y, x, e) for y, t, x, e in page if cmp.norm(t)] for page in pages]
+        pa, pb = page_lines(a), page_lines(b)
+        same_text = [[t for t, *_ in p] for p in pa] == [[t for t, *_ in p] for p in pb]
+        offset = max((abs(u - v) for p, q in zip(pa, pb) for la, lb in zip(p, q)
+                      for u, v in zip(la[1:], lb[1:])), default=0.0)
+        if same_text and offset <= 0.5:
+            verdict = "<span class='same'>same lines at the same places</span>"
+        elif same_text:
+            verdict = f"<span class='diff'>same lines, up to {offset:.1f} pt apart</span>"
+        else:
+            verdict = "<span class='diff'>different lines</span>"
+    else:
+        verdict = "<span class='diff'>not converted by both</span>"
+
+    def view(pdf):
+        if not pdf:
+            return "<p>(no PDF)</p>"
+        rel = pdf.relative_to(OUT)
+        return (f"<object class='pdf' data='{rel}#view=FitH' type='application/pdf'>"
+                f"<a href='{rel}'>{rel.name}</a></object>")
+    return f"""
+<section class="snippet {css}">
+<h3>{html.escape(path.name)} {verdict}</h3>
+<p class="note">{html.escape(note)}</p>
+<pre class="src">{html.escape(source)}</pre>
+<div class="cols">
+<div class="col"><div class="label">asciidoctor-pdf (Ruby)</div>{view(ruby)}</div>
+<div class="col"><div class="label">asciidocrs-pdf</div>{view(ours)}</div>
+</div>
 </section>"""
 
 
@@ -113,9 +209,14 @@ def lint_html(path):
 
 def main():
     subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidocrs-html",
-                    "-p", "asciidocrs-format", "-p", "asciidocrs-lint"], cwd=REPO, check=True)
+                    "-p", "asciidocrs-pdf", "-p", "asciidocrs-format", "-p", "asciidocrs-lint"], cwd=REPO, check=True)
     parts = ["<h2>HTML: Asciidoctor (Ruby) and asciidoctor-rs</h2>"]
     parts += [section_html(p) for p in sorted((SHOWCASE / "html").glob("*.adoc"))]
+    parts.append("<h2>Man pages: Asciidoctor (Ruby) and asciidoctor-rs</h2>")
+    parts += [man_html(p) for p in sorted((SHOWCASE / "man").glob("*.adoc"))]
+    parts.append("<h2>PDF: asciidoctor-pdf (Ruby) and asciidocrs-pdf</h2>")
+    cmp = compare_pdf_module()
+    parts += [pdf_html(p, cmp) for p in sorted((SHOWCASE / "pdf").glob("*.adoc"))]
     parts.append("<h2>Formatter</h2>")
     parts += [format_html(p) for p in sorted((SHOWCASE / "format").glob("*.adoc"))]
     parts.append("<h2>Linter</h2>")
@@ -133,6 +234,8 @@ pre.src {{ background: #fff; border: 1px solid #ddd; padding: .5em; font-size: .
 pre.msg {{ color: #a00; font-size: .8em; }}
 .cols {{ display: flex; gap: 1.5em; }} .col {{ flex: 1; min-width: 0; }}
 .label {{ font-weight: bold; color: #555; margin-bottom: .3em; }}
+object.pdf {{ width: 100%; height: 60em; border: 1px solid #ddd; }}
+.render.man h1, .render.man h2 {{ font-size: 1.1em; }}
 .render {{ background: #fff; border: 1px solid #ddd; padding: .75em; }}
 </style></head><body>
 <h1>asciidoctor-rs showcase</h1>

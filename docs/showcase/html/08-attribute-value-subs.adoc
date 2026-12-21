@@ -1,0 +1,4 @@
+// differs: an attribute value with substitutions of its own. Ruby applies them to the value (pass:q makes _big_ emphasis); the reference here inserts the text.
+:big: pass:q[_big_]
+
+A {big} deal.

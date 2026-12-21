@@ -51,7 +51,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 - `crates/asciidocrs-lsp`: the language server (`asciidocrs-lsp`, on the linter and the formatter); `tests/lsp.rs` drives it. `editors/vscode`: the VS Code extension using it (`npm install && npm test`, with `VSCODE_PATH` set to an installed VS Code).
 - `crates/asciidocrs-pdf`: the PDF converter and the `asciidocrs-pdf` CLI, following `../asciidoctor-pdf`. `scripts/compare-pdf-themes-with-ruby.py` compares its theme loader with Ruby's over the bundled and fixture themes.
 - `cargo run --example dump_tree -- $'= T\n\ntext'` prints the syntax tree.
-- `scripts/showcase.py` renders the snippets of `docs/showcase` (HTML next to Ruby's, the formatter, the linter) into `target/showcase/index.html`; keep a snippet there for each known difference.
+- `scripts/showcase.py` renders the snippets of `docs/showcase` (HTML, man pages and PDF next to Ruby's, the formatter, the linter) into `target/showcase/index.html`; keep a snippet there for each known difference.
 
 ## Running the TCK against the reference implementations
 

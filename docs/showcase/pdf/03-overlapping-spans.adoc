@@ -1,0 +1,4 @@
+// differs (Ruby's output is broken): spans that overlap code spans. Ruby's formatter gets mis-nested tags; the tree keeps the code spans whole.
+= Overlapping spans
+
+Frame/grid/stripes render as `frame-*`, `grid-*` and `stripes-*` classes.

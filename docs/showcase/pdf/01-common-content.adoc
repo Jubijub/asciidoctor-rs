@@ -1,0 +1,27 @@
+// works: the common blocks, laid out as asciidoctor-pdf lays them out (same lines at the same places).
+= Release Notes
+:doctype: article
+
+== Highlights
+
+The converter now reads *bold*, _italic_ and `code` spans, links such as https://asciidoctor.org[Asciidoctor], and footnotes.footnote:[Numbered at the end of the document.]
+
+NOTE: Admonitions take the theme's label and colours.
+
+. First, ordered items
+. Then nested ones:
+* unordered
+* with *markup*
+
+[source,ruby]
+----
+puts "Hello, PDF" # <1>
+----
+<1> A callout.
+
+[cols="1,2",options="header"]
+|===
+|Name |Description
+|alpha |The first letter
+|beta |The second letter
+|===

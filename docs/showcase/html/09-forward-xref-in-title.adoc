@@ -1,0 +1,8 @@
+// works: a cross reference in a section title to a later section. The second title is converted while parsing (for its id), and the first one with it, before the later section is known: both keep [forward], as in Ruby.
+[#s1]
+== <<forward>>
+
+== <<s1>>
+
+[#forward]
+== Forward

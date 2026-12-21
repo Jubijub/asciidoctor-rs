@@ -95,16 +95,16 @@ Open questions (for the user): should `rouge`/`pygments`/`coderay` highlight wit
 documents in the wild ask for them? Should `shiki-css: class` give CSS classes and a generated
 stylesheet (giallo can) rather than inline styles?
 
-=== Status (2026-12-21)
+=== Status (2026-12-22)
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
 `.adoc` of the sibling clones with both and compares the output: 908 of 915 identical embedded,
 908 of 915 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
-(as strings, from `../asciidoctor/test`): 1864 of 1889 identical embedded. (Until 2026-12-21 the
+(as strings, from `../asciidoctor/test`): 1868 of 1889 identical embedded. (Until 2026-12-21 the
 extraction kept only the first line of most multi-line inputs; the whole inputs gave 1732, and
-the fixes of that day the rest.) Of the 25 left, 7 are the comparison's: two inputs on one
+the fixes of that day the rest.) Of the 21 left, 7 are the comparison's: two inputs on one
 source line share a label, two XPath expressions are taken for inputs, two need options the
-tests pass to the API, one makes Ruby fail; the 18 others are listed below. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+tests pass to the API, one makes Ruby fail; the 14 others are listed below. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
@@ -129,6 +129,10 @@ a value (`checked="checked"`, `controls="controls"`...), `xmlns` on `<html>`;
 `scripts/compare-html-with-ruby.py --xhtml` gives the same 908 of 915 (3207 of 3214 for the
 test inputs), the same documents apart.
 
+A title is converted once, as Ruby keeps `@converted_title`: one converted by the first pass
+(for a generated id, or as the text of a cross reference in such a title) sees only the
+references registered before it, and keeps that text (`[forward]`) in the output.
+
 Not yet:
 
 * docinfo processor extensions (Asciidoctor's extension API is out of scope);
@@ -146,8 +150,6 @@ Not yet:
 ** an explicit substitution order that puts `attributes` before `specialcharacters`
    (`subs="attributes+,-verbatim,+specialcharacters"`): the tree substitutes in Ruby's
    default order;
-** a cross reference in a section title, which Ruby converts as it parses (for the id), so
-   a later section is not known yet: `[forward]` there, its title here (4 inputs);
 ** `htmlsyntax` set by an entry, which a `backend` entry resets in Ruby (2 inputs);
 ** an `author_1` entry standing for `author`;
 ** a hard line break (` +`) in an attribute value continued on the next line;
@@ -270,8 +272,8 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   fits on a line (`block—-enable` / `-pretty-printing`), parley only after one; a justified
   line followed by a line with a key (`kbd:`) ends 2 pt short of the margin in Ruby.
   Ruby draws one of the user's PNGs garbled (Prawn); asciidoctor-pdf-rs draws it right.
-. `scripts/showcase.py` renders `docs/showcase` (HTML next to Ruby's, the formatter, the
-  linter) into `target/showcase/index.html`: what works and what doesn't, to see.
+. `scripts/showcase.py` renders `docs/showcase` (HTML, man pages and PDF next to Ruby's, the
+  formatter, the linter) into `target/showcase/index.html`: what works and what doesn't, to see.
 
 == Man pages (`crates/asciidocrs-html/src/manpage.rs`, `asciidocrs -b manpage`)
 

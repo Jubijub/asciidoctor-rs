@@ -11,6 +11,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use asciidocrs_parser::Parse;
 use asciidocrs_parser::ast::SpanVariant;
@@ -90,14 +91,15 @@ impl<'p> Html5<'p> {
                 .is_some_and(|b| b.starts_with("xhtml"));
         Html5 {
             parse,
-            refs: HashMap::new(),
+            refs: Rc::default(),
+            converted_titles: Rc::default(),
             footnotes: RefCell::new(Vec::new()),
             footnote_ids: RefCell::new(HashMap::new()),
-            footnote_number: std::rc::Rc::new(Cell::new(0)),
+            footnote_number: Rc::new(Cell::new(0)),
             resolving_xref: Cell::new(false),
             body_start: Cell::new(0),
             hardbreaks: Cell::new(false),
-            title_ids: HashMap::new(),
+            title_ids: Rc::default(),
             highlighter: RefCell::new(None),
             highlighted: Cell::new(false),
             verbatim: Cell::new(false),
@@ -120,6 +122,7 @@ impl<'p> Html5<'p> {
         let mut inner = Html5::new(parse);
         inner.refs = self.refs.clone();
         inner.title_ids = self.title_ids.clone();
+        inner.converted_titles = self.converted_titles.clone();
         inner.footnote_number = self.footnote_number.clone();
         inner.xml = self.xml;
         inner.slash = self.slash;
@@ -143,26 +146,36 @@ impl<'p> Html5<'p> {
     }
 }
 
+/// The block a title belongs to: the parse of its document (a nested one has its own
+/// offsets), by address, and its location there.
+type TitleKey = (*const Parse, model::Loc);
+
 /// What a cross reference to an id shows when it has no text of its own.
 #[derive(Debug, Clone)]
 enum RefText {
     /// The reference text of the target (an anchor's, a block's `reftext`), as written.
     Written(String),
-    /// The title of a section or block.
-    Title(Vec<Inline>),
+    /// The title of a section or block, and where the block is (for its converted title).
+    Title(Vec<Inline>, Option<TitleKey>),
 }
 
 struct Html5<'p> {
     pub(crate) parse: &'p Parse,
-    /// The reference text of each id (`Document#catalog[:refs]`), when it has one.
-    refs: HashMap<String, Option<RefText>>,
+    /// The reference text of each id (`Document#catalog[:refs]`), when it has one: filled by
+    /// the first pass as Asciidoctor registers them while it parses (so a title converted then
+    /// sees only the ones before it), shared with nested documents.
+    refs: Rc<RefCell<HashMap<String, Option<RefText>>>>,
+    /// The titles converted, by their block: Asciidoctor converts a title once
+    /// (`@converted_title`), so one converted while parsing (for an id, or as the text of a
+    /// cross reference) keeps what it was then.
+    converted_titles: Rc<RefCell<HashMap<TitleKey, String>>>,
     /// The footnotes, in order: their index, id and text (HTML).
     footnotes: RefCell<Vec<(usize, Option<String>, String)>>,
     /// The index of each footnote with an id.
     footnote_ids: RefCell<HashMap<String, usize>>,
     /// The number of the last footnote (`footnote-number`), which nested documents share
     /// (`Document#counter` goes to the parent document).
-    footnote_number: std::rc::Rc<Cell<usize>>,
+    footnote_number: Rc<Cell<usize>>,
     /// Whether a cross reference is being resolved (`@resolving_xref`).
     resolving_xref: Cell<bool>,
     /// Where the body starts: the document attributes in effect there are those of the
@@ -173,7 +186,7 @@ struct Html5<'p> {
     hardbreaks: Cell<bool>,
     /// The id of the first section or block with each title, as text, for natural cross
     /// references to generated ids (`Document#resolve_id`).
-    title_ids: HashMap<String, String>,
+    title_ids: Rc<RefCell<HashMap<String, String>>>,
     /// The highlighter, loaded with the first source block that needs it (`None` inside:
     /// it couldn't load), and the themes.
     highlighter: RefCell<Option<Option<(crate::highlight::Highlighter, crate::highlight::Themes)>>>,
@@ -217,7 +230,6 @@ struct Prepare {
     /// The counters (`Document#counter`: `appendix-number`, `chapter-number`,
     /// `example-number`...): their value, and the value of their attribute then.
     counters: HashMap<String, (String, Option<String>)>,
-    title_ids: HashMap<String, String>,
 }
 
 const LF: &str = "\n";
@@ -266,9 +278,7 @@ impl Html5<'_> {
             ordinals: vec![1],
             parents: Vec::new(),
             counters: HashMap::new(),
-            title_ids: HashMap::new(),
         };
-        let mut refs = HashMap::new();
         // the Name section of a man page was parsed first, and has its id
         if let Some(name) = &doc.manpage_name {
             let id = match &name.id {
@@ -290,7 +300,7 @@ impl Html5<'_> {
             }
         }
         for block in &mut doc.blocks {
-            self.prepare_block(block, &mut state, &mut refs);
+            self.prepare_block(block, &mut state);
         }
         // the document's id refers to it, by its reference text or title
         if let Some(header) = &doc.header
@@ -298,13 +308,14 @@ impl Html5<'_> {
         {
             let text = match &header.reftext {
                 Some(reftext) if !reftext.is_empty() => RefText::Written(reftext.clone()),
-                _ => RefText::Title(header.title.clone()),
+                _ => RefText::Title(header.title.clone(), None),
             };
-            refs.entry(id.clone()).or_insert(Some(text));
+            self.refs
+                .borrow_mut()
+                .entry(id.clone())
+                .or_insert(Some(text));
         }
         self.doc_header = doc.header.clone();
-        self.refs = refs;
-        self.title_ids = state.title_ids;
         self.doc_blocks = doc.blocks.clone();
         // the footnotes of titles converted for their ids are numbered, then the counter
         // starts again as Asciidoctor restores the attributes before converting (so footnotes
@@ -312,25 +323,15 @@ impl Html5<'_> {
         self.footnote_number.set(0);
     }
 
-    fn prepare_blocks(
-        &self,
-        blocks: &mut [Block],
-        state: &mut Prepare,
-        refs: &mut HashMap<String, Option<RefText>>,
-    ) {
+    fn prepare_blocks(&self, blocks: &mut [Block], state: &mut Prepare) {
         state.ordinals.push(1);
         for block in blocks {
-            self.prepare_block(block, state, refs);
+            self.prepare_block(block, state);
         }
         state.ordinals.pop();
     }
 
-    fn prepare_block(
-        &self,
-        block: &mut Block,
-        state: &mut Prepare,
-        refs: &mut HashMap<String, Option<RefText>>,
-    ) {
+    fn prepare_block(&self, block: &mut Block, state: &mut Prepare) {
         let offset = block.location.map_or(0, |l| l.0);
         let is_heading = matches!(block.name.as_str(), "section" | "heading");
         if block.name == "section"
@@ -348,7 +349,10 @@ impl Html5<'_> {
             && !block.empty_id
             && self.attr_at("sectids", offset).is_some()
         {
-            let title = self.inlines(block.title.as_deref().unwrap_or_default());
+            let title = self.title_html(
+                block.title.as_deref().unwrap_or_default(),
+                self.title_key(block),
+            );
             block.id = Some(self.generate_id(&title, offset, &state.ids));
         }
         let is_section = block.name == "section";
@@ -363,15 +367,18 @@ impl Html5<'_> {
                 _ => None,
             };
             if let Some(text) = text {
-                state.title_ids.entry(text).or_insert_with(|| id.clone());
+                self.title_ids
+                    .borrow_mut()
+                    .entry(text)
+                    .or_insert_with(|| id.clone());
             }
             state.ids.insert(id.clone());
             let reftext = match (&block.reftext, &block.title) {
                 (Some(r), _) if !r.is_empty() => Some(RefText::Written(r.clone())),
-                (_, Some(title)) => Some(RefText::Title(title.clone())),
+                (_, Some(title)) => Some(RefText::Title(title.clone(), self.title_key(block))),
                 _ => None,
             };
-            refs.entry(id.clone()).or_insert(reftext);
+            self.refs.borrow_mut().entry(id.clone()).or_insert(reftext);
         }
         // the caption of a titled block (`Block#assign_caption`)
         let caption_kind = match block.name.as_str() {
@@ -426,10 +433,10 @@ impl Html5<'_> {
                     special,
                     numbered,
                 });
-                self.prepare_blocks(blocks, state, refs);
+                self.prepare_blocks(blocks, state);
                 state.parents.pop();
             }
-            Content::Blocks(blocks) => self.prepare_blocks(blocks, state, refs),
+            Content::Blocks(blocks) => self.prepare_blocks(blocks, state),
             Content::Items(items) => {
                 for item in items {
                     for term in &item.terms {
@@ -439,7 +446,7 @@ impl Html5<'_> {
                     if let Some(principal) = &item.principal {
                         collect_anchors(principal, &mut anchors);
                     }
-                    self.prepare_blocks(&mut item.blocks, state, refs);
+                    self.prepare_blocks(&mut item.blocks, state);
                 }
             }
             Content::Table(table) => {
@@ -457,11 +464,11 @@ impl Html5<'_> {
                                     let inner = self.nested(&nested.0, &doc.blocks);
                                     let ordinals = std::mem::replace(&mut state.ordinals, vec![1]);
                                     let parents = std::mem::take(&mut state.parents);
-                                    inner.prepare_blocks(&mut doc.blocks, state, refs);
+                                    inner.prepare_blocks(&mut doc.blocks, state);
                                     state.ordinals = ordinals;
                                     state.parents = parents;
                                 }
-                                None => self.prepare_blocks(&mut doc.blocks, state, refs),
+                                None => self.prepare_blocks(&mut doc.blocks, state),
                             },
                             model::CellContent::Paragraphs(ps) => {
                                 for p in ps.iter() {
@@ -479,7 +486,10 @@ impl Html5<'_> {
         }
         for (id, reftext) in anchors {
             state.ids.insert(id.clone());
-            refs.entry(id).or_insert(reftext.map(RefText::Written));
+            self.refs
+                .borrow_mut()
+                .entry(id)
+                .or_insert(reftext.map(RefText::Written));
         }
     }
 
@@ -936,7 +946,10 @@ impl Html5<'_> {
 
     /// The title of a section, with its number.
     fn section_title(&self, section: &Block, sectnumlevels: usize) -> String {
-        let title = self.inlines(section.title.as_deref().unwrap_or_default());
+        let title = self.title_html(
+            section.title.as_deref().unwrap_or_default(),
+            self.title_key(section),
+        );
         if let Some(caption) = &section.caption {
             return format!("{caption}{title}");
         }
@@ -1095,7 +1108,27 @@ impl Html5<'_> {
     }
 
     fn title(&self, block: &Block) -> Option<String> {
-        block.title.as_ref().map(|t| self.inlines(t))
+        block
+            .title
+            .as_ref()
+            .map(|t| self.title_html(t, self.title_key(block)))
+    }
+
+    fn title_key(&self, block: &Block) -> Option<TitleKey> {
+        block.location.map(|l| (self.parse as *const Parse, l))
+    }
+
+    /// A block's title as HTML (`AbstractBlock#title`), converted once (`@converted_title`).
+    fn title_html(&self, title: &[Inline], key: Option<TitleKey>) -> String {
+        let Some(key) = key else {
+            return self.inlines(title);
+        };
+        if let Some(html) = self.converted_titles.borrow().get(&key) {
+            return html.clone();
+        }
+        let html = self.inlines(title);
+        self.converted_titles.borrow_mut().insert(key, html.clone());
+        html
     }
 
     /// The title with its caption (`captioned_title`).
@@ -3121,11 +3154,11 @@ impl Html5<'_> {
                 return format!("<a href=\"{href}\"{class}{constraints}>{text}</a>");
             }
         }
-        let fragment = if !self.refs.contains_key(&fragment)
+        let fragment = if !self.refs.borrow().contains_key(&fragment)
             && (fragment.contains(' ') || fragment.to_lowercase() != fragment)
-            && let Some(id) = self.title_ids.get(&fragment)
+            && let Some(id) = self.title_ids.borrow().get(&fragment).cloned()
         {
-            id.clone()
+            id
         } else {
             fragment
         };
@@ -3144,21 +3177,22 @@ impl Html5<'_> {
             self.inlines(inlines)
         } else {
             let resolved;
-            let fragment = if !self.refs.contains_key(fragment)
+            let fragment = if !self.refs.borrow().contains_key(fragment)
                 && (fragment.contains(' ') || fragment.to_lowercase() != fragment)
-                && let Some(id) = self.title_ids.get(fragment)
+                && let Some(id) = self.title_ids.borrow().get(fragment).cloned()
             {
-                resolved = id.clone();
+                resolved = id;
                 resolved.as_str()
             } else {
                 fragment
             };
-            match self.refs.get(fragment) {
+            let reftext = self.refs.borrow().get(fragment).cloned();
+            match reftext {
                 Some(Some(reftext)) if !self.resolving_xref.get() => {
                     self.resolving_xref.set(true);
                     let text = match reftext {
-                        RefText::Written(text) => escape(text),
-                        RefText::Title(title) => self.inlines(title),
+                        RefText::Written(text) => escape(&text),
+                        RefText::Title(title, key) => self.title_html(&title, key),
                     };
                     self.resolving_xref.set(false);
                     if text.contains("<a") {
