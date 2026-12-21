@@ -11,6 +11,16 @@ pub fn sanitize_name(name: &str) -> String {
         .to_lowercase()
 }
 
+/// The attribute an entry for `name` sets (`Parser.store_attribute`): its name sanitized,
+/// `numbered` as `sectnums` and `hardbreaks` as `hardbreaks-option`.
+pub fn stored_name(name: &str) -> String {
+    match sanitize_name(name).as_str() {
+        "numbered" => "sectnums".to_owned(),
+        "hardbreaks" => "hardbreaks-option".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
 /// `INTRINSIC_ATTRIBUTES`: what a reference to these gives when they are not set.
 const INTRINSIC: &[(&str, &str)] = &[
     ("startsb", "["),
@@ -171,11 +181,18 @@ impl Attributes {
     }
 
     /// Sets (`Some`) or unsets (`None`) an attribute from an attribute entry in the document,
-    /// its name sanitized ([`sanitize_name`]). Returns false if the API locked the attribute.
+    /// as [`stored_name`] names it (`showtitle` also sets or unsets `notitle`). Returns false
+    /// if the API locked the attribute.
     pub fn set_from_document(&mut self, name: &str, value: Option<&str>) -> bool {
-        let name = sanitize_name(name);
+        let name = stored_name(name);
         if self.locked.contains(&name) {
             return false;
+        }
+        if name == "showtitle" && !self.locked.contains("notitle") {
+            match value {
+                Some(_) => self.values.remove("notitle"),
+                None => self.values.insert("notitle".to_owned(), String::new()),
+            };
         }
         match value {
             Some(value) => self.values.insert(name, value.to_owned()),
@@ -316,7 +333,7 @@ impl Attributes {
 }
 
 /// `Helpers.nextval`: an integer plus one, or the successor of a string (`String#succ`).
-fn next_value(current: &str) -> String {
+pub fn next_value(current: &str) -> String {
     if let Ok(n) = current.parse::<i64>()
         && n.to_string() == current
     {
@@ -415,8 +432,12 @@ impl AttributeTimeline {
 
     /// Records the change an attribute entry at `offset` makes; entries come in order.
     pub(crate) fn record(&mut self, offset: usize, name: &str, value: Option<&str>) {
-        self.changes
-            .push((offset, sanitize_name(name), value.map(str::to_owned)));
+        let name = stored_name(name);
+        if name == "showtitle" {
+            let notitle = value.is_none().then(String::new);
+            self.changes.push((offset, "notitle".to_owned(), notitle));
+        }
+        self.changes.push((offset, name, value.map(str::to_owned)));
     }
 
     /// The attributes in effect at `offset`, after the entries before it.

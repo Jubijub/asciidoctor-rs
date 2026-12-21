@@ -186,17 +186,25 @@ struct Prepare {
     /// The next ordinal of a numbered section in each enclosing container
     /// (`@next_section_ordinal`), innermost last.
     ordinals: Vec<usize>,
-    /// The number of each enclosing section (`1.2.`, empty when it has none), innermost last.
-    parents: Vec<String>,
-    /// The last appendix letter and chapter number (`appendix-number`, `chapter-number`).
-    appendix: Option<char>,
-    chapter: usize,
-    /// The counters of captions (`example-number`, ...).
-    counters: HashMap<&'static str, usize>,
+    /// The enclosing sections, innermost last.
+    parents: Vec<ParentSection>,
+    /// The counters (`Document#counter`: `appendix-number`, `chapter-number`,
+    /// `example-number`...): their value, and the value of their attribute then.
+    counters: HashMap<String, (String, Option<String>)>,
     title_ids: HashMap<String, String>,
 }
 
 const LF: &str = "\n";
+
+/// What the numbering of a section needs of the section it is in.
+struct ParentSection {
+    /// Its number as `Section#sectnum` gives it, even when it has none (`.` then, after its
+    /// parent's if it has one).
+    sectnum: String,
+    /// Whether it is special (`[preface]`...), or in one (`Section#initialize`).
+    special: bool,
+    numbered: bool,
+}
 
 impl Html5<'_> {
     /// A document attribute, as in effect at `offset`.
@@ -231,8 +239,6 @@ impl Html5<'_> {
             ids: HashSet::new(),
             ordinals: vec![1],
             parents: Vec::new(),
-            appendix: None,
-            chapter: 0,
             counters: HashMap::new(),
             title_ids: HashMap::new(),
         };
@@ -337,15 +343,20 @@ impl Html5<'_> {
         if block.title.is_some()
             && let Some(kind) = caption_kind
         {
+            // `assign_caption`: the block's caption, the document's `caption`, or the
+            // label and the next number
             let caption = match block.caption.take() {
                 Some(caption) => Some(caption),
-                None => self
-                    .attr_at(&format!("{kind}-caption"), offset)
-                    .map(|label| {
-                        let n = state.counters.entry(kind).or_insert(0);
-                        *n += 1;
-                        format!("{label} {n}. ")
-                    }),
+                None => match self.attr_at("caption", offset) {
+                    Some(caption) => Some(caption.to_owned()),
+                    None => self
+                        .attr_at(&format!("{kind}-caption"), offset)
+                        .map(str::to_owned)
+                        .map(|label| {
+                            let n = self.counter(state, &format!("{kind}-number"), None, offset);
+                            format!("{label} {n}. ")
+                        }),
+                },
             };
             block.caption = caption;
         } else if !matches!(block.name.as_str(), "admonition" | "section") {
@@ -360,12 +371,20 @@ impl Html5<'_> {
         match &mut block.content {
             Content::Inlines(inlines) => collect_anchors(inlines, &mut anchors),
             Content::Blocks(blocks) if is_section => {
-                let sectnum = block
-                    .metadata
-                    .attr("sectnum")
-                    .unwrap_or_default()
-                    .to_owned();
-                state.parents.push(sectnum);
+                let level = block.level.unwrap_or(1);
+                let parent = state.parents.last().filter(|_| level > 1);
+                let numbered = block.metadata.attr("sectnum").is_some();
+                let sectnum = match block.metadata.attr("sectnum") {
+                    Some(sectnum) => sectnum.to_owned(),
+                    None => format!("{}.", parent.map_or("", |p| p.sectnum.as_str())),
+                };
+                let special = block.metadata.attributes.contains_key("special")
+                    || state.parents.last().is_some_and(|p| p.special);
+                state.parents.push(ParentSection {
+                    sectnum,
+                    special,
+                    numbered,
+                });
                 self.prepare_blocks(blocks, state, refs);
                 state.parents.pop();
             }
@@ -456,9 +475,13 @@ impl Html5<'_> {
             } else {
                 None
             }
-        } else if (sectnums.is_some() && level > 0)
-            || (book && level == 0 && self.attr_at("partnums", offset).is_some())
-        {
+        } else if sectnums.is_some() && level > 0 {
+            // in a special section, a section is numbered if its parent is
+            match state.parents.last() {
+                Some(parent) if parent.special && !parent.numbered => None,
+                _ => Some(false),
+            }
+        } else if book && level == 0 && self.attr_at("partnums", offset).is_some() {
             Some(false)
         } else {
             None
@@ -477,19 +500,14 @@ impl Html5<'_> {
             return;
         };
         let numeral = if sectname == "appendix" {
-            let letter = match state.appendix {
-                Some(c) => char::from_u32(c as u32 + 1).unwrap_or('A'),
-                None => 'A',
-            };
-            state.appendix = Some(letter);
+            let letter = self.counter(state, "appendix-number", Some("A"), offset);
             block.caption = Some(match self.attr_at("appendix-caption", offset) {
                 Some(caption) => format!("{caption} {letter}: "),
                 None => format!("{letter}. "),
             });
             letter.to_string()
         } else if sectname == "chapter" || as_chapter {
-            state.chapter += 1;
-            state.chapter.to_string()
+            self.counter(state, "chapter-number", Some("1"), offset)
         } else {
             let ordinal = state.ordinals.last().copied().unwrap_or(1);
             if let Some(next) = state.ordinals.last_mut() {
@@ -502,13 +520,35 @@ impl Html5<'_> {
             }
         };
         let parent = match state.parents.last() {
-            Some(parent) if level > 1 => parent.as_str(),
+            Some(parent) if level > 1 => parent.sectnum.as_str(),
             _ => "",
         };
         block
             .metadata
             .attributes
             .insert("sectnum".into(), format!("{parent}{numeral}."));
+    }
+
+    /// `Document#counter`: the next value of a counter, from the value of its attribute (as
+    /// the counter left it, or as an entry set it since), else from `seed` (1 without one).
+    fn counter(
+        &self,
+        state: &mut Prepare,
+        name: &str,
+        seed: Option<&str>,
+        offset: usize,
+    ) -> String {
+        let attr = self.attr_at(name, offset).map(str::to_owned);
+        let current = match state.counters.get(name) {
+            Some((value, seen)) if *seen == attr => Some(value.clone()),
+            _ => attr.clone().filter(|v| !v.is_empty()),
+        };
+        let next = match current {
+            Some(value) => asciidocrs_parser::attributes::next_value(&value),
+            None => seed.unwrap_or("1").to_owned(),
+        };
+        state.counters.insert(name.to_owned(), (next.clone(), attr));
+        next
     }
 
     /// `Section.generate_id`: the id of a section from its title (as HTML).
@@ -749,9 +789,16 @@ impl Html5<'_> {
                 .find(|s| s.level == Some(0) || s.metadata.attr("special").is_none())
                 .is_some_and(|s| s.level == Some(0));
         let sectlevel = if parts { 0 } else { first.level.unwrap_or(1) };
+        // below 1 only for the parts of a book
         let toclevels = toclevels.unwrap_or_else(|| {
-            self.doc_attr("toclevels")
-                .map_or(2, |t| ruby_to_i(t).max(1) as usize)
+            self.doc_attr("toclevels").map_or(2, |t| {
+                let n = ruby_to_i(t);
+                if n < 1 && !parts {
+                    1
+                } else {
+                    n.max(0) as usize
+                }
+            })
         });
         let sectnumlevels = self
             .doc_attr("sectnumlevels")
@@ -759,7 +806,12 @@ impl Html5<'_> {
         let mut result = vec![format!("<ul class=\"sectlevel{sectlevel}\">")];
         for section in sections {
             let level = section.level.unwrap_or(1);
-            if level > toclevels {
+            // a section's own `toclevels` applies to it and its children
+            let stoclevels = section
+                .metadata
+                .attr("toclevels")
+                .map_or(toclevels, |t| ruby_to_i(t).max(0) as usize);
+            if level > stoclevels {
                 continue;
             }
             let mut title = self.section_title(section, sectnumlevels);
@@ -773,7 +825,7 @@ impl Html5<'_> {
                 format!("<li class=\"sectlevel{level}\">")
             };
             let children = match &section.content {
-                Content::Blocks(b) if level < toclevels => self.outline(b, Some(toclevels)),
+                Content::Blocks(b) if level < stoclevels => self.outline(b, Some(stoclevels)),
                 _ => None,
             };
             match children {
