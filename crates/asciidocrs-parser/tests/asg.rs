@@ -1196,3 +1196,71 @@ fn a_block_macro_whose_target_drops_its_line_is_dropped() {
         json!([{ "name": "image", "form": "macro" }])
     );
 }
+
+// `Parser.read_lines_for_list_item`, as Ruby's test suite exercises it
+
+#[test]
+fn a_dangling_continuation_before_a_sibling_item_goes() {
+    let expected: Value = serde_json::from_str(r#"[{"name": "list", "variant": "unordered", "marker": "*", "items": [{"name": "listItem", "marker": "*", "blocks": [{"name": "paragraph"}]}, {"name": "listItem", "marker": "*"}]}]"#).unwrap();
+    assert_eq!(skeleton("* one\n+\npara\n+\n* two\n"), expected);
+}
+
+#[test]
+fn a_comment_line_then_a_continuation_stays_in_the_item() {
+    let expected: Value = serde_json::from_str(r#"[{"name": "list", "variant": "unordered", "marker": "-", "items": [{"name": "listItem", "marker": "-", "blocks": [{"name": "paragraph"}]}, {"name": "listItem", "marker": "-"}]}]"#).unwrap();
+    assert_eq!(skeleton("- one\n// comment\n+\npara\n\n- two\n"), expected);
+}
+
+#[test]
+fn a_callout_list_after_a_blank_line_is_no_nested_list() {
+    let expected: Value = serde_json::from_str(r#"[{"name": "list", "variant": "unordered", "marker": "*", "items": [{"name": "listItem", "marker": "*"}]}, {"name": "list", "variant": "callout", "marker": "<1>", "items": [{"name": "listItem", "marker": "<1>"}]}]"#).unwrap();
+    assert_eq!(skeleton("* foo\n  bar <1>\n\n<1> callout\n"), expected);
+}
+
+#[test]
+fn a_term_without_text_takes_a_block_macro_line_as_text() {
+    let expected: Value = serde_json::from_str(
+        r#"[{"name": "dlist", "marker": "::", "items": [{"name": "dlistItem", "marker": "::"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(skeleton("term::\nimage::x.png[]\n"), expected);
+}
+
+#[test]
+fn a_term_without_text_takes_a_title_line_as_text() {
+    let expected: Value = serde_json::from_str(
+        r#"[{"name": "dlist", "marker": "::", "items": [{"name": "dlistItem", "marker": "::"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(skeleton("term::\n.Title\ntext\n"), expected);
+}
+
+#[test]
+fn a_paragraph_after_a_continuation_runs_over_list_lines() {
+    let expected: Value = serde_json::from_str(r#"[{"name": "list", "variant": "unordered", "marker": "*", "items": [{"name": "listItem", "marker": "*", "blocks": [{"name": "paragraph"}]}]}]"#).unwrap();
+    assert_eq!(skeleton("* a\n+\npara\n** b\n"), expected);
+}
+
+#[test]
+fn a_placeholder_continuation_attaches_in_the_nested_list() {
+    let expected: Value = serde_json::from_str(r#"[{"name": "dlist", "marker": "::", "items": [{"name": "dlistItem", "marker": "::", "blocks": [{"name": "list", "variant": "unordered", "marker": "*", "items": [{"name": "listItem", "marker": "*", "blocks": [{"name": "listing", "form": "delimited", "delimiter": "----"}]}, {"name": "listItem", "marker": "*"}]}]}]}]"#).unwrap();
+    assert_eq!(
+        skeleton("B::\n\n* a\n+\n[source]\n----\ncode\n----\n* b\n"),
+        expected
+    );
+}
+
+#[test]
+fn a_dangling_continuation_before_a_sibling_term_goes() {
+    let expected: Value = serde_json::from_str(r#"[{"name": "dlist", "marker": "::", "items": [{"name": "dlistItem", "marker": "::", "blocks": [{"name": "paragraph"}]}, {"name": "dlistItem", "marker": "::"}]}]"#).unwrap();
+    assert_eq!(
+        skeleton("term1:: def1\n+\nmore\n+\nterm2:: def2\n"),
+        expected
+    );
+}
+
+#[test]
+fn a_comment_line_between_a_term_and_its_text() {
+    let expected: Value = serde_json::from_str(r#"[{"name": "section", "level": 1, "blocks": [{"name": "dlist", "marker": "::", "items": [{"name": "dlistItem", "marker": "::"}]}]}]"#).unwrap();
+    assert_eq!(skeleton("== S\n\nterm1::\n// comment\ndef1\n"), expected);
+}

@@ -5,7 +5,7 @@
 //! [`Sink`] slots the preprocessor's trivia (line terminators, trailing whitespace,
 //! directives) back in between the tokens the parser emits.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use rowan::{Checkpoint, GreenNode};
@@ -15,7 +15,9 @@ use crate::attrlist::AttrList;
 use crate::header;
 use crate::include::{self, Includes, SourceMap};
 use crate::inline::{self, Inline};
-use crate::lines::{self, DelimiterKind, DelimiterLine, DlistLine, ListItemLine, SectionTitleLine};
+use crate::lines::{
+    self, DelimiterKind, DelimiterLine, DlistLine, ListItemLine, ListKind, SectionTitleLine,
+};
 use crate::preprocessor::{self, Diagnostic, Line, Severity};
 use crate::sink::Sink;
 use crate::syntax::{SyntaxKind::*, SyntaxNode};
@@ -164,7 +166,7 @@ fn parse_expanded(
         i: 0,
         sink: Sink::new(src, trivia),
         diagnostics: pre.diagnostics.clone(),
-        list_traits: Vec::new(),
+        blanked: HashSet::new(),
         in_bibliography_section: false,
         bibliography_items: false,
         limit: pre.lines.len(),
@@ -276,6 +278,22 @@ pub(crate) fn parse_inline_on(
     }
 }
 
+/// What `read_lines_for_list_item` gives for a list item (see [`Parser::item_lines`]).
+struct ItemLines {
+    /// The first and past the last line of its content.
+    start: usize,
+    end: usize,
+    /// Past the lines it read: a trailing list continuation and blank lines are read, but no
+    /// content.
+    consumed: usize,
+    /// The list continuations read as blank lines (placeholders) or dropped.
+    blanked: Vec<usize>,
+    /// Whether its first line (past comment lines) has text, which is then the item's text.
+    adjacent: bool,
+    /// Whether it has lines of content (not only blank or comment lines).
+    has_content: bool,
+}
+
 /// Where a run of blocks is: what ends it and what it may contain.
 #[derive(Debug, Clone, Copy)]
 struct Ctx {
@@ -332,8 +350,9 @@ struct Parser<'s> {
     i: usize,
     sink: Sink<'s>,
     diagnostics: Vec<Diagnostic>,
-    /// The sibling traits of the markers of the enclosing lists, outermost first.
-    list_traits: Vec<String>,
+    /// The list continuations the reader of a list item reads as blank lines (or drops),
+    /// whose text is trivia (see [`Parser::item_lines`]).
+    blanked: HashSet<usize>,
     /// The lines from here on are out of reach: the content of a delimited block ends at its
     /// closing delimiter, whatever is nested in it (Asciidoctor reads those lines first, then
     /// parses them on their own).
@@ -380,11 +399,15 @@ impl<'s> Parser<'s> {
     }
 
     fn line_at(&self, k: usize) -> Option<Line<'s>> {
-        if k < self.limit {
-            self.lines.get(k).copied()
-        } else {
-            None
+        if k >= self.limit {
+            return None;
         }
+        let l = self.lines.get(k).copied()?;
+        if self.blanked.contains(&k) {
+            // a list continuation the item's reader reads as a blank line
+            return Some(Line { text: "", ..l });
+        }
+        Some(l)
     }
 
     /// Emits `range` of `line` as one token.
@@ -404,19 +427,6 @@ impl<'s> Parser<'s> {
             k += 1;
         }
         k
-    }
-
-    /// Where the next list item could be, from line `k`: past the comment lines right after
-    /// the previous item, then past blank lines. A comment line after a blank line ends the
-    /// list (it is the idiom to separate two adjacent lists).
-    fn next_significant(&self, mut k: usize) -> usize {
-        while self
-            .line_at(k)
-            .is_some_and(|l| lines::is_comment_line(l.text))
-        {
-            k += 1;
-        }
-        self.next_nonblank(k)
     }
 
     /// Advances to line `k`, emitting the comment lines on the way.
@@ -1135,7 +1145,14 @@ impl<'s> Parser<'s> {
 
     /// Parses the next block, with its metadata. Returns false at the end of the context.
     fn block(&mut self, ctx: Ctx) -> bool {
+        let before = self.i;
         self.skip_blank_lines();
+        // `next_block`: a paragraph in a list item breaks at a list item line only if no blank
+        // line comes before it (`skipped == 0 && list_type`)
+        let ctx = Ctx {
+            in_list: ctx.in_list && self.i == before,
+            ..ctx
+        };
         if self.peek().is_none() {
             return false;
         }
@@ -1254,8 +1271,12 @@ impl<'s> Parser<'s> {
         } else if let Some(item) = lines::list_item(text) {
             // `Parser.next_block`: an unordered list in a bibliography section is one
             let unordered = matches!(text[item.marker.clone()].as_bytes()[0], b'*' | b'-');
+            // (a list right in the section, not one nested in a list item)
             let bibliography = meta.style_is(&["bibliography"])
-                || (meta.style.is_none() && unordered && self.in_bibliography_section);
+                || (meta.style.is_none()
+                    && unordered
+                    && self.in_bibliography_section
+                    && ctx.sections.is_some());
             let outer = std::mem::replace(&mut self.bibliography_items, bibliography);
             self.list(checkpoint, b, item);
             self.bibliography_items = outer;
@@ -1351,14 +1372,10 @@ impl<'s> Parser<'s> {
                 .find(|&k| self.lines[k].text == closing)
                 .unwrap_or(self.limit);
             let outer = std::mem::replace(&mut self.limit, end);
-            // Lists in the block don't continue the lists around it (Asciidoctor reads the
-            // content of a delimited block with a reader of its own).
-            let traits = std::mem::take(&mut self.list_traits);
             self.blocks(Ctx {
                 sections: None,
                 in_list: false,
             });
-            self.list_traits = traits;
             self.limit = outer;
         }
         match self.peek() {
@@ -1630,7 +1647,7 @@ impl<'s> Parser<'s> {
         meta: &Meta,
     ) {
         if meta.style_is(&VERBATIM_STYLES) {
-            return self.verbatim_paragraph(checkpoint, first, ctx, meta);
+            return self.verbatim_paragraph(checkpoint, first, meta);
         }
         let (content, comments) = self.paragraph_lines(ctx);
         // The quote shorthands apply to a paragraph with no style (or one it ignores).
@@ -1690,21 +1707,12 @@ impl<'s> Parser<'s> {
     /// A paragraph with a verbatim style (`[source]`, `[listing]`, `[literal]`, `[verse]`):
     /// its lines run to a blank line or a list continuation, comment lines included
     /// (`Parser.build_block` with the verbatim content model).
-    fn verbatim_paragraph(
-        &mut self,
-        checkpoint: Option<Checkpoint>,
-        first: Line<'s>,
-        ctx: Ctx,
-        meta: &Meta,
-    ) {
+    fn verbatim_paragraph(&mut self, checkpoint: Option<Checkpoint>, first: Line<'s>, meta: &Meta) {
         self.start_block(checkpoint, PARAGRAPH, first);
         let mut content = vec![first];
         self.i += 1;
         while let Some(l) = self.peek() {
-            if l.text.is_empty()
-                || lines::is_list_continuation(l.text)
-                || (ctx.in_list && self.is_sibling_or_ancestor(l.text))
-            {
+            if l.text.is_empty() || lines::is_list_continuation(l.text) {
                 break;
             }
             content.push(l);
@@ -1778,7 +1786,7 @@ impl<'s> Parser<'s> {
         };
         // The content is parsed on its own, as Asciidoctor does with a new reader.
         let lines = std::mem::replace(&mut self.lines, inner);
-        let traits = std::mem::take(&mut self.list_traits);
+        let blanked = std::mem::take(&mut self.blanked);
         let (i, limit) = (self.i, self.limit);
         self.i = 0;
         self.limit = self.lines.len();
@@ -1787,7 +1795,7 @@ impl<'s> Parser<'s> {
             in_list: false,
         });
         self.lines = lines;
-        self.list_traits = traits;
+        self.blanked = blanked;
         (self.i, self.limit) = (i, limit);
         if let Some(c) = credit {
             self.attribution(c);
@@ -1894,35 +1902,410 @@ impl<'s> Parser<'s> {
         lines::dlist_item(text).map(|d| format!("dlist:{}", &text[d.marker]))
     }
 
-    /// Whether `text` is an item of the current list or of a list it is nested in.
-    fn is_sibling_or_ancestor(&self, text: &str) -> bool {
-        Self::item_trait(text).is_some_and(|t| self.list_traits.contains(&t))
+    /// Whether `text` is a sibling of the items of a list whose trait is `sibling`
+    /// (`is_sibling_list_item?`).
+    fn is_sibling(text: &str, sibling: &str) -> bool {
+        Self::item_trait(text).is_some_and(|t| t == sibling)
     }
 
-    /// A list nested in a list item, starting at `l`.
-    fn nested_list(&mut self, l: Line<'s>) {
-        match lines::list_item(l.text) {
-            Some(item) => {
-                let outer = std::mem::replace(&mut self.bibliography_items, false);
-                self.list(None, l, item);
-                self.bibliography_items = outer;
+    /// `NESTABLE_LIST_CONTEXTS` (or only `:dlist` within a nested list): whether `text` starts
+    /// a list an item can hold, and whether it is a description list term with no text.
+    fn nestable(text: &str, only_dlist: bool) -> Option<bool> {
+        if !only_dlist
+            && lines::list_item(text)
+                .is_some_and(|i| matches!(i.kind, ListKind::Unordered | ListKind::Ordered))
+        {
+            return Some(false);
+        }
+        lines::dlist_item(text).map(|d| d.text.is_none())
+    }
+
+    /// The lines of a literal paragraph a list item takes (`read_lines_until
+    /// break_on_blank_lines, break_on_list_continuation`, for a description list not over a
+    /// sibling): where they end.
+    fn literal_lines_end(&self, mut k: usize, dlist: bool, sibling: &str) -> usize {
+        let first = k;
+        while let Some(l) = self.line_at(k) {
+            if l.text.is_empty()
+                || (k > first && lines::is_list_continuation(l.text))
+                || (dlist && Self::is_sibling(l.text, sibling))
+            {
+                break;
             }
-            None => {
-                let d = lines::dlist_item(l.text).expect("a list item line");
-                let outer = std::mem::replace(&mut self.bibliography_items, false);
-                self.dlist(None, l, d);
-                self.bibliography_items = outer;
+            k += 1;
+        }
+        k
+    }
+
+    /// `Parser.read_lines_for_list_item`: the lines of the list item whose content starts at
+    /// line `from`. `sibling` is the trait of the list's items; `has_text`, whether the item
+    /// has text (always, but for a description list term without any).
+    fn item_lines(&self, from: usize, dlist: bool, sibling: &str, mut has_text: bool) -> ItemLines {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Continuation {
+            Inactive,
+            Active,
+            Frozen,
+        }
+        // What the buffer holds: a line, a list continuation (`ListContinuationString`), or a
+        // list continuation replaced by an empty line (`ListContinuationPlaceholder`), which is
+        // also a list continuation.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Kind {
+            Line,
+            Marker,
+            Placeholder,
+        }
+        let mut buffer: Vec<(usize, Kind)> = Vec::new();
+        let mut blanked = Vec::new();
+        let mut continuation = Continuation::Inactive;
+        let mut within_nested_list = false;
+        let mut detached = None;
+        let mut k = from;
+        let empty = |this: &Self, entry: &(usize, Kind)| match entry.1 {
+            Kind::Placeholder => true,
+            Kind::Marker => false,
+            Kind::Line => this.line_at(entry.0).is_some_and(|l| l.text.is_empty()),
+        };
+        while let Some(l) = self.line_at(k) {
+            let text = l.text;
+            if Self::is_sibling(text, sibling) {
+                break;
+            }
+            // a list continuation an outer item's reader made a placeholder is one still
+            // (Ruby's placeholder is a `ListContinuationMarker`)
+            let placeholder = self.blanked.contains(&k);
+            let marker = placeholder || lines::is_list_continuation(text);
+            let kind = if placeholder {
+                Kind::Placeholder
+            } else if marker {
+                Kind::Marker
+            } else {
+                Kind::Line
+            };
+            if let Some(last) = buffer.last_mut()
+                && last.1 != Kind::Line
+            {
+                if continuation == Continuation::Inactive {
+                    continuation = Continuation::Active;
+                    has_text = true;
+                    if !within_nested_list {
+                        last.1 = Kind::Placeholder;
+                    }
+                }
+                // adjacent list continuations (a syntax error): the second stays, the others go
+                if marker {
+                    if continuation != Continuation::Frozen {
+                        continuation = Continuation::Frozen;
+                        buffer.push((k, kind));
+                    } else {
+                        blanked.push(k);
+                    }
+                    k += 1;
+                    continue;
+                }
+            }
+            let prev_empty = buffer.last().is_some_and(|e| empty(self, e));
+            if let Some(d) = lines::delimiter(text) {
+                // a delimited block breaks the item unless a list continuation attaches it
+                if continuation != Continuation::Active {
+                    break;
+                }
+                let closing = match d.kind {
+                    lines::DelimiterKind::Fenced => "```",
+                    _ => text,
+                };
+                buffer.push((k, Kind::Line));
+                k += 1;
+                while let Some(l) = self.line_at(k) {
+                    buffer.push((k, Kind::Line));
+                    k += 1;
+                    if l.text == closing {
+                        break;
+                    }
+                }
+                continuation = Continuation::Inactive;
+                continue;
+            } else if dlist
+                && continuation != Continuation::Active
+                && lines::is_block_attribute_line(text)
+            {
+                // block attribute lines break a description list unless a list follows
+                let mut j = k + 1;
+                let interrupt = loop {
+                    match self.line_at(j) {
+                        Some(n) if lines::delimiter(n.text).is_some() => break true,
+                        Some(n) if n.text.is_empty() || lines::is_block_attribute_line(n.text) => {
+                            j += 1;
+                        }
+                        Some(n)
+                            if Self::item_trait(n.text).is_some()
+                                && !Self::is_sibling(n.text, sibling) =>
+                        {
+                            break false;
+                        }
+                        Some(_) => break true,
+                        None => break false,
+                    }
+                };
+                if interrupt {
+                    break;
+                }
+                buffer.extend((k..j).map(|j| (j, Kind::Line)));
+                k = j;
+                continue;
+            } else if continuation == Continuation::Active && !text.is_empty() {
+                if lines::is_literal_line(text) {
+                    let end = self.literal_lines_end(k, dlist, sibling);
+                    buffer.extend((k..end).map(|j| (j, Kind::Line)));
+                    k = end;
+                    continuation = Continuation::Inactive;
+                    continue;
+                }
+                buffer.push((k, kind));
+                // block metadata plays out until the block comes
+                if !(lines::block_title(text).is_some()
+                    || lines::is_block_attribute_line(text)
+                    || lines::attribute_entry(text).is_some())
+                {
+                    if let Some(no_text) = Self::nestable(text, within_nested_list) {
+                        within_nested_list = true;
+                        if no_text {
+                            has_text = false;
+                        }
+                    }
+                    continuation = Continuation::Inactive;
+                }
+            } else if prev_empty {
+                // after a blank line: on to the next line of content
+                if text.is_empty() {
+                    let next = self.next_nonblank(k);
+                    let Some(n) = self.line_at(next) else {
+                        k = next;
+                        break;
+                    };
+                    k = next;
+                    if Self::is_sibling(n.text, sibling) {
+                        break;
+                    }
+                }
+                let text = self.line_at(k).map_or("", |l| l.text);
+                if lines::is_list_continuation(text) {
+                    detached = Some(buffer.len());
+                    buffer.push((k, Kind::Marker));
+                } else if has_text {
+                    if Self::is_sibling(text, sibling) {
+                        break;
+                    }
+                    if let Some(no_text) = Self::nestable(text, false) {
+                        buffer.push((k, Kind::Line));
+                        within_nested_list = true;
+                        if no_text {
+                            has_text = false;
+                        }
+                    } else if lines::is_literal_line(text) {
+                        // a literal paragraph offset by blank lines
+                        let end = self.literal_lines_end(k, dlist, sibling);
+                        buffer.extend((k..end).map(|j| (j, Kind::Line)));
+                        k = end;
+                        continue;
+                    } else {
+                        break;
+                    }
+                } else {
+                    // a description list term without text takes what follows as its text
+                    if !within_nested_list {
+                        buffer.pop();
+                    }
+                    buffer.push((k, Kind::Line));
+                    has_text = true;
+                }
+            } else if marker {
+                has_text = true;
+                buffer.push((k, kind));
+            } else {
+                if !text.is_empty() {
+                    has_text = true;
+                    if let Some(no_text) = Self::nestable(text, within_nested_list) {
+                        within_nested_list = true;
+                        if no_text {
+                            has_text = false;
+                        }
+                    }
+                }
+                buffer.push((k, Kind::Line));
+            }
+            k += 1;
+        }
+        if let Some(d) = detached {
+            buffer[d].1 = Kind::Placeholder;
+        }
+        // a trailing list continuation goes, and the blank lines before it
+        while let Some(last) = buffer.last().copied() {
+            if last.1 != Kind::Line {
+                buffer.pop();
+                blanked.push(last.0);
+                break;
+            } else if empty(self, &last) {
+                buffer.pop();
+            } else {
+                break;
             }
         }
+        blanked.extend(
+            buffer
+                .iter()
+                .filter(|e| e.1 == Kind::Placeholder)
+                .map(|e| e.0),
+        );
+        // the lines skipped over: blank lines, and list continuations that go
+        let kept: HashSet<usize> = buffer.iter().map(|e| e.0).collect();
+        for j in from..k {
+            if !kept.contains(&j)
+                && self
+                    .line_at(j)
+                    .is_some_and(|l| lines::is_list_continuation(l.text))
+            {
+                blanked.push(j);
+            }
+        }
+        blanked.sort_unstable();
+        blanked.dedup();
+        // `parse_list_item`: the content is adjacent if its first line (past comment lines)
+        // has text
+        let adjacent = buffer
+            .iter()
+            .find(|e| {
+                e.1 != Kind::Line
+                    || !self
+                        .line_at(e.0)
+                        .is_some_and(|l| lines::is_comment_line(l.text))
+            })
+            .is_some_and(|e| !empty(self, e));
+        let has_content = buffer.iter().any(|e| {
+            e.1 == Kind::Line
+                && self
+                    .line_at(e.0)
+                    .is_some_and(|l| !l.text.is_empty() && !lines::is_comment_line(l.text))
+        });
+        ItemLines {
+            has_content,
+            start: buffer.first().map_or(from, |e| e.0),
+            end: buffer.last().map_or(from, |e| e.0 + 1),
+            consumed: k,
+            blanked,
+            adjacent,
+        }
+    }
+
+    /// Makes the list continuations an item's reader drops or reads as blank lines blank, their
+    /// text trivia.
+    fn blank_continuations(&mut self, blanked: &[usize]) {
+        for &j in blanked {
+            let l = self.lines[j];
+            if self.blanked.insert(j) {
+                self.sink.add_trivia(l.offset, l.end(), LIST_CONTINUATION);
+            }
+        }
+    }
+
+    /// The body of a list item, its lines read by [`Self::item_lines`]: its text (from
+    /// `text_start` on the item line, folding the adjacent lines in) and its blocks
+    /// (`Parser.parse_list_item`). Without `text_start` (a description list term without
+    /// text), adjacent lines are its text.
+    fn item_body(
+        &mut self,
+        item_line: usize,
+        text_start: Option<usize>,
+        fold: bool,
+        lines: &ItemLines,
+    ) {
+        self.blank_continuations(&lines.blanked);
+        let ctx = Ctx {
+            sections: None,
+            in_list: true,
+        };
+        let limit = lines.end.min(self.limit).max(item_line + 1);
+        let outer = std::mem::replace(&mut self.limit, limit);
+        let first = self.lines[item_line];
+        match text_start {
+            Some(start) => {
+                self.i = item_line;
+                self.principal(first, start, fold, false);
+            }
+            None => {
+                self.sink.eol();
+                self.i = item_line + 1;
+                if lines.adjacent {
+                    self.text_only_principal();
+                }
+            }
+        }
+        if self.i < lines.start {
+            self.i = lines.start.min(self.limit);
+        }
+        self.blocks(ctx);
+        self.limit = outer;
+        self.i = self.i.max(lines.consumed);
+    }
+
+    /// The first block of a description list term without text, read for text only
+    /// (`next_block text_only: true`): past comment and block attribute lines (dropped), the
+    /// paragraph that follows, whatever its lines look like, is its text.
+    fn text_only_principal(&mut self) {
+        let mut k = self.i;
+        while self.line_at(k).is_some_and(|l| {
+            l.text.is_empty()
+                || lines::is_block_attribute_line(l.text)
+                || lines::is_comment_line(l.text)
+        }) {
+            k += 1;
+        }
+        let Some(next) = self.line_at(k) else { return };
+        // a delimited block, a list, or a styled block is no text; breaks and block macros
+        // aren't looked for (`next_block` with `text_only`)
+        let indented = lines::is_literal_line(next.text);
+        let styled = (self.i..k).any(|j| {
+            let t = self.lines[j].text;
+            lines::is_block_attribute_line(t) && !t.starts_with("[[") && {
+                let style = t[1..t.len() - 1].split(',').next().unwrap_or("").trim();
+                !style.is_empty() && style != "normal" && !style.starts_with(['#', '.', '%'])
+            }
+        });
+        if styled
+            || lines::delimiter(next.text).is_some()
+            || lines::dlist_item(next.text).is_some()
+            || lines::list_item(next.text)
+                .is_some_and(|i| !(indented && i.kind == ListKind::Callout))
+        {
+            return;
+        }
+        for j in self.i..k {
+            let l = self.lines[j];
+            if l.text.is_empty() {
+                continue;
+            }
+            let end = self.sink.take_line_end(l.end());
+            let kind = if lines::is_comment_line(l.text) {
+                COMMENT
+            } else {
+                DROPPED_METADATA
+            };
+            self.sink.add_trivia(l.offset, end, kind);
+        }
+        self.i = k;
+        let indent = next.text.len() - next.text.trim_start_matches([' ', '\t']).len();
+        self.tok(WHITESPACE, next, 0..indent);
+        self.principal(next, indent, false, true);
     }
 
     fn list(&mut self, checkpoint: Option<Checkpoint>, first: Line<'s>, item: ListItemLine) {
         let trait_ = lines::marker_trait(&first.text[item.marker.clone()]);
         self.start_block(checkpoint, LIST, first);
-        self.list_traits.push(trait_.clone());
         let mut line = first;
         let mut item = item;
         loop {
+            let at = self.i;
             self.sink.start(LIST_ITEM, line.offset);
             self.tok(WHITESPACE, line, 0..item.marker.start);
             self.tok(LIST_MARKER, line, item.marker.clone());
@@ -1933,17 +2316,18 @@ impl<'s> Parser<'s> {
             let checkbox = matches!(line.text.as_bytes()[item.marker.start], b'*' | b'-')
                 && !self.bibliography_items
                 && ["[ ] ", "[x] ", "[*] "].iter().any(|c| rest.starts_with(c));
-            if checkbox {
+            let text_start = if checkbox {
                 self.tok(CHECKBOX, line, item.text..item.text + 3);
                 self.tok(WHITESPACE, line, item.text + 3..item.text + 4);
-                self.principal(line, item.text + 4, true, false);
+                item.text + 4
             } else {
-                self.principal(line, item.text, true, false);
-            }
-            self.attachments(false, false);
+                item.text
+            };
+            let lines = self.item_lines(at + 1, false, &trait_, true);
+            self.item_body(at, Some(text_start), true, &lines);
             self.sink.finish();
-            // The next item may follow after blank lines and comment lines.
-            let k = self.next_significant(self.i);
+            // `Parser.parse_list`: the next item, past blank lines
+            let k = self.next_nonblank(self.i);
             match self
                 .line_at(k)
                 .and_then(|l| lines::list_item(l.text).map(|it| (l, it)))
@@ -1956,7 +2340,6 @@ impl<'s> Parser<'s> {
                 _ => break,
             }
         }
-        self.list_traits.pop();
         self.sink.finish();
     }
 
@@ -1965,10 +2348,10 @@ impl<'s> Parser<'s> {
     fn dlist(&mut self, checkpoint: Option<Checkpoint>, first: Line<'s>, d: DlistLine) {
         let trait_ = format!("dlist:{}", &first.text[d.marker.clone()]);
         self.start_block(checkpoint, LIST, first);
-        self.list_traits.push(trait_.clone());
         let (mut line, mut d) = (first, d);
         let mut item_open = false;
         loop {
+            let at = self.i;
             if !item_open {
                 self.sink.start(LIST_ITEM, line.offset);
                 item_open = true;
@@ -1978,30 +2361,22 @@ impl<'s> Parser<'s> {
             self.inline(&[(line.offset + d.term.start, &line.text[d.term.clone()])]);
             self.tok(LIST_MARKER, line, d.marker.clone());
             self.sink.finish();
-            let described = match d.text {
-                Some(text) => {
-                    self.tok(WHITESPACE, line, d.marker.end..text);
-                    self.principal(line, text, false, false);
-                    self.attachments(false, true);
-                    true
-                }
-                None => {
-                    self.sink.eol();
-                    self.i += 1;
-                    self.attachments(true, true)
-                }
-            };
+            let lines = self.item_lines(at + 1, true, &trait_, d.text.is_some());
+            if let Some(text) = d.text {
+                self.tok(WHITESPACE, line, d.marker.end..text);
+            }
+            self.item_body(at, d.text, false, &lines);
+            // a term with neither text nor blocks is grouped with the next one
+            let described = d.text.is_some() || lines.has_content;
             if described {
                 self.sink.finish();
                 item_open = false;
             }
-            let k = self.next_significant(self.i);
             match self
-                .line_at(k)
+                .line_at(self.i)
                 .and_then(|l| lines::dlist_item(l.text).map(|d| (l, d)))
             {
                 Some((l, next)) if format!("dlist:{}", &l.text[next.marker.clone()]) == trait_ => {
-                    self.advance_to(k);
                     line = l;
                     d = next;
                 }
@@ -2011,7 +2386,6 @@ impl<'s> Parser<'s> {
         if item_open {
             self.sink.finish();
         }
-        self.list_traits.pop();
         self.sink.finish();
     }
 
@@ -2088,188 +2462,6 @@ impl<'s> Parser<'s> {
             },
         );
         self.sink.eol();
-    }
-
-    /// Whether `text` is a line of block metadata (or a comment among it).
-    fn is_metadata_line(text: &str) -> bool {
-        lines::is_block_attribute_line(text)
-            || lines::block_title(text).is_some()
-            || lines::is_comment_line(text)
-    }
-
-    /// If the current line starts lines a list item owns though no list continuation attaches
-    /// them, where they end. In `Parser.read_lines_for_list_item`, an item takes every line up
-    /// to a blank line, a sibling item or a delimiter (unless attached by a continuation), so
-    /// a block attribute line there doesn't end the list. Description lists only take block
-    /// attribute lines in front of a nested list.
-    fn owned_lines_end(&self, dlist: bool) -> Option<usize> {
-        let stops = |text: &str| {
-            text.is_empty()
-                || lines::delimiter(text).is_some()
-                || lines::is_list_continuation(text)
-                || Self::item_trait(text).is_some()
-        };
-        let mut k = self.i;
-        // Leading comment lines go with what follows them.
-        while self
-            .line_at(k)
-            .is_some_and(|l| lines::is_comment_line(l.text))
-        {
-            k += 1;
-        }
-        let first = self.line_at(k)?;
-        if stops(first.text) {
-            return None;
-        }
-        if dlist {
-            if !lines::is_block_attribute_line(first.text) {
-                return None;
-            }
-            // block attribute lines (and blank lines), then a list that is not a sibling
-            let mut j = k;
-            while self
-                .line_at(j)
-                .is_some_and(|l| l.text.is_empty() || lines::is_block_attribute_line(l.text))
-            {
-                j += 1;
-            }
-            let nested = self.line_at(j).is_some_and(|l| {
-                Self::item_trait(l.text).is_some() && !self.is_sibling_or_ancestor(l.text)
-            });
-            if !nested {
-                return None;
-            }
-            let mut end = k;
-            while self
-                .line_at(end)
-                .is_some_and(|l| !l.text.is_empty() && lines::is_block_attribute_line(l.text))
-            {
-                end += 1;
-            }
-            return Some(end);
-        }
-        while self.line_at(k).is_some_and(|l| !stops(l.text)) {
-            k += 1;
-        }
-        Some(k)
-    }
-
-    /// The blocks attached to a list item: list continuations, nested lists, and (after blank
-    /// lines) nested lists or literal paragraphs (`Parser.read_lines_for_list_item`).
-    ///
-    /// `greedy` is for a description list term with no text: then the text that follows is
-    /// its description. `dlist` is for the items of a description list. Returns whether
-    /// anything was attached.
-    fn attachments(&mut self, greedy: bool, dlist: bool) -> bool {
-        let ctx = Ctx {
-            sections: None,
-            in_list: true,
-        };
-        let mut attached = false;
-        if greedy {
-            // The text that follows (even after blank lines, even indented) is the principal
-            // text; a line that starts a block ends the item instead.
-            let k = self.next_nonblank(self.i);
-            if let Some(next) = self.line_at(k) {
-                let text = next.text.trim_start_matches([' ', '\t']);
-                let starts_block = lines::delimiter(text).is_some()
-                    || lines::is_block_attribute_line(text)
-                    || lines::block_title(text).is_some()
-                    || lines::is_comment_line(text)
-                    || lines::is_list_continuation(text)
-                    || lines::break_line(text).is_some()
-                    || lines::block_macro(text).is_some()
-                    || Self::item_trait(next.text).is_some();
-                if !starts_block {
-                    self.i = k;
-                    let indent = next.text.len() - text.len();
-                    self.tok(WHITESPACE, next, 0..indent);
-                    self.principal(next, indent, false, true);
-                    attached = true;
-                }
-            }
-        }
-        while let Some(l) = self.peek() {
-            if lines::is_list_continuation(l.text) {
-                self.tok(LIST_CONTINUATION, l, 0..1);
-                self.sink.eol();
-                self.i += 1;
-                self.block(ctx);
-                attached = true;
-                continue;
-            }
-            if Self::item_trait(l.text).is_some() {
-                if self.is_sibling_or_ancestor(l.text) {
-                    break;
-                }
-                self.nested_list(l);
-                attached = true;
-                continue;
-            }
-            if let Some(end) = self.owned_lines_end(dlist) {
-                // Lines the item owns (metadata, then whatever follows it): blocks of the item.
-                // Metadata (possibly after blank lines) in front of a nested list goes with it.
-                let nested = self.line_at(self.next_nonblank(end)).is_some_and(|n| {
-                    Self::item_trait(n.text).is_some() && !self.is_sibling_or_ancestor(n.text)
-                });
-                if nested && (self.i..end).all(|j| Self::is_metadata_line(self.lines[j].text)) {
-                    // metadata, blank lines, then a nested list: the metadata is the list's
-                    self.block(ctx);
-                } else {
-                    let outer = std::mem::replace(&mut self.limit, end);
-                    self.blocks(ctx);
-                    self.limit = outer;
-                }
-                attached = true;
-                continue;
-            }
-            if l.text.is_empty() && self.list_traits.len() == 1 {
-                // A detached list continuation (after blank lines) attaches to the top-level
-                // item: its reader meets it first (`detached_continuation`).
-                let k = self.next_nonblank(self.i);
-                if self
-                    .line_at(k)
-                    .is_some_and(|n| lines::is_list_continuation(n.text))
-                {
-                    self.i = k;
-                    continue;
-                }
-            }
-            if l.text.is_empty() || lines::is_comment_line(l.text) {
-                let k = self.next_significant(self.i);
-                let Some(next) = self.line_at(k) else { break };
-                if Self::item_trait(next.text).is_some() {
-                    if self.is_sibling_or_ancestor(next.text) {
-                        break;
-                    }
-                    self.advance_to(k);
-                    self.nested_list(next);
-                    attached = true;
-                    continue;
-                }
-                if l.text.is_empty()
-                    && self.next_nonblank(self.i) == k
-                    && lines::is_literal_line(next.text)
-                {
-                    // A literal paragraph offset by blank lines runs to the next blank line,
-                    // even over list item lines.
-                    self.i = k;
-                    self.literal_paragraph(
-                        None,
-                        next,
-                        Ctx {
-                            sections: None,
-                            in_list: false,
-                        },
-                        true,
-                    );
-                    attached = true;
-                    continue;
-                }
-            }
-            break;
-        }
-        attached
     }
 }
 

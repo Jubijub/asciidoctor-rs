@@ -210,18 +210,34 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
 * A Markdown blockquote (`> text`) is parsed again without its `> ` markers, as blocks; a last
   line `-- Who, Where` is its attribution and cited title.
   An air quote (`"text"` then `-- Who, Where`) is a quote with simple content.
-* A comment line directly after a list item doesn't end the list; after a blank line, it
-  does (the idiom to separate two adjacent lists).
-* A list item owns every line up to a blank line, a sibling item or a delimiter, so a block
-  attribute line or anchor below it doesn't end the list: it goes with the block after it, or
-  dangles in the item.
-  Text right after such metadata, directly below the item line, is folded into the item's
-  text and the metadata is dropped (the tree keeps it as a `DROPPED_METADATA` token).
-  Description list items only keep attribute lines that come before a nested list.
-* A list continuation after a blank line (detached) attaches the next block to the top-level
-  item, not to the nested item before it.
-* After a blank line in a list item, an indented line starts a literal paragraph that runs to
-  the next blank line or list continuation, even over list item lines.
+* The lines of a list item are those `Parser.read_lines_for_list_item` reads
+  (`Parser::item_lines`, a port of it, state for state): up to a sibling item, a delimiter not
+  attached by a list continuation, or, after a blank line, a line that starts neither a
+  nested list (unordered, ordered or description: a callout list ends the item) nor a literal
+  paragraph. The item's blocks are then parsed within these lines only, as Ruby does with
+  the item's own reader. What follows from it:
+** a comment line directly after a list item doesn't end the list; after a blank line, it
+   does (the idiom to separate two adjacent lists);
+** a block attribute line or anchor below an item doesn't end the list: it goes with the
+   block after it, or dangles in the item. Text right after such metadata, directly below the
+   item line, is folded into the item's text and the metadata is dropped (the tree keeps it
+   as a `DROPPED_METADATA` token). Description list items only keep attribute lines that
+   come before a nested list;
+** an active list continuation is read as a blank line (Ruby's `ListContinuationPlaceholder`),
+   but stays a continuation for the reader of a nested list (the placeholder is a
+   `ListContinuationMarker`): the tree has it as a `LIST_CONTINUATION` token, and the parser
+   overlays it with a blank line (`Parser::blanked`). Inside a nested list, the continuations
+   are left for the nested items; a detached one (after a blank line) attaches the next block
+   to the top-level item;
+** a trailing list continuation (`+` then a sibling item) is dropped, as are the
+   continuations after the first of adjacent ones;
+** after a blank line in a list item, an indented line starts a literal paragraph that runs
+   to the next blank line or list continuation, even over list item lines; and any paragraph
+   after a blank line (or a continuation) runs over list item lines (`next_block`:
+   `skipped == 0 && list_type`);
+** a description list term without text takes the lines after it as its text, read for text
+   only (`text_only`): a block macro, a break or a block title line is text there, a list or
+   a delimited block isn't.
 * The header lines set attributes, those not set already, their references substituted
   (`parse_document_header`, `parse_header_metadata`): the title `doctitle`, the author line
   `author`, `firstname`, `middlename`, `lastname`, `authorinitials`, `email` (`_2`, ... for
@@ -532,21 +548,25 @@ footnote with that id, or the id).
 == Status
 
 * TCK: 48/48, with locations (the reference adapters don't emit locations).
-* Lossless: all 905 `.adoc`, `.asciidoc` and `.asc` files of the sibling clones, the 3214
+* Lossless: all 915 `.adoc`, `.asciidoc` and `.asc` files of the sibling clones, the 1889
   AsciiDoc inputs of Asciidoctor's test suite, plus 5000 random line sequences
   (`LOSSLESS_ITERATIONS=100000 cargo test --release random` for a longer run).
 * Block structure compared with the Ruby adapter (`scripts/compare-with-ruby.py`; block kinds,
-  nesting, levels, forms, delimiters, markers; inline content ignored), 2026-12-13:
-** the sibling clones, each processed in its own directory so that includes resolve: 904 of
-   905 identical.
+  nesting, levels, forms, delimiters, markers; inline content ignored), 2026-12-21:
+** the sibling clones, each processed in its own directory so that includes resolve: 914 of
+   915 identical.
    The other one is a Markdown blockquote holding a delimited block, where the Ruby adapter
    can't tell the form (see "Known limitations" in `tck/README.adoc`).
 ** the inputs of Asciidoctor's test suite, processed in `../asciidoctor/test` where their
-   fixtures are: 3213 of 3214 identical.
-   The other one includes an ISO-8859-1 file, which makes the Ruby adapter fail; asciidoctor-rs
-   reads files as UTF-8 (invalid bytes replaced).
+   fixtures are: 1886 of 1889 identical. (Until 2026-12-21 the extraction kept only the first
+   line of most multi-line inputs, 3214 fragments: the whole inputs brought out the
+   conditionals, comment blocks and list items fixed then.)
+   The other three are the Ruby adapter's: one includes an ISO-8859-1 file, which makes it
+   fail (asciidoctor-rs reads files as UTF-8, invalid bytes replaced); in two, it can't tell
+   the form of a block (an empty tag selection; an open block attached by a continuation in
+   a nested description list).
 * Whole ASG compared with the Ruby adapter, without locations (`compare-with-ruby.py --full`),
-  2026-12-14: 892 of 905 corpus files, 3205 of 3214 test suite inputs.
+  2026-12-21: 905 of 915 corpus files, 1845 of 1889 test suite inputs.
   The main remaining causes: overlapping spans (where the Ruby adapter rebuilds the tree from
   tags that don't nest), macros in attribute values (`attribution`, `citetitle`).
 
