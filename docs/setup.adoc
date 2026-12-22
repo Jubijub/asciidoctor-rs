@@ -97,6 +97,7 @@ Install https://brew.sh[Homebrew] first, then:
 [source,sh]
 ----
 brew install node ruby
+brew install epubcheck  # optional: scripts/epubcheck.py
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # the official rustup installer
 ----
 

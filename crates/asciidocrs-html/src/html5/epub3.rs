@@ -116,6 +116,8 @@ pub(super) struct State {
     /// The footnotes not yet shown at the end of a chapter: their numbers and text.
     notes: RefCell<Vec<(usize, String)>>,
     note_ids: RefCell<HashMap<String, usize>>,
+    /// The chapter that shows each footnote, once it does.
+    note_homes: RefCell<HashMap<usize, String>>,
     /// Whether a title is converted for its id only: nothing of it is shown.
     dry: Cell<bool>,
     warnings: RefCell<Vec<String>>,
@@ -502,8 +504,15 @@ impl Html5<'_> {
             self.ep_chapter(&root_id, Source::Article(doc), &title);
         }
 
-        let entries: Vec<Entry> = if book {
-            sections(&doc.blocks).map(Entry::section).collect()
+        let chapters: Vec<Entry> = sections(&doc.blocks).map(Entry::section).collect();
+        // a book with only a preamble is listed by its title: Ruby gives an empty table of
+        // contents, which EPUB doesn't allow
+        let only = preamble_id.as_ref().filter(|_| chapters.is_empty());
+        if let Some(only) = only {
+            *state.root_id.borrow_mut() = only.clone();
+        }
+        let entries: Vec<Entry> = if book && only.is_none() {
+            chapters
         } else {
             vec![Entry {
                 level: 0,
@@ -524,7 +533,7 @@ impl Html5<'_> {
         let href = |entry: &Entry| {
             let id = match entry.section {
                 Some(section) => section.id.clone().unwrap_or_default(),
-                None => root_id.clone(),
+                None => state.root_id.borrow().clone(),
             };
             format!("{}.xhtml", self.ep_chapter_name(&id).unwrap_or(id))
         };
@@ -777,7 +786,9 @@ impl Html5<'_> {
                 .iter()
                 .map(|name| {
                     let code = icon_code(name).map_or(String::new(), |c| format!("\\{c}"));
-                    format!(".i-{name}::before {{ content: \"{code}\"; }}")
+                    // (`heart@fi` in a selector: Ruby leaves the `@`, which isn't CSS)
+                    let class = name.replace('@', "\\@");
+                    format!(".i-{class}::before {{ content: \"{code}\"; }}")
                 })
                 .collect();
             format!("<style>\n{}\n</style>\n", rules.join(LF))
@@ -824,6 +835,10 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
         if !notes.is_empty() {
             lines.push("<footer class=\"chapter-footer\">\n<div class=\"footnotes\">".to_owned());
             for (index, text) in notes {
+                state
+                    .note_homes
+                    .borrow_mut()
+                    .insert(index, name.to_string());
                 lines.push(format!(
                     "<aside id=\"note-{index}\" epub:type=\"footnote\">\n<p>{text}</p>\n</aside>"
                 ));
@@ -1626,6 +1641,11 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
     /// path from the directory of the document, or for a file outside of it, one in `media/`
     /// (Ruby leaves it out of the publication).
     fn ep_register(&self, target: &str, kind: &'static str) -> String {
+        // an absolute path in the document's directory (`:imagesdir: {docdir}/images`)
+        let target = self
+            .doc_attr("docdir")
+            .and_then(|dir| target.strip_prefix(dir)?.strip_prefix('/'))
+            .unwrap_or(target);
         let remote = is_uriish(target) && !target.starts_with("data:");
         let href = if target.starts_with("data:") || remote {
             target.to_owned()
@@ -2225,8 +2245,12 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
             );
         }
         let link = |id: String, index: usize| {
+            // a footnote of a chapter before is there (Ruby's link leads nowhere)
+            let homes = state.note_homes.borrow();
+            let file = homes.get(&index).map(|name| format!("{name}.xhtml"));
+            let file = file.unwrap_or_default();
             format!(
-                "<sup class=\"noteref\">[<a{id} href=\"#note-{index}\" epub:type=\"noteref\">{index}</a>]</sup>"
+                "<sup class=\"noteref\">[<a{id} href=\"{file}#note-{index}\" epub:type=\"noteref\">{index}</a>]</sup>"
             )
         };
         if reference && let Some(index) = id.and_then(|id| state.note_ids.borrow().get(id).copied())

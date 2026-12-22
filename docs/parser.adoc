@@ -172,7 +172,7 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   So `* a` followed by `----` is a section, not a list and a listing block.
 * A compound delimited block (example, sidebar, quote, open) first takes every line up to its
   closing delimiter; what is nested in it is parsed within those lines.
-  An unclosed listing inside a sidebar ends at the sidebar's `****`.
+  An unclosed listing inside a sidebar ends at the sidebar's `+****+`.
 * A section with a style (`[appendix]`, `[preface]`, ..., not `sectN`) at level 0 is at
   level 1, whatever the doctype.
   An unstyled level-0 section in an article keeps level 0 (Asciidoctor logs an error).
@@ -309,12 +309,12 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   that took effect sets. The attributes the header line derives (author, revision) aren't
   in it yet.
 * An inline anchor ending a section title, a discrete heading or the document title after
-  a space (`== Install [[install]]`, `InlineSectionAnchorRx`) gives it its id and
+  a space (`+== Install [[install]]+`, `InlineSectionAnchorRx`) gives it its id and
   reference text, and leaves its title with the space before it, unless the block has an
   id of its own (`parse_section_title`). The tree keeps the anchor in the title's inlines.
   An empty `id` attribute is no id.
 * A cross reference to a fragment that isn't an id but looks like reference text (it has a
-  space or an uppercase letter: `<<API entrypoints>>`) targets the first id with that text
+  space or an uppercase letter: `+<<API entrypoints>>+`) targets the first id with that text
   (`Document#resolve_id`), except in compat mode: the `reftext` of a block (or of its
   anchor), else its title, or the text of an inline anchor. Titles are compared as
   written, so a title with markup isn't found. Sections have no automatic ids here, as the
@@ -351,11 +351,11 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   its description; a delimited block there ends the item instead.
 * The ASG marker of a list item is its sibling trait (`1.` for any arabic number, `<1>` for
   any callout), not the marker as written.
-* `[x]#text#` (a mark with an attribute list) is a custom span, which the ASG has no node
+* `+[x]#text#+` (a mark with an attribute list) is a custom span, which the ASG has no node
   for: only its text is kept.
 * Metadata `$1` is the style alone, without the shorthand (`[source#id]` gives
   `$1: source`); quote and verse blocks name `$2`, `$3` `attribution` and `citetitle` (also a
-  `____` block whose style is left empty, `[,who,where]`: it is a quote all the same); image
+  `+____+` block whose style is left empty, `[,who,where]`: it is a quote all the same); image
   macros name their positional attributes `alt`, `width`, `height` (video: `poster`, `width`,
   `height`).
 * Block attribute lists, and the targets and attribute lists of block macros, have their
@@ -371,7 +371,7 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   replaces the roles, options add up.
 * A block image without `alt` gets the style of its attribute line, or the file name without
   extension, `_` and `-` as spaces (also as `default-alt`).
-* An unordered list item whose text starts with `[ ] `, `[x] ` or `[*] ` is a checklist item
+* An unordered list item whose text starts with `[ ]`, `[x]` or `+[*]+` and a space is a checklist item
   (`Parser.parse_list_item`), unless the list is a bibliography: the tree has a `CHECKBOX`
   token, the ASG item the `checkbox` (and `checked`) attributes, and the list the
   `checklist` option, first.
@@ -460,7 +460,7 @@ dropped line keeps the rest of its text; here the span goes with the line.
 Attribute entries have their references substituted when they're read
 (`Parse::entry_values`).
 As Ruby looks for macros after it substitutes the references, a value can be a macro
-(`:fn-x: footnote:[text]` then `{fn-x}`, `:u: https://x.org[Text]` then `{u}`): the tree has
+(`+:fn-x: footnote:[text]+` then `{fn-x}`, `+:u: https://x.org[Text]+` then `{u}`): the tree has
 the reference, and the lowering parses its value with the substitutions that come after the
 references, the nodes found there getting the location of the reference.
 NOTE: a macro partly in a value and partly in the text around it is not found.
@@ -476,7 +476,7 @@ The tree has spans (`SUPERSCRIPT_SPAN`, `SUBSCRIPT_SPAN`, `DOUBLE_QUOTED_SPAN`,
 Links and cross references::
 The tree has a `LINK` or `XREF` node: its `MACRO_NAME` (`link:`, `mailto:`, `xref:`), the
 `MACRO_TARGET` tokens and `ATTRIBUTE_REFERENCE`s of its target, `ANGLE` for `<url>` and
-`<<id>>`, and `L_BRACKET`, `LINK_TEXT`, `ATTRLIST`, `R_BRACKET` for `[text,attrs]` (the
+`+<<id>>+`, and `L_BRACKET`, `LINK_TEXT`, `ATTRLIST`, `R_BRACKET` for `[text,attrs]` (the
 `LINK_TEXT` is the first positional attribute when the text has attributes, as in Ruby;
 a trailing `^` is `ATTRLIST`).
 An email address is a `LINK` with a target only.
@@ -487,11 +487,11 @@ A bare link's text is its target.
 A macro name from an attribute value (`:base: link:` then `{base}file.html[]`) is the start
 of the target in the tree.
 +
-Where Ruby's regex would match across the boundary of a span (`https://x.org/*a*`), or
+Where Ruby's regex would match across the boundary of a span (`+https://x.org/*a*+`), or
 take part of an attribute value, there is no macro: the tree can't hold one.
 Ruby's HTML would be badly nested in the first case.
 +
-Not done: a natural cross reference (`<<Section Title>>`) isn't resolved to the id of the
+Not done: a natural cross reference (`+<<Section Title>>+`) isn't resolved to the id of the
 section, and a path to the document itself isn't recognized (Ruby makes both `#id`).
 Replacements are not seen by the macro regexes (Ruby applies them first).
 
@@ -509,7 +509,7 @@ decoded where the special characters aren't escaped, as HTML shows them); the ol
 `:name: pass:[value]` sets the attribute to the content (`apply_attribute_value_subs`).
 The substitutions a `pass:` names run in the order it gives.
 A passthrough may be in the target of a macro, to give it spaces or brackets
-(`link:++https://example.org/?q=[a b]++[text]`, `link:pass:[My Documents/a.pdf][text]`): the
+(`pass:c[link:++https://example.org/?q=[a b\]++[text\]]`, `+link:pass:[My Documents/a.pdf][text]+`): the
 tree has its content as `MACRO_TARGET`, between two `PASS_MARK`s.
 NOTE: in an attribute entry, only the special characters, the attribute references and, of the replacements, the
 restoring of the character references the special characters escaped
@@ -539,39 +539,39 @@ callouts as `catalog_callouts` finds them, with the default expression, so a `<!
 after `[line-comment=%]` is counted though it stays as written.
 
 Inline anchors::
-`[[id]]`, `[[id,reftext]]` and `anchor:id[reftext]` are an `INLINE_ANCHOR` node (`L_BRACKET`,
+`+[[id]]+`, `+[[id,reftext]]+` and `+anchor:id[reftext]+` are an `INLINE_ANCHOR` node (`L_BRACKET`,
 `ATTRLIST`, `R_BRACKET`, or `MACRO_NAME`, `MACRO_TARGET` and the brackets).
-In the text of a bibliography list item, `[[[id]]]` at the start is one too: a list styled
+In the text of a bibliography list item, `+[[[id]]]+` at the start is one too: a list styled
 `[bibliography]`, or an unordered list with no style in a `[bibliography]` section (Ruby's
 `next_block`).
 The ASG has no node for them, so it has the text HTML shows: nothing, and for a bibliography
 anchor `[reftext]` or `[id]`; the text around an anchor is one text node.
-The reference adapters give the same (they used to show the reftext of `[[id,reftext]]`).
+The reference adapters give the same (they used to show the reftext of `+[[id,reftext]]+`).
 
 Images, index terms, footnotes, keyboard shortcuts, buttons and menus::
-The other macros of `sub_macros`, in Ruby's order: `kbd:[keys]`, `btn:[label]`,
+The other macros of `sub_macros`, in Ruby's order: `kbd:[keys]`, `+btn:[label]+`,
 `menu:name[path]` and `"Menu > Item"` (only when the `experimental` attribute is set), then
-`image:target[alt,width,height]` and `icon:target[size]`, the index terms (`indexterm:[a,b]`
-and `(((a,b)))`, which show nothing; `indexterm2:[term]` and `((term))`, which show their
-term), and after the cross references `footnote:[text]`, `footnote:id[text]`,
-`footnote:id[]` and `footnoteref:[id,text]`.
+`+image:target[alt,width,height]+` and `+icon:target[size]+`, the index terms (`+indexterm:[a,b]+`
+and `(((a,b)))`, which show nothing; `+indexterm2:[term]+` and `((term))`, which show their
+term), and after the cross references `+footnote:[text]+`, `+footnote:id[text]+`,
+`+footnote:id[]+` and `+footnoteref:[id,text]+`.
 The tree has an `INLINE_IMAGE`, `INDEXTERM`, `FOOTNOTE`, `KBD`, `BUTTON` or `MENU` node with
 the `MACRO_NAME`, target and brackets of a link, `MACRO_MARK`s for `((`, `))` and the `"`
 of a menu path, and a `LINK_TEXT` for the text that shows: an image's alt when it is the
 first positional attribute, a visible index term (without its `>> see` or `&> see also`),
 a footnote's text, a button's label, the keys and path of `kbd:` and `menu:`.
 The model keeps a concealed index term as `Inline::IndexTerms` (its terms split as
-`split_simple_csv` splits them, or as an attribute list when `indexterm:[...]` has a `=`; its
+`split_simple_csv` splits them, or as an attribute list when `+indexterm:[...]+` has a `=`; its
 `see` after ` >> `, its `see-also` after ` &> `), within the text around it as an anchor is,
 so the ASG and the HTML, which show nothing for it, keep that text in one piece; the PDF
 gathers it for the index.
 The model keeps a menu's path as text (for the ASG) and its items as inline markup, split at
 the same `>` or `,`: Asciidoctor converts the menu within the macros substitution, so a macro
-in an item (`"icon:apple[] > Software Update"`) is converted after it.
+in an item (`+"icon:apple[] > Software Update"+`) is converted after it.
 The ASG has no node for them; it has the text HTML shows, as the reference adapters give it:
 the image's alt (or the file name without extension, `_` and `-` as spaces), the icon's
 `alt` attribute or name, the keys of `kbd:` joined with `+`, the menu path joined with
-` > `, the term, the footnote text on one line (for `footnote:id[]`, the text of the
+` > `, the term, the footnote text on one line (for `+footnote:id[]+`, the text of the
 footnote with that id, or the id).
 
 == Status
@@ -613,12 +613,12 @@ footnote with that id, or the id).
   lines before the substitutions, not after. `[%reversed]` on ordered lists.
 * The `%hardbreaks` option and `hardbreaks-option` give no `Break` nodes in the tree; the
   HTML converter adds the line breaks itself (`post_replacements`).
-* Single-quoted attribute values (`[quote, 'who https://x.org[y]']`) get the normal
+* Single-quoted attribute values (`+[quote, 'who https://x.org[y]']+`) get the normal
   substitutions in the model (`Metadata::substituted`), as Asciidoctor gives them; the ASG keeps
   them as written (the Ruby adapter shows the placeholders of its own inline converter there).
 * `docdate`, `doctime`, `docyear`, `docdatetime`, `localdate`... are set by the converter
   (`crates/asciidocrs-html`, with the time zone of the system), not by `Attributes::with_defaults`.
-* A link whose target holds brackets (`link:https://example.org/?q=[a b][text]`) isn't found.
+* A link whose target holds brackets (`+link:https://example.org/?q=[a b][text]+`) isn't found.
 * A character reference in brackets at the start of a list item (`[&#10004;] done`) is left
   escaped.
 * The model, unlike the old lowering, keeps anchors, superscript and other inline nodes when

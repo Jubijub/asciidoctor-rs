@@ -684,3 +684,24 @@ fn as_ruby_writes_them() {
         "{page}"
     );
 }
+
+/// What EPUBCheck refuses in Ruby's publications.
+#[test]
+fn valid_where_ruby_is_not() {
+    // a book without chapters has a table of contents
+    let epub = text("= Book\n:doctype: book\n\nOnly text.\n");
+    has(
+        page(&epub, "nav.xhtml"),
+        "<ol>\n<li><a href=\"_preamble.xhtml\">Book</a></li>",
+    );
+    has(page(&epub, "toc.ncx"), "<content src=\"_preamble.xhtml\"/>");
+    // a footnote of another chapter is found
+    let epub = text(
+        "= Book\n:doctype: book\n\n== A\n\nOne.footnote:x[Note.]\n\n== B\n\nTwo.footnote:x[]\n",
+    );
+    has(page(&epub, "_a.xhtml"), "href=\"#note-1\"");
+    has(page(&epub, "_b.xhtml"), "href=\"_a.xhtml#note-1\"");
+    // the selector of an icon with its set
+    let epub = text("= T\n:icons: font\n\nicon:heart@fas[]\n");
+    has(page(&epub, "_t.xhtml"), ".i-heart\\@fas::before");
+}

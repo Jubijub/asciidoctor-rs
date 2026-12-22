@@ -136,7 +136,7 @@ references registered before it, and keeps that text (`[forward]`) in the output
 
 The value of an attribute set by `pass:subs[content]` stays as written in the attributes; the
 references to it get these substitutions in the model (`Parse::reference_markup`), then those
-after the references, so `pass:[<u>x</u>]` gives HTML and `pass:q[_x_]` emphasis, as the HTML
+after the references, so `+pass:[<u>x</u>]+` gives HTML and `+pass:q[_x_]+` emphasis, as the HTML
 Ruby stores does.
 
 Not yet:
@@ -173,7 +173,7 @@ Rich content from a URL, for the HTML converter (so for Hugo too) and the PDF on
 (`crates/asciidocrs-html/src/embed.rs`). Asciidoctor has no such macro: it shows the line as
 text, as it does a block macro of an extension it doesn't have.
 
-* `embed::https://...[]`, a paragraph of one line (attribute lines, anchor and title above
+* `+embed::https://...[]+`, a paragraph of one line (attribute lines, anchor and title above
   it are the block's); with the `embed-links` attribute, a paragraph that is only a URL too.
   `[%card]` asks for the card, `[%link]` for a plain link; `title=` and `description=`
   replace those of the card; `width`, `height`, `start`, `end` go to a player.
@@ -309,7 +309,7 @@ The `docbook5` backend follows Asciidoctor's `DocBook5Converter`
 (`update_backend_attributes`), with `toc` and `sectnums` on by default as in Asciidoctor.
 Output goes to `<name>.xml`.
 
-Where it differs on purpose: a role on marked text (`[.x]#text#` with a `mark`) is added to the
+Where it differs on purpose: a role on marked text (`+[.x]#text#+` with a `mark`) is added to the
 element's own `role`, where Asciidoctor writes the attribute twice, which is not XML. AsciiMath
 goes in a `mathphrase` as it is written, as Asciidoctor does without the `asciimath` gem.
 
@@ -363,10 +363,20 @@ fixtures (the diagrams of asciidoctor-diagram and the colours of the Ruby highli
 The 1033 documents of the clones convert; every page is well-formed XML except where a
 passthrough or a front matter page isn't, and every link leads somewhere unless there is a
 warning. Of the 1889 inputs of Asciidoctor's tests, as an article and as a book, 7 give a page
-that isn't XML: passthroughs of unclosed HTML. Not done: a run of EPUBCheck (it needs Java).
+that isn't XML:passthroughs of unclosed HTML.
+
+`scripts/epubcheck.py` checks publications with EPUBCheck (5.4.0, 2026-12-22): 93 of the 106 of
+this project's documents, its showcase and asciidoctor-epub3's fixtures have no problem. The
+others have what their source has: chapters converted without their book, a missing image, a
+front matter page that isn't XML, `width=25em`, a URL with a bracket. (Of the 475 pages of the
+AsciiDoc and Asciidoctor documentation, which are Antora's, the same, and ids used twice in a
+page of examples.) It found, and Ruby has too: a book without chapters has an empty table of
+contents (it lists the book's text here); a footnote used again in another chapter has a link
+to nowhere (to the chapter that shows it here); the CSS selector of an icon written with its
+set (`heart@fas`) isn't escaped. A cover that is a PDF file is left out, with a warning.
 
 `scripts/compare-epub-with-ruby.py` compares the publications with those of asciidoctor-epub3
-(2026-12-22: 1074 of 1098 documents identical; `--tests`: 1768 of 1815), once both are made the
+(2026-12-22: 1158 of 1184 documents identical; `--tests`: 1770 of 1818), once both are made the
 same where they differ on purpose (above) and where Ruby is wrong (`normalize` in the script):
 titles of sections escaped twice in `title="..."`, elements in `<title>`, the `dtb:depth` of
 `toc.ncx`, the landmarks of special sections it means to write but doesn't (ours are written), a
@@ -377,9 +387,9 @@ attribute in the header, a cell with `:doctype: inline`, and those of the HTML c
 What this comparison found missing in every format, now done: `xrefstyle`
 (`html5/xrefstyle.rs`, shared by the converters), a document title with an attribute set below it
 (`Lowering::late_title`), positions of attributes after a named one (`[start=4,loweralpha]`),
-`[separator=::]` above the title, a macro in a button (`btn:[icon:x[\] Go]`; in `kbd:`, still not).
+`[separator=::]` above the title, a macro in a button (`+btn:[icon:x[\] Go]+`; in `kbd:`, still not).
 
-It found a gap in every converter: a reference to an included document (`<<chapter-b#id>>`, with
+It found a gap in every converter: a reference to an included document (`+<<chapter-b#id>>+`, with
 `include::chapter-b.adoc[]`) is one to this document (`catalog[:includes]`), unless only some
 of its lines or tags are included. Fixed (`SourceMap::includes`).
 
@@ -481,11 +491,11 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
    it and span the rows below (Prawn's `height_with_span`). An image goes to the next page
    unless it fits with its caption, and an example starting with an image unless its caption
    and the image do (`arrange_block`: the caption alone on a page counts as nothing).
-** A span's roles (`[.role]#text#`, `<span class="role">`) style it as the theme's
+** A span's roles (`+[.role]#text#+`, `<span class="role">`) style it as the theme's
    `role_<name>_*` keys say (font size in `em` or `%` of the size there, color, family, style,
    text decoration); without them, `underline` and `line-through` decorate it, and `big` and
    `small` scale it as `base_font_size_large` and `base_font_size_small` do the base size.
-   A natural cross reference (`<<Some Title>>`) finds a block by its reference text, else its
+   A natural cross reference (`+<<Some Title>>+`) finds a block by its reference text, else its
    title; the anchor that starts a description list term (not a list item) has the rest of the
    term as its reference text.
 ** A table with a cell narrower than a character of its text is left out, as Prawn raises
@@ -523,7 +533,7 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
    list in it too.
 ** A button is `button_content` (`[%s]` with thin spaces) in bold; keys are in the kbd font,
    `kbd_separator_content` between them. Keys, buttons, code spans, links and highlights
-   (`#text#` without attributes, `<mark>`) have the box of their category
+   (`+#text#+` without attributes, `<mark>`) have the box of their category
    (`<category>_background_color`, `_border_width`, `_border_color`, `_border_offset`,
    `_border_radius`; `TextBackgroundAndBorderRenderer`): as high as their font's ascender
    and descender and the offset above and below, and `offset` wider on each side, which the
@@ -562,7 +572,7 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
    font icons, else `►`), their linked target and `(audio)` or `(video)` (YouTube and Vimeo:
    their page); a video with another poster is that image, linked to the video. A
    single-quoted attribution or cite title is substituted. A reference by title
-   (`<<Section Title>>`) goes to the block so titled (or with that reference text), as in HTML.
+   (`+<<Section Title>>+`) goes to the block so titled (or with that reference text), as in HTML.
 ** Footnotes are numbered once each (their text may be laid out more than once, to measure
    it); a reference takes the number of the footnote with its id, an unresolved one shows its
    id in red. A reference to an inline anchor reads its reftext, `[reftext]` (or `[id]`) for a
@@ -643,7 +653,7 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
   baseline an ascender below its top, the leading of the base font, the lines that don't fit
   left out, aligned top, middle or bottom (with an offset: `vertical_align: [bottom, 4]`),
   without the spaces that start and end a line; text with a font style of its own takes its
-  style from it alone (Prawn's `Arranger#font_style`: `_it_` in a bold header is italic, not
+  style from it alone (Prawn's `Arranger#font_style`: `+_it_+` in a bold header is italic, not
   bold italic). The attributes it may show: `page-number` (unless `pagenums` is unset),
   `page-count`, `document-title` and `document-subtitle` (the title partitioned at the last
   `title-separator`), `doctitle`, and per page `part-title`, `part-numeral`, `chapter-title`,
@@ -678,8 +688,8 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
   `role_<name>_text_align`), a list otherwise by `list_text_align`
   (`resolve_text_align_from_role`).
 * The index (`convert_index_section`, `IndexCatalog`): the index terms of the document
-  (`((term))`, `indexterm2:[term]`, and the concealed `(((primary,secondary,tertiary)))` and
-  `indexterm:[...]` with `see` (`>>`) and `see-also` (`&>`), which the model keeps as
+  (`((term))`, `+indexterm2:[term]+`, and the concealed `(((primary,secondary,tertiary)))` and
+  `+indexterm:[...]+` with `see` (`>>`) and `see-also` (`&>`), which the model keeps as
   `Inline::IndexTerms`) by category (their first letter, upper case; else `@`), sorted
   ignoring ASCII case, each with its pages (`index-pagenum-sequence-style`: `page`, `range`),
   `(see ...)` or `(see also ...)`, its subterms indented, its wrapped lines hanging; in
@@ -734,7 +744,7 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
   the others in `/ActualText` spans, which pdf-reader doesn't read, so the comparison leaves
   out the characters the two default text fonts don't both have).
   The six documents of the corpus that still differ (2026-12-17): `macros/examples/url.adoc`
-  (`link:++url++[text]`: a macro target holding a passthrough, which the tree doesn't take);
+  (`pass:c[link:++url++[text\]]`: a macro target holding a passthrough, which the tree doesn't take);
   `spec/outline.adoc` and `sdr-010` (Ruby nests `<strong>` across `<code>` spans, which a
   tree can't hold); `asciidoc-writers-guide.adoc` and `asciidoctor-0-1-3-released.adoc`
   (Ruby's formatter fails to parse the markup, `<u>` around `<strong>`, a compat-mode
@@ -763,7 +773,7 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
   Each takes the place of a private use character spaced to its width (Prawn's U+2063 spaced
   so), which breaks lines as Prawn does. `crates/asciidocrs-pdf/fixtures/images` has block and
   inline images, identical to Ruby's in positions and, rendered, in looks. Images in the
-  running content (`image:path[alt,width]`, from the theme's directory) and the logo of the
+  running content (`+image:path[alt,width]+`, from the theme's directory) and the logo of the
   title page (`title-logo-image`, `title_page_logo_image`, at `title_page_logo_top`, aligned
   by `title_page_logo_align`) are fitted as `resolve_image_options` does (`fit`: `contain`,
   `none`, `fill`, `cover`, `scale-down`; else the explicit width, else contained); an image
@@ -858,7 +868,7 @@ and `@elastic/docs-lint` could not be read).
 
 Decided 2026-12-19 (the user): every rule has a code and a name, shared by the formatter and
 the linter, and each can be turned off. `AD0xx` are style rules: the formatter makes their
-changes, the linter reports what is left (`[*]`); `AD1xx` are about meaning, the linter's
+changes, the linter reports what is left (`+[*]+`); `AD1xx` are about meaning, the linter's
 only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `prose-wrap`
 (`wrap`, the default, or `sentence`, `never`, `keep`), not a rule.
 

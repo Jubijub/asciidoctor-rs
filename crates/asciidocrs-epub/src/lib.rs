@@ -260,6 +260,13 @@ impl Builder {
         let extension = Path::new(&path)
             .extension()
             .map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+        if extension.eq_ignore_ascii_case(".pdf") {
+            // (a cover for the PDF of the same document; Ruby writes a page that can't show it)
+            self.warnings.push(format!(
+                "no cover from the attribute {attribute}: a PDF file can't be shown in an EPUB"
+            ));
+            return None;
+        }
         let image = inside(&format!("{imagesdir}jacket/{name}{extension}"));
         let mut item = Item::new(&image, content);
         // one image is the cover of the publication

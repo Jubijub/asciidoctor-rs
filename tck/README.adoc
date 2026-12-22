@@ -352,7 +352,7 @@ so treat the adapter output for them as best-effort:
   So are the targets of links and cross references (`&amp;` in a URL is `&`).
 * Inline nodes with no ASG definition are flattened to their text.
   This covers footnotes, kbd, menu, button, inline images, and superscript/subscript.
-  An inline anchor is what HTML shows: nothing for `[[id]]` or `[[id,reftext]]`, and
+  An inline anchor is what HTML shows: nothing for `+[[id]]+` or `+[[id,reftext]]+`, and
   `[reftext]` (or `[id]`) for a bibliography anchor.
   Curved quotes keep their quotation marks (`“a”`), as in HTML.
 * Includes resolve relative to the current directory, since the request content is passed as a string.
