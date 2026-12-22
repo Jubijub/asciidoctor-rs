@@ -71,8 +71,11 @@ wraps giallo; `syntax_highlighted` in `html5.rs` is `SyntaxHighlighter#format`):
   attributes:
 ** `shiki-theme`: the theme (default `github-light`), a name of Shiki's themes or the path of a
    VS Code theme file (`.json`, from the document's directory); an unknown theme gives the
-   default;
-** `shiki-theme-dark`: a second theme for readers who prefer a dark scheme;
+   default, with a warning;
+** `shiki-theme-dark`: a second theme for readers who prefer a dark scheme (HTML and EPUB);
+** `shiki-langs`: TextMate grammar files (JSON), separated by commas, for the languages that
+   aren't built in, or to replace one that is;
+** `shiki-lang-alias`: other names for languages: `conf=ini, jsonc5=json`;
 ** on the block, as for Rouge: the `linenums` option (with `start`), and `highlight=2..4` for the
    lines to highlight (with the theme's line highlight colour).
 * The markup is Asciidoctor's around Shiki's: `<pre class="shiki highlight" style="background and
@@ -91,15 +94,15 @@ wraps giallo; `syntax_highlighted` in `html5.rs` is `SyntaxHighlighter#format`):
 * A source block whose text has other nodes than text and callouts (`subs` adding `quotes` or
   `macros`) isn't highlighted.
 
-Open questions (for the user): should `rouge`/`pygments`/`coderay` highlight with giallo, as
-documents in the wild ask for them? Should `shiki-css: class` give CSS classes and a generated
-stylesheet (giallo can) rather than inline styles?
+Decided (2026-12-21): the options of Rouge and Pygments aren't supported; the highlighter's own
+configuration is the `+shiki-*+` attributes above. Not done: CSS classes and a generated
+stylesheet rather than inline styles (giallo can).
 
 === Status (2026-12-22)
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
-`.adoc` of the sibling clones with both and compares the output: 909 of 915 identical embedded,
-909 of 915 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
+`.adoc` of the sibling clones with both and compares the output: 997 of 1003 identical embedded,
+997 of 1003 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
 (as strings, from `../asciidoctor/test`): 1877 of 1889 identical embedded. (Until 2026-12-21 the
 extraction kept only the first line of most multi-line inputs; the whole inputs gave 1732, and
 the fixes of that day the rest.) Of the 16 left, 7 are the comparison's: two inputs on one

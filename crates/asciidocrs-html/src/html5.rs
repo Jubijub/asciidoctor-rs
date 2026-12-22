@@ -1662,29 +1662,16 @@ impl Html5<'_> {
         Some((highlighted.pre_style, out.join(LF)))
     }
 
-    /// Loads giallo with the themes of the document: `shiki-theme` (default `github-light`)
-    /// and `shiki-theme-dark`, each a theme name or a VS Code theme file (`.json`, from the
-    /// document's directory). A theme it doesn't have is replaced by the default.
+    /// Loads giallo with the themes and grammars of the document (`Highlighter::for_document`).
     fn load_highlighter(
         &self,
     ) -> Option<(crate::highlight::Highlighter, crate::highlight::Themes)> {
-        let mut highlighter = crate::highlight::Highlighter::new()?;
-        let docdir = self.doc_attr("docdir").unwrap_or(".").to_owned();
-        let mut theme = |value: &str| -> Option<String> {
-            if value.ends_with(".json") {
-                let path = std::path::Path::new(&docdir).join(value);
-                highlighter.add_theme_file(&path).ok()
-            } else {
-                let name = value.to_lowercase();
-                highlighter.has_theme(&name).then_some(name)
-            }
-        };
-        let light = self
-            .doc_attr("shiki-theme")
-            .and_then(&mut theme)
-            .unwrap_or_else(|| crate::highlight::DEFAULT_THEME.to_owned());
-        let dark = self.doc_attr("shiki-theme-dark").and_then(&mut theme);
-        Some((highlighter, crate::highlight::Themes { light, dark }))
+        let (highlighter, themes, warnings) =
+            crate::highlight::Highlighter::for_document(|name| self.doc_attr(name))?;
+        for warning in warnings {
+            eprintln!("asciidocrs: WARNING: {warning}");
+        }
+        Some((highlighter, themes))
     }
 
     /// What the syntax highlighter adds to the `<head>` of a document (`docinfo :head`).

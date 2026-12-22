@@ -195,7 +195,12 @@ struct Layout<'a> {
     title_ids: std::collections::HashMap<String, String>,
     /// The highlighter, loaded with the first source block that needs it (`None` inside: it
     /// couldn't load).
-    highlighter: Option<Option<asciidocrs_html::highlight::Highlighter>>,
+    highlighter: Option<
+        Option<(
+            asciidocrs_html::highlight::Highlighter,
+            asciidocrs_html::highlight::Themes,
+        )>,
+    >,
     /// The index of the first page of the body (after the title page and the table of
     /// contents of a book), where page numbers start.
     body_start: usize,
@@ -2900,21 +2905,19 @@ impl Layout<'_> {
             }
         }
         if self.highlighter.is_none() {
-            self.highlighter = Some(asciidocrs_html::highlight::Highlighter::new());
+            let loaded =
+                asciidocrs_html::highlight::Highlighter::for_document(|name| self.doc_attr(name));
+            self.highlighter = Some(loaded.map(|(highlighter, themes, warnings)| {
+                for warning in warnings {
+                    eprintln!("asciidocrs-pdf: WARNING: {warning}");
+                }
+                (highlighter, themes)
+            }));
         }
-        let docdir = self.doc_attr("docdir").unwrap_or(".").to_owned();
-        let chosen = self.doc_attr("shiki-theme").map(str::to_owned);
-        let highlighter = self.highlighter.as_mut()?.as_mut()?;
-        let theme = match chosen.as_deref() {
-            Some(t) if t.ends_with(".json") => highlighter
-                .add_theme_file(&std::path::Path::new(&docdir).join(t))
-                .ok(),
-            Some(t) if highlighter.has_theme(&t.to_lowercase()) => Some(t.to_lowercase()),
-            _ => None,
-        }
-        .unwrap_or_else(|| asciidocrs_html::highlight::DEFAULT_THEME.to_owned());
+        let chosen = self.doc_attr("shiki-theme").is_some();
+        let (highlighter, themes) = self.highlighter.as_ref()?.as_ref()?;
         let code: Vec<&str> = lines.iter().map(|(l, _)| l.as_str()).collect();
-        let tokens = highlighter.tokens(&code.join("\n"), lang.as_deref(), &theme)?;
+        let tokens = highlighter.tokens(&code.join("\n"), lang.as_deref(), &themes.light)?;
         let mut rich = Rich::default();
         for (k, ((_, callouts), line)) in lines.iter().zip(&tokens.lines).enumerate() {
             if k > 0 {
@@ -2945,7 +2948,7 @@ impl Layout<'_> {
             }
         }
         let _ = base;
-        let background = chosen.is_some().then_some(tokens.background);
+        let background = chosen.then_some(tokens.background);
         Some((rich, background))
     }
 

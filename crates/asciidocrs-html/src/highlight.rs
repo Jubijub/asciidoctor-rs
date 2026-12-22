@@ -75,6 +75,71 @@ impl Highlighter {
         Some(Self { registry })
     }
 
+    /// Loads the grammars and themes with what the document asks for (`attr` gives its
+    /// attributes; files are relative to its directory), and what is wrong with it:
+    ///
+    /// * `shiki-theme` (default `github-light`) and `shiki-theme-dark`: a theme's name, or a
+    ///   VS Code theme file (`.json`);
+    /// * `shiki-langs`: TextMate grammar files (JSON), separated by commas; one with the name
+    ///   of a built-in grammar takes its place;
+    /// * `shiki-lang-alias`: other names for languages, `alias=language`, separated by commas.
+    pub fn for_document<'a>(
+        attr: impl Fn(&str) -> Option<&'a str>,
+    ) -> Option<(Self, Themes, Vec<String>)> {
+        let mut registry = Registry::builtin().ok()?;
+        let mut warnings = Vec::new();
+        let docdir = std::path::Path::new(attr("docdir").unwrap_or("."));
+        let list = |name: &str| {
+            attr(name)
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+        };
+        for file in list("shiki-langs") {
+            let added = std::fs::read(docdir.join(file))
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    registry
+                        .add_grammar_from_bytes(&bytes)
+                        .map_err(|e| e.to_string())
+                });
+            if let Err(e) = added {
+                warnings.push(format!("shiki-langs: {file}: {e}"));
+            }
+        }
+        for item in list("shiki-lang-alias") {
+            match item.split_once('=').map(|(a, l)| (a.trim(), l.trim())) {
+                Some((alias, lang)) if registry.contains_grammar(lang) => {
+                    registry.add_alias(lang, alias);
+                }
+                Some((_, lang)) => {
+                    warnings.push(format!("shiki-lang-alias: unknown language: {lang}"));
+                }
+                None => warnings.push(format!("shiki-lang-alias: expected alias=language: {item}")),
+            }
+        }
+        registry.link_grammars();
+        let mut highlighter = Self { registry };
+        let mut theme = |name: &str| -> Option<String> {
+            let value = attr(name).filter(|value| !value.is_empty())?;
+            if value.ends_with(".json") {
+                highlighter
+                    .add_theme_file(&docdir.join(value))
+                    .map_err(|e| warnings.push(format!("{name}: {value}: {e}")))
+                    .ok()
+            } else if highlighter.registry.contains_theme(value) {
+                Some(value.to_lowercase())
+            } else {
+                warnings.push(format!("{name}: unknown theme: {value}"));
+                None
+            }
+        };
+        let light = theme("shiki-theme").unwrap_or_else(|| DEFAULT_THEME.to_owned());
+        let dark = theme("shiki-theme-dark");
+        Some((highlighter, Themes { light, dark }, warnings))
+    }
+
     /// Adds a theme from a VS Code theme file (JSON); returns its name.
     pub fn add_theme_file(&mut self, path: &std::path::Path) -> Result<String, String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -123,10 +188,6 @@ impl Highlighter {
             background: rgb(&compiled.default_style.background),
             foreground: rgb(&compiled.default_style.foreground),
         })
-    }
-
-    pub fn has_theme(&self, name: &str) -> bool {
-        self.registry.contains_theme(name)
     }
 
     /// Highlights `code` as `lang` (plain text if it has no grammar for it).
@@ -365,6 +426,39 @@ mod tests {
         assert_eq!(out.lines.len(), 2);
         assert!(out.lines[0].contains("--shiki-dark:#F97583"));
         assert!(out.pre_style.contains("--shiki-dark-bg:"));
+    }
+
+    #[test]
+    fn grammars_and_aliases_of_the_document() {
+        let dir = std::env::temp_dir().join(format!("asciidocrs-shiki-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("toy.json"),
+            r#"{"name": "toy", "scopeName": "source.toy", "patterns": [
+                {"match": "\\bbegin\\b", "name": "keyword.control.toy"},
+                {"include": "source.json"}]}"#,
+        )
+        .unwrap();
+        let docdir = dir.to_str().unwrap().to_owned();
+        let (h, themes, warnings) = Highlighter::for_document(|name| match name {
+            "docdir" => Some(docdir.as_str()),
+            "shiki-langs" => Some("toy.json, none.json"),
+            "shiki-lang-alias" => Some("play=toy, x=nothing, y"),
+            "shiki-theme" => Some("No-Theme"),
+            "shiki-theme-dark" => Some("Github-Dark"),
+            _ => None,
+        })
+        .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(themes.light, DEFAULT_THEME);
+        assert_eq!(themes.dark.as_deref(), Some("github-dark"));
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert_eq!(warnings[3], "shiki-theme: unknown theme: No-Theme");
+        for lang in ["toy", "play"] {
+            let out = h.highlight("begin true", Some(lang), &themes).unwrap();
+            assert!(out.lines[0].contains("color:#D73A49;--shiki-dark:#F97583\">begin<"));
+            assert!(out.lines[0].contains("color:#005CC5;--shiki-dark:#79B8FF\"> true<"));
+        }
     }
 
     #[test]
