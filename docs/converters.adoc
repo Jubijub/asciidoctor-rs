@@ -369,8 +369,21 @@ fixtures (the diagrams of asciidoctor-diagram and the colours of the Ruby highli
 The 1033 documents of the clones convert; every page is well-formed XML except where a
 passthrough or a front matter page isn't, and every link leads somewhere unless there is a
 warning. Of the 1889 inputs of Asciidoctor's tests, as an article and as a book, 7 give a page
-that isn't XML: passthroughs of unclosed HTML. Not done: a comparison with the output of the Ruby
-converter, and a run of EPUBCheck (it needs Java).
+that isn't XML: passthroughs of unclosed HTML. Not done: a run of EPUBCheck (it needs Java).
+
+`scripts/compare-epub-with-ruby.py` compares the publications with those of asciidoctor-epub3
+(2026-12-22: 1074 of 1098 documents identical; `--tests`: 1768 of 1815), once both are made the
+same where they differ on purpose (above) and where Ruby is wrong (`normalize` in the script):
+titles of sections escaped twice in `title="..."`, elements in `<title>`, the `dtb:depth` of
+`toc.ncx`, the landmarks of special sections it means to write but doesn't (ours are written), a
+back cover given as the cover, a list in a preamble written as a Ruby object. Known differences
+left: the title of the table of contents set in the body (Ruby writes it last), a `title`
+attribute in the header, a cell with `:doctype: inline`, and those of the HTML converter.
+
+What this comparison found missing in every format, now done: `xrefstyle`
+(`html5/xrefstyle.rs`, shared by the converters), a document title with an attribute set below it
+(`Lowering::late_title`), positions of attributes after a named one (`[start=4,loweralpha]`),
+`[separator=::]` above the title, a macro in a button (`btn:[icon:x[\] Go]`; in `kbd:`, still not).
 
 It found a gap in every converter: a reference to an included document (`<<chapter-b#id>>`, with
 `include::chapter-b.adoc[]`) is one to this document (`catalog[:includes]`), unless only some

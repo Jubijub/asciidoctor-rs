@@ -658,3 +658,29 @@ fn corpus() {
     }
     eprintln!("{count} documents");
 }
+
+#[test]
+fn as_ruby_writes_them() {
+    // the preamble of a book is named and headed by its title
+    let epub = text(
+        "= B\n:doctype: book\n:preface-title: My Pre\n\ntext\n\n== C\n\n[cols=1m]\n|===\n|a\n|===\n",
+    );
+    let page = epub.text("EPUB/_my_pre.xhtml").unwrap();
+    assert!(
+        page.contains("<small class=\"subtitle\">My Pre</small>"),
+        "{page}"
+    );
+    // a monospaced cell is as inline code
+    let page = epub.text("EPUB/_c.xhtml").unwrap();
+    assert!(
+        page.contains("<p class=\"tableblock\"><code class=\"literal\">a</code></p>"),
+        "{page}"
+    );
+    // the separator of the title and the subtitle, above the title
+    let epub = text("[separator=::]\n= Main:: Sub\n\ncontent\n");
+    let page = epub.text("EPUB/_main_sub.xhtml").unwrap();
+    assert!(
+        page.contains("Main <small class=\"subtitle\">Sub</small>"),
+        "{page}"
+    );
+}

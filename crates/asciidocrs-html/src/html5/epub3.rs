@@ -19,7 +19,7 @@ use asciidocrs_parser::model::{self, Block, CellContent, Content, Inline, RefVar
 use asciidocrs_parser::{Attributes, Parse};
 
 use super::document::docinfo_with_suffix;
-use super::{Html5, LF, RefText, collect_anchors, drop_anchors, escape, quoted_text_attributes};
+use super::{Html5, LF, collect_anchors, drop_anchors, escape, quoted_text_attributes};
 use super::{encode_attribute_value, is_uriish, leading_anchor, ruby_to_i};
 
 /// The names of the documents every publication has, which a chapter can't take.
@@ -138,7 +138,8 @@ impl State {
 /// What a chapter is made from.
 enum Source<'a> {
     Article(&'a model::Document),
-    Preamble(&'a [Block]),
+    /// The preamble of a book, with its title if it has one.
+    Preamble(Option<String>, &'a [Block]),
     Section(&'a Block),
 }
 
@@ -476,8 +477,14 @@ impl Html5<'_> {
             .iter()
             .position(|b| b.name == "section")
             .unwrap_or(doc.blocks.len());
-        let preamble_id =
-            (book && split > 0).then(|| self.generate_id("preamble", self.body_start.get(), &ids));
+        // the title `preface-title` gives the preamble of a book
+        let preface = self
+            .doc_attr("preface-title")
+            .map(|t| self.inlines(&model::text(t, self.header_attributes())));
+        let preamble_id = (book && split > 0).then(|| {
+            let from = preface.as_deref().unwrap_or("preamble");
+            self.generate_id(from, self.body_start.get(), &ids)
+        });
         if !book {
             mark_last_paragraph(&mut doc.blocks);
         }
@@ -485,7 +492,7 @@ impl Html5<'_> {
 
         if book {
             if let Some(id) = &preamble_id {
-                self.ep_chapter(id, Source::Preamble(&doc.blocks[..split]), &title);
+                self.ep_chapter(id, Source::Preamble(preface, &doc.blocks[..split]), &title);
             }
             for block in &doc.blocks[split..] {
                 // a chapter adds itself; the other blocks have nowhere to go
@@ -722,7 +729,10 @@ impl Html5<'_> {
                 page_title = self.ep_numbered_title(section);
                 Some((String::new(), Some(page_title.clone())))
             }
-            Source::Preamble(_) => None,
+            Source::Preamble(title, _) => title.as_ref().map(|title| {
+                page_title.clone_from(title);
+                (String::new(), Some(title.clone()))
+            }),
             Source::Article(doc) => self.ep_doctitle(doc).map(|title| {
                 let separator = self.doc_attr("title-separator").unwrap_or(":");
                 match title
@@ -755,7 +765,7 @@ impl Html5<'_> {
         state.seen.borrow_mut().clear();
         let content = match &source {
             Source::Article(doc) => self.ep_article(doc),
-            Source::Preamble(blocks) => self.blocks(blocks),
+            Source::Preamble(_, blocks) => self.blocks(blocks),
             Source::Section(section) => self.ep_section_content(section),
         };
 
@@ -871,7 +881,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
     /// `get_numbered_title`.
     fn ep_numbered_title(&self, section: &Block) -> String {
         let levels = self
-            .doc_attr("sectnumlevels")
+            .attr_at("sectnumlevels", section.location.map_or(0, |l| l.0))
             .map_or(3, |n| ruby_to_i(n) as usize);
         self.section_title(section, levels)
     }
@@ -1912,7 +1922,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
             .map(|text| {
                 let text = match cell.style {
                     Some('e') => format!("<em>{text}</em>"),
-                    Some('m') => format!("<code>{text}</code>"),
+                    Some('m') => format!("<code class=\"literal\">{text}</code>"),
                     Some('s') => format!("<strong>{text}</strong>"),
                     _ => text.clone(),
                 };
@@ -1986,8 +1996,12 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
                 target,
                 inlines,
                 xref,
-                ..
-            } => self.ep_xref(target, xref.as_ref(), inlines),
+                attributes,
+                location,
+            } => {
+                let style = self.xrefstyle(attributes, *location);
+                self.ep_xref(target, xref.as_ref(), inlines, style)
+            }
             Inline::Pass {
                 name,
                 monospace,
@@ -2113,6 +2127,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
         target: &str,
         xref: Option<&model::XrefTarget>,
         inlines: &[Inline],
+        style: Option<&str>,
     ) -> String {
         let state = self.ep();
         let text = (!inlines.is_empty()).then(|| self.inlines(inlines));
@@ -2142,7 +2157,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
             if to_document {
                 self.document_xreftext()
             } else {
-                self.ep_reftext(&id)
+                self.ep_reftext(&id, style)
             }
         });
         if to_document && self.ep_book() {
@@ -2181,15 +2196,12 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
     }
 
     /// The text of the target of a cross reference (`xreftext`).
-    fn ep_reftext(&self, id: &str) -> Option<String> {
+    fn ep_reftext(&self, id: &str, style: Option<&str>) -> Option<String> {
         let reftext = self.refs.borrow().get(id).cloned()??;
         if self.resolving_xref.replace(true) {
             return None;
         }
-        let text = match reftext {
-            RefText::Written(text) => escape(&text),
-            RefText::Title(title, key) => self.title_html(&title, key),
-        };
+        let text = self.reference_text(reftext, style);
         self.resolving_xref.set(false);
         Some(if text.contains("<a") {
             drop_anchors(&text)

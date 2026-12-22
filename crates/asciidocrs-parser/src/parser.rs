@@ -543,6 +543,15 @@ impl<'s> Parser<'s> {
                 let value = self.attributes.substitute(title);
                 self.attributes.set_from_document("doctitle", Some(&value));
             }
+            // `[separator=::]` above the title is `title-separator`
+            if let Some(separator) = meta.named("separator").map(str::to_owned)
+                && self
+                    .attributes
+                    .set_from_document("title-separator", Some(&separator))
+            {
+                self.timeline
+                    .record(first.offset, "title-separator", Some(&separator));
+            }
             match &atx {
                 Some(title) => {
                     self.heading_tokens(first, title);

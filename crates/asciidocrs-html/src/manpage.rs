@@ -13,6 +13,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::html5::xrefstyle::Numbering;
 use asciidocrs_parser::Parse;
 use asciidocrs_parser::ast::SpanVariant;
 use asciidocrs_parser::model::{self, Block, CellContent, Content, Inline, ListItem, RefVariant};
@@ -64,6 +65,8 @@ pub fn title_and_volume(title: &str) -> Option<(String, String)> {
 struct RefInfo {
     title: Vec<Inline>,
     reftext: Option<String>,
+    /// Its number, for `xrefstyle`.
+    numbering: Option<Numbering>,
     top_section: bool,
 }
 
@@ -858,6 +861,8 @@ impl<'p> ManPage<'p> {
                 variant: RefVariant::Xref,
                 inlines,
                 xref,
+                attributes,
+                location,
                 ..
             } => {
                 if !inlines.is_empty() {
@@ -887,7 +892,21 @@ impl<'p> ManPage<'p> {
                             Some(reftext) => reftext.clone(),
                             None => self.inlines(&info.title),
                         };
-                        if info.top_section && info.reftext.is_none() {
+                        let style = attributes.get("xrefstyle").map(String::as_str).or_else(|| {
+                            self.parse.attributes.get("xrefstyle", location.as_ref()?.0)
+                        });
+                        let styled = match (style, &info.numbering, &info.reftext) {
+                            (Some(style), Some(numbering), None) => Some(self.inlines(
+                                &numbering.text(style, info.title.clone(), |name| {
+                                    self.attr(name).map(str::to_owned)
+                                }),
+                            ))
+                            .filter(|styled| *styled != text),
+                            _ => None,
+                        };
+                        if let Some(styled) = styled {
+                            out.push_str(&styled);
+                        } else if info.top_section && info.reftext.is_none() {
                             out.push_str(&uppercase_pcdata(&text));
                         } else {
                             out.push_str(&text);
@@ -986,6 +1005,7 @@ fn collect_refs(blocks: &[Block], refs: &mut HashMap<String, RefInfo>) {
             refs.entry(id.clone()).or_insert_with(|| RefInfo {
                 title: block.title.clone().unwrap_or_default(),
                 reftext: block.reftext.clone(),
+                numbering: Numbering::of(block),
                 top_section: block.name == "section" && block.level.unwrap_or(1) < 2,
             });
         }

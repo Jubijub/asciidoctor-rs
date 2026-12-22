@@ -857,10 +857,13 @@ impl Lowering<'_> {
             if let Some(title) = header.title() {
                 let title = match doctitle {
                     Some(doctitle) => doctitle,
-                    None => title
-                        .inlines()
-                        .map(|i| self.title_inlines(&i, true))
-                        .unwrap_or_default(),
+                    None => match self.late_title(&header, &title) {
+                        Some(title) => title,
+                        None => title
+                            .inlines()
+                            .map(|i| self.title_inlines(&i, true))
+                            .unwrap_or_default(),
+                    },
                 };
                 let location = content_range(header.syntax());
                 if let Some((s, e)) = location {
@@ -2460,6 +2463,31 @@ impl Lowering<'_> {
         Some(self.parsed_inlines(&parse, range))
     }
 
+    /// The document title when a reference in it is to an attribute the lines below it set
+    /// (`= {project-name} Changelog`, then `:project-name: ...`; the author line too):
+    /// Asciidoctor substitutes the title once it has read the header (`Section#title`), while
+    /// the parser met the title first. `None` when nothing changes.
+    fn late_title(&self, header: &ast::Header, title: &ast::DocumentTitle) -> Option<Vec<Inline>> {
+        let inlines = title.inlines()?;
+        let text = inlines.syntax().text().to_string();
+        if !text.contains('{') || title_anchor(&inlines).is_some() {
+            return None;
+        }
+        let timeline = self.attributes?;
+        let before = timeline.at(title.syntax().text_range().start().into());
+        let after = timeline.at(header.syntax().text_range().end().into());
+        if before.substitute(&text) == after.substitute(&text) {
+            return None;
+        }
+        let context = crate::inline::Context {
+            experimental: after.get("experimental").is_some(),
+            compat: after.get("compat-mode").is_some(),
+            ..Default::default()
+        };
+        let parse = crate::parser::parse_inline_with(&text, context, after);
+        Some(self.parsed_inlines(&parse, content_range(inlines.syntax())?))
+    }
+
     /// The inlines of `parse` (text parsed as inline markup on its own), at the `location`
     /// of the text they come from.
     fn parsed_inlines(&self, parse: &crate::Parse, location: Loc) -> Vec<Inline> {
@@ -2550,12 +2578,13 @@ impl Lowering<'_> {
                 // the attribute list is read on one line (`parse_attributes` with
                 // `unescape_input`)
                 let target = self.macro_target(m);
-                let list = crate::attrlist::AttrList::parse(
-                    &self
-                        .bracket_content(m)
-                        .unwrap_or_default()
-                        .replace('\n', " "),
-                );
+                let content = self
+                    .bracket_content(m)
+                    .unwrap_or_default()
+                    .replace('\n', " ");
+                // in the text of another macro its bracket is escaped (`btn:[icon:x[\] Go]`)
+                let content = content.strip_suffix('\\').unwrap_or(&content);
+                let list = crate::attrlist::AttrList::parse(content);
                 let icon = m.name().is_some_and(|n| n.text() == "icon:");
                 let positional: &[&str] = if icon {
                     &["size"]

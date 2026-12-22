@@ -17,6 +17,7 @@ use crate::page::{Op, Pages};
 use crate::text::{self, Base, Brush, Laid, Rgb, Rich, Script, Style};
 use crate::theme::{Color, Theme, Value};
 use asciidocrs_html::html5::ruby_to_i;
+use asciidocrs_html::html5::xrefstyle::Numbering;
 
 mod covers;
 mod index;
@@ -103,6 +104,7 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         toc_at_top: false,
         no_running: Default::default(),
         titles: Default::default(),
+        numberings: Default::default(),
         title_ids: Default::default(),
         highlighter: None,
         next_block: false,
@@ -182,6 +184,8 @@ struct Layout<'a> {
     sections: Vec<SectionEntry>,
     /// The title (or reference text) of each id, for cross references without text.
     titles: std::collections::HashMap<String, Vec<Inline>>,
+    /// The numbers of the targets in `titles` that have one, for `xrefstyle`.
+    numberings: std::collections::HashMap<String, Numbering>,
     /// The id of each section by its title, for references by title (`<<Section Title>>`).
     title_ids: std::collections::HashMap<String, String>,
     /// The highlighter, loaded with the first source block that needs it (`None` inside: it
@@ -953,7 +957,7 @@ impl Layout<'_> {
             }
         }
         self.hyphens = self.hyphen_language();
-        collect_titles(&doc.blocks, &mut self.titles);
+        collect_titles(&doc.blocks, &mut self.titles, &mut self.numberings);
         index::collect(&doc.blocks, &mut self.index);
         collect_title_ids(&doc.blocks, &mut self.title_ids);
         let has_sections = doc.blocks.iter().any(|b| b.name == "section");
@@ -5462,7 +5466,16 @@ impl Layout<'_> {
                     self.inlines(rich, inlines, &s, base);
                 } else if let Some(title) = internal.then(|| self.titles.get(target)).flatten() {
                     // the reference text, or the title, of the target
-                    let title = title.clone();
+                    let mut title = title.clone();
+                    let xrefstyle = attributes
+                        .get("xrefstyle")
+                        .map(String::as_str)
+                        .or_else(|| self.attr_here("xrefstyle"));
+                    if let (Some(style), Some(numbering)) = (xrefstyle, self.numberings.get(target))
+                    {
+                        title = numbering
+                            .text(style, title, |name| self.attr_here(name).map(str::to_owned));
+                    }
                     self.inlines(rich, &title, &s, base);
                 } else {
                     rich.push(&format!("[{target}]"), styled(&s));
@@ -5853,7 +5866,11 @@ fn collect_title_ids(blocks: &[Block], out: &mut std::collections::HashMap<Strin
     }
 }
 
-fn collect_titles(blocks: &[Block], out: &mut std::collections::HashMap<String, Vec<Inline>>) {
+fn collect_titles(
+    blocks: &[Block],
+    out: &mut std::collections::HashMap<String, Vec<Inline>>,
+    numberings: &mut std::collections::HashMap<String, Numbering>,
+) {
     for block in blocks {
         if let Some(id) = &block.id {
             let text = match (&block.reftext, &block.title) {
@@ -5865,12 +5882,19 @@ fn collect_titles(blocks: &[Block], out: &mut std::collections::HashMap<String, 
                 (_, Some(title)) => Some(title.clone()),
                 _ => None,
             };
-            if let Some(text) = text {
-                out.entry(id.clone()).or_insert(text);
+            if let Some(text) = text
+                && !out.contains_key(id)
+            {
+                out.insert(id.clone(), text);
+                if block.reftext.as_ref().is_none_or(String::is_empty)
+                    && let Some(numbering) = Numbering::of(block)
+                {
+                    numberings.insert(id.clone(), numbering);
+                }
             }
         }
         match &block.content {
-            Content::Blocks(children) => collect_titles(children, out),
+            Content::Blocks(children) => collect_titles(children, out, numberings),
             Content::Inlines(inlines) => collect_anchor_texts(inlines, out),
             Content::Items(items) => {
                 for item in items {
@@ -5894,7 +5918,7 @@ fn collect_titles(blocks: &[Block], out: &mut std::collections::HashMap<String, 
                     if let Some(principal) = &item.principal {
                         collect_anchor_texts(principal, out);
                     }
-                    collect_titles(&item.blocks, out);
+                    collect_titles(&item.blocks, out, numberings);
                 }
             }
             _ => {}

@@ -7,7 +7,8 @@
 /// A parsed attribute list.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttrList {
-    /// Positional values in order; `None` for an empty one (e.g. `[,x]`).
+    /// Positional values by position; `None` for an empty one (e.g. `[,x]`) and where a named
+    /// value stands before a positional one, since it takes a position too (`[start=4,x]`).
     pub positional: Vec<Option<String>>,
     /// Named values in order.
     pub named: Vec<(String, String)>,
@@ -30,6 +31,8 @@ impl AttrList {
         let mut list = AttrList::default();
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
+        // counts the named values too (`AttributeList#parse`)
+        let mut index = 0;
         let skip_blanks = |i: &mut usize| {
             while *i < chars.len() && (chars[*i] == ' ' || chars[*i] == '\t') {
                 *i += 1;
@@ -53,12 +56,13 @@ impl AttrList {
                 }
                 None => {
                     if single_quoted {
-                        list.single_quoted
-                            .push(format!("${}", list.positional.len() + 1));
+                        list.single_quoted.push(format!("${}", index + 1));
                     }
+                    list.positional.resize(index, None);
                     list.positional.push(value)
                 }
             }
+            index += 1;
             i = next;
             skip_blanks(&mut i);
             // the comma is optional after a quoted value (`SkipRx`): `a="x" b="y"` is two
@@ -264,6 +268,8 @@ mod tests {
     fn single_quoted_values() {
         let list = AttrList::parse("quote,'a *b*',\"c\",x='y',title='t','u");
         assert_eq!(list.single_quoted, ["$2", "x"]);
+        let list = AttrList::parse("a=b,'c'");
+        assert_eq!(list.single_quoted, ["$2"]);
     }
 
     #[test]
@@ -295,5 +301,11 @@ mod tests {
     fn empty_values() {
         assert_eq!(AttrList::parse("").positional, Vec::<Option<String>>::new());
         assert_eq!(AttrList::parse(",x").positional, [None, Some("x".into())]);
+        // a named value takes a position
+        assert_eq!(
+            AttrList::parse("a=b,x").positional,
+            [None, Some("x".into())]
+        );
+        assert_eq!(AttrList::parse("x,a=b").positional, [Some("x".into())]);
     }
 }

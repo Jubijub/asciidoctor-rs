@@ -17,6 +17,8 @@ use asciidocrs_parser::Parse;
 use asciidocrs_parser::ast::SpanVariant;
 use asciidocrs_parser::model::{self, Block, Content, Inline, ListItem, RefVariant};
 
+use xrefstyle::Numbering;
+
 /// Converts a parsed document; `standalone` for a whole HTML document.
 pub fn convert(parse: &Parse, standalone: bool) -> String {
     convert_with(parse, standalone, false, |_| {})
@@ -173,9 +175,13 @@ type TitleKey = (*const Parse, model::Loc);
 enum RefText {
     /// The reference text of the target (an anchor's, a block's `reftext`), as written.
     Written(String),
-    /// The title of a section or block, and where the block is (for its converted title).
-    Title(Vec<Inline>, Option<TitleKey>),
+    /// The title of a section or block, where the block is (for its converted title), and its
+    /// number (for `xrefstyle`).
+    Title(Vec<Inline>, Option<TitleKey>, Option<Numbering>),
 }
+
+/// Stands for the converted title of a reference in the label around it.
+const TITLE_MARK: &str = "\u{E00F}";
 
 struct Html5<'p> {
     pub(crate) parse: &'p Parse,
@@ -339,7 +345,7 @@ impl Html5<'_> {
         {
             let text = match &header.reftext {
                 Some(reftext) if !reftext.is_empty() => RefText::Written(reftext.clone()),
-                _ => RefText::Title(header.title.clone(), None),
+                _ => RefText::Title(header.title.clone(), None, None),
             };
             self.refs
                 .borrow_mut()
@@ -404,12 +410,6 @@ impl Html5<'_> {
                     .or_insert_with(|| id.clone());
             }
             state.ids.insert(id.clone());
-            let reftext = match (&block.reftext, &block.title) {
-                (Some(r), _) if !r.is_empty() => Some(RefText::Written(r.clone())),
-                (_, Some(title)) => Some(RefText::Title(title.clone(), self.title_key(block))),
-                _ => None,
-            };
-            self.refs.borrow_mut().entry(id.clone()).or_insert(reftext);
         }
         // the caption of a titled block (`Block#assign_caption`)
         let caption_kind = match block.name.as_str() {
@@ -441,6 +441,18 @@ impl Html5<'_> {
         } else if !matches!(block.name.as_str(), "admonition" | "section") {
             // `caption` is only a label for an admonition, and a section's is its own
             block.caption = None;
+        }
+        if let Some(id) = &block.id {
+            let reftext = match (&block.reftext, &block.title) {
+                (Some(r), _) if !r.is_empty() => Some(RefText::Written(r.clone())),
+                (_, Some(title)) => Some(RefText::Title(
+                    title.clone(),
+                    self.title_key(block),
+                    Numbering::of(block),
+                )),
+                _ => None,
+            };
+            self.refs.borrow_mut().entry(id.clone()).or_insert(reftext);
         }
         // the inline anchors of its text
         let mut anchors = Vec::new();
@@ -528,8 +540,8 @@ impl Html5<'_> {
     /// `Section#sectnum`): `sectname` and, if numbered, `sectnum` (`1.2.`, `I.` for a part) in
     /// its attributes; an appendix gets its caption (`Appendix A: `).
     fn number_section(&self, block: &mut Block, offset: usize, state: &mut Prepare) {
-        let book = self.attr_at("doctype", offset) == Some("book");
-        let manpage = self.attr_at("doctype", offset) == Some("manpage");
+        let book = self.doc_attr("doctype") == Some("book");
+        let manpage = self.doc_attr("doctype") == Some("manpage");
         let level = block.level.unwrap_or(1);
         let title = block
             .title
@@ -986,7 +998,7 @@ impl Html5<'_> {
         }
         let level = section.level.unwrap_or(1);
         let offset = section.location.map_or(0, |l| l.0);
-        let book = self.attr_at("doctype", offset) == Some("book");
+        let book = self.doc_attr("doctype") == Some("book");
         let signifier = |name: &str| {
             self.attr_at(name, offset)
                 .map_or(String::new(), |s| format!("{s} "))
@@ -3050,8 +3062,11 @@ impl Html5<'_> {
                 inlines,
                 xref,
                 attributes,
-                ..
-            } => out.push_str(&self.xref(target, xref.as_ref(), inlines, attributes)),
+                location,
+            } => {
+                let style = self.xrefstyle(attributes, *location);
+                out.push_str(&self.xref(target, xref.as_ref(), inlines, attributes, style));
+            }
             Inline::Pass {
                 name,
                 monospace,
@@ -3225,6 +3240,7 @@ impl Html5<'_> {
         xref: Option<&model::XrefTarget>,
         inlines: &[Inline],
         attributes: &std::collections::BTreeMap<String, String>,
+        style: Option<&str>,
     ) -> String {
         let class = attributes
             .get("role")
@@ -3281,10 +3297,7 @@ impl Html5<'_> {
             match reftext {
                 Some(Some(reftext)) if !self.resolving_xref.get() => {
                     self.resolving_xref.set(true);
-                    let text = match reftext {
-                        RefText::Written(text) => escape(&text),
-                        RefText::Title(title, key) => self.title_html(&title, key),
-                    };
+                    let text = self.reference_text(reftext, style);
                     self.resolving_xref.set(false);
                     if text.contains("<a") {
                         drop_anchors(&text)
@@ -3296,6 +3309,40 @@ impl Html5<'_> {
             }
         };
         format!("<a href=\"#{fragment}\"{class}>{text}</a>")
+    }
+
+    /// `xrefstyle`: the attribute of a cross reference, else the document's.
+    fn xrefstyle<'a>(
+        &'a self,
+        attributes: &'a std::collections::BTreeMap<String, String>,
+        location: Option<model::Loc>,
+    ) -> Option<&'a str> {
+        attributes
+            .get("xrefstyle")
+            .map(String::as_str)
+            .or_else(|| self.attr_at("xrefstyle", location?.0))
+    }
+
+    /// `xreftext`: what a reference with no text of its own shows.
+    fn reference_text(&self, reftext: RefText, style: Option<&str>) -> String {
+        match reftext {
+            RefText::Written(text) => escape(&text),
+            RefText::Title(title, key, numbering) => {
+                let title = self.title_html(&title, key);
+                let (Some(style), Some(numbering)) = (style, numbering) else {
+                    return title;
+                };
+                let mark = Inline::Text {
+                    value: TITLE_MARK.to_owned(),
+                    raw: true,
+                    location: None,
+                };
+                let label = numbering.text(style, vec![mark], |name| {
+                    self.doc_attr(name).map(str::to_owned)
+                });
+                self.inlines(&label).replace(TITLE_MARK, &title)
+            }
+        }
     }
 
     /// `Document#xreftext`: its reference text, else its title.
@@ -3462,6 +3509,7 @@ impl Html5<'_> {
 pub mod docbook5;
 mod document;
 pub mod epub3;
+pub mod xrefstyle;
 pub(crate) use document::DEFAULT_STYLESHEET;
 
 /// An anchor that starts a term without reference text of its own has the rest of the term as

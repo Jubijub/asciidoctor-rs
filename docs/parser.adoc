@@ -357,6 +357,8 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   attribute references substituted before they're parsed (`[.{role}]`, `image::{uri}[]`).
   The tree keeps them as written; the parser records the substituted text by token in
   `Parse::reference_values`, and the AST reads it through `Block::metadata_with`.
+* A named attribute takes a position too (`AttributeList#parse`): in `[start=4,loweralpha]`
+  `loweralpha` is the second attribute, not the style.
 * The shorthand of the first positional attribute (`parse_style_attribute`) only applies
   when it has no space (`[A tiger.png]` is a style); its id wins over a named `id`, its roles
   and options come after a named `role` and `options`.
