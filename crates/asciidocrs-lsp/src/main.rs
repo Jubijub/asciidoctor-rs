@@ -22,6 +22,8 @@
 //!   line (`data-line`), diagrams as images (`diagrams.rs`).
 //! * `asciidoc/export` (another extension): the document converted to HTML, PDF, DocBook 5 or
 //!   a man page, next to its file or where the request tells.
+//! * `asciidoc/images` (another): where the images of a document are, at a position, for an
+//!   editor to put one there.
 //!
 //! The documents are read with the attributes of the `.asciidoctorconfig` files, those of the
 //! client's settings (`initializationOptions`, `workspace/didChangeConfiguration`), and, when
@@ -217,6 +219,7 @@ impl Server {
                 "textDocument/formatting"
                 | "asciidoc/render"
                 | "asciidoc/export"
+                | "asciidoc/images"
                 | "textDocument/completion"
                 | "textDocument/documentLink"
                 | "textDocument/foldingRange"
@@ -260,6 +263,10 @@ impl Server {
             }
             "textDocument/documentSymbol" => outline::symbols(&text, &index),
             "asciidoc/render" => convert::render(&text, &context, &request.params),
+            "asciidoc/images" => {
+                let offset = index.offset(&request.params["position"]);
+                convert::images(&text, &context, offset)
+            }
             "asciidoc/export" => match convert::export(&text, &context, &request.params) {
                 Ok(out) => json!({ "path": out.display().to_string() }),
                 Err(e) => {
@@ -304,6 +311,12 @@ impl Server {
         let path = uri_to_path(uri);
         let (settings, _) = settings(path.as_deref());
         let index = LineIndex::new(text, self.utf8);
+        if !self.workspace.diagnostics {
+            return Notification::new(
+                "textDocument/publishDiagnostics".to_owned(),
+                json!({ "uri": uri, "diagnostics": [] }),
+            );
+        }
         let context = self.workspace.context(path.as_deref(), &[]);
         let resolve = |target: &str| context.include(target);
         let lint_context = asciidocrs_lint::Context {

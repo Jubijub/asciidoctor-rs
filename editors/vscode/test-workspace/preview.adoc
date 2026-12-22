@@ -1,0 +1,41 @@
+= Preview
+:stem:
+:icons: font
+:imagesdir: images
+:toc:
+
+First paragraph, with stem:[sqrt(4) = 2] and latexmath:[\ce{H2O}].
+
+== One
+
+.A box
+image::box.svg[]
+
+NOTE: A note.
+
+[source,ruby]
+----
+puts 1 # <1>
+----
+<1> Prints.
+
+[mermaid]
+....
+graph TD
+  A --> B
+....
+
+[plantuml]
+....
+Alice -> Bob: hello
+....
+
+== Two
+
+See <<other.adoc#there,the other document>> and <<_one>>.
+
+|===
+|a |b
+|===
+
+Last paragraph.

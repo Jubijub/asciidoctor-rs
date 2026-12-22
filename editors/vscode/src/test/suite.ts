@@ -1,13 +1,23 @@
-// The test run inside VS Code: the server lints a document, and formats it.
+// The test run inside VS Code: the features of the server, then those of the extension: the
+// previews (looked into), the images, the marks, the exports.
 
 import * as assert from "assert";
+import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 
-async function until<T>(what: string, get: () => T | undefined, ms = 20000): Promise<T> {
+import { Images } from "../images";
+import { expand } from "../settings";
+import { inPreview, screenshot } from "./webview";
+
+async function until<T>(
+  what: string,
+  get: () => T | undefined | Promise<T | undefined>,
+  ms = 20000,
+): Promise<T> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    const value = get();
+    const value = await get();
     if (value !== undefined) {
       return value;
     }
@@ -58,18 +68,6 @@ export async function run(): Promise<void> {
     assert.ok(title && title.t.includes("heading"), JSON.stringify(title));
   }
 
-  // the preview opens beside the editor
-  await vscode.commands.executeCommand("asciidocrs.previewToSide");
-  const previewTab = await until("the preview", () =>
-    vscode.window.tabGroups.all
-      .flatMap((group) => group.tabs)
-      .find(
-        (tab) =>
-          tab.input instanceof vscode.TabInputWebview &&
-          tab.input.viewType.includes("asciidocrs.preview"),
-      ),
-  );
-  assert.strictEqual(previewTab.label, "Preview sample.adoc");
   // completion, links and folding, through the server
   const scratch = await vscode.workspace.openTextDocument({
     language: "asciidoc",
@@ -98,5 +96,255 @@ export async function run(): Promise<void> {
   await vscode.commands.executeCommand("asciidocrs.toggleBold");
   assert.strictEqual(scratch.lineAt(2).text, "== One");
   await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+
+  await preview(folder);
+  await images(folder);
+  await toggles();
+  await exportAll(folder);
   console.log("extension test passed");
+}
+
+/// Waits for an expression to be true in the preview of a document.
+async function shows(name: string, expression: string): Promise<void> {
+  let last: unknown;
+  await until(`${name}: ${expression}`, async () => {
+    last = await inPreview(name, expression).catch((error) => String(error));
+    return last === true ? true : undefined;
+  }).catch(async (error) => {
+    const html = await inPreview<string>(name, "document.body.outerHTML.slice(0, 6000)");
+    throw new Error(`${error.message} (${String(last)})\n${html}`);
+  });
+}
+
+function previewTabs(): vscode.Tab[] {
+  return vscode.window.tabGroups.all
+    .flatMap((group) => group.tabs)
+    .filter(
+      (tab) =>
+        tab.input instanceof vscode.TabInputWebview &&
+        tab.input.viewType.includes("asciidocrs.preview"),
+    );
+}
+
+async function edit(document: vscode.TextDocument, from: string, to: string): Promise<void> {
+  const at = document.getText().indexOf(from);
+  assert.ok(at >= 0, from);
+  const change = new vscode.WorkspaceEdit();
+  const range = new vscode.Range(document.positionAt(at), document.positionAt(at + from.length));
+  change.replace(document.uri, range, to);
+  assert.ok(await vscode.workspace.applyEdit(change));
+}
+
+async function preview(folder: string): Promise<void> {
+  const document = await vscode.workspace.openTextDocument(path.join(folder, "preview.adoc"));
+  const editor = await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+  await vscode.commands.executeCommand("asciidocrs.previewToSide");
+  await until("the preview", () => (previewTabs().length === 1 ? true : undefined));
+  assert.strictEqual(previewTabs()[0].label, "Preview preview.adoc");
+
+  // the page, and what its scripts draw
+  const name = "preview.adoc";
+  await shows(name, `document.querySelector("h1")?.textContent === "Preview"`);
+  await shows(name, `document.querySelectorAll("#preview-root mjx-container").length === 2`);
+  await shows(name, `!!document.querySelector(".mermaid svg")`);
+  await shows(name, `!!document.querySelector(".plantuml svg")`);
+  await shows(name, `document.querySelector("img").naturalWidth === 60`);
+  await shows(name, `!!document.querySelector("pre code span[style]")`);
+  await shows(
+    name,
+    `window.getComputedStyle(document.querySelector(".icon-note"), "::before").fontFamily.includes("FontAwesome")`,
+  );
+  await shows(name, `document.fonts.check("12px FontAwesome")`);
+  await shows(name, `document.body.dataset.previewStyle === "vscode"`);
+  await shows(name, `!document.getElementById("preview-warning")`);
+  if (process.env.SCREENSHOTS) {
+    fs.writeFileSync(path.join(process.env.SCREENSHOTS, "preview.png"), await screenshot());
+  }
+
+  // a setting of the Asciidoctor extension, which the workspace has
+  await shows(
+    name,
+    `document.documentElement.style.getPropertyValue("--asciidoc-font-size") === "21px"`,
+  );
+
+  // an edit changes its block only
+  const same = `["mermaid", "plantuml"].every((c) => document.querySelector("." + c).kept) && document.querySelector("mjx-container").kept`;
+  await inPreview(
+    name,
+    `document.querySelectorAll(".mermaid, .plantuml, mjx-container").forEach((e) => { e.kept = true })`,
+  );
+  await edit(document, "Last paragraph.", "Final paragraph.\n\nOne more, stem:[x^2].");
+  await shows(name, `document.body.textContent.includes("Final paragraph.")`);
+  await shows(name, `document.querySelectorAll("#preview-root mjx-container").length === 3`);
+  await shows(name, same);
+  await edit(document, "First paragraph", "Added.\n\nFirst paragraph");
+  await shows(name, `document.body.textContent.includes("Added.")`);
+  await shows(name, same);
+  await shows(
+    name,
+    `document.querySelector("#_two").closest("[data-line]").dataset.line === "${document
+      .getText()
+      .split("\n")
+      .indexOf("== Two")}"`,
+  );
+  // a diagram stays until its new version is drawn, and if it can't be
+  await edit(document, "Alice -> Bob: hello", "Alice -> Bob: goodbye");
+  await shows(name, `document.querySelector(".plantuml").textContent.includes("goodbye")`);
+  await edit(document, "graph TD", "graph TD [");
+  await shows(name, `!!document.querySelector(".preview-stale .mermaid svg")`);
+  await edit(document, "graph TD [", "graph LR");
+  await shows(name, `!!document.querySelector(".mermaid svg") && !document.querySelector(".preview-stale")`);
+  // the code and its callouts
+  await edit(document, "puts 1", "puts 12");
+  await shows(name, `document.querySelector("pre code").textContent.startsWith("puts 12")`);
+
+  // the block of the cursor
+  const line = document.getText().split("\n").indexOf("NOTE: A note.");
+  editor.selection = new vscode.Selection(line, 0, line, 0);
+  await shows(name, `document.querySelector(".code-active-line")?.textContent.includes("A note.")`);
+
+  // the preview and the editor scroll together
+  const last = document.lineCount - 1;
+  editor.revealRange(new vscode.Range(last, 0, last, 0), vscode.TextEditorRevealType.AtTop);
+  await shows(name, "window.scrollY > 100");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await inPreview(
+    name,
+    `(window.dispatchEvent(new window.Event("wheel")), window.scrollTo(0, 0), true)`,
+  );
+  await until("the editor to scroll", () =>
+    editor.visibleRanges[0].start.line === 0 ? true : undefined,
+  );
+
+  // a link to another document opens it in the preview, at its fragment
+  await inPreview(name, `(document.querySelector('a[href^="other.adoc"]').click(), true)`);
+  const other = "other.adoc";
+  await shows(other, `document.querySelector("h1")?.textContent === "Other"`);
+  assert.strictEqual(previewTabs()[0].label, "Preview other.adoc");
+  // highlight.js, with the callouts and the markup of the code
+  await shows(other, `!!document.querySelector("pre code .hljs-keyword")`);
+  await shows(other, `document.querySelector("pre code strong").textContent === "b"`);
+  await shows(other, `document.querySelector("pre code").textContent.startsWith("def a")`);
+  await shows(other, `document.querySelectorAll("pre code .conum").length === 1`);
+
+  // a locked preview stays, the other one follows the editor
+  await vscode.commands.executeCommand("asciidocrs.lockedPreviewToSide");
+  await until("the locked preview", () =>
+    previewTabs().find((t) => t.label === "[Preview] preview.adoc"),
+  );
+  const third = await vscode.workspace.openTextDocument(path.join(folder, "other.adoc"));
+  await vscode.window.showTextDocument(third, vscode.ViewColumn.One);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepStrictEqual(previewTabs().map((t) => t.label).sort(), [
+    "Preview other.adoc",
+    "[Preview] preview.adoc",
+  ]);
+
+  // the settings: the style
+  const settings = vscode.workspace.getConfiguration("asciidocrs");
+  await settings.update("preview.defaultStyle", "github", vscode.ConfigurationTarget.Global);
+  await shows(name, `document.body.dataset.previewStyle === "github"`);
+  // SCREENSHOTS is a folder for pictures of each style
+  if (process.env.SCREENSHOTS) {
+    for (const style of ["asciidoctor", "antora", "github"]) {
+      await settings.update("preview.defaultStyle", style, vscode.ConfigurationTarget.Global);
+      await shows(name, `document.body.dataset.previewStyle === "${style}"`);
+      await shows(name, `!!document.querySelector(".plantuml svg")`);
+      fs.writeFileSync(path.join(process.env.SCREENSHOTS, `${style}.png`), await screenshot());
+    }
+  }
+  await settings.update("preview.defaultStyle", undefined, vscode.ConfigurationTarget.Global);
+
+  await vscode.commands.executeCommand("asciidocrs.showCheatSheet");
+  await until("the cheat sheet", () =>
+    previewTabs().find((t) => t.label === "[Preview] cheatsheet.adoc"),
+  );
+  await vscode.window.tabGroups.close(previewTabs());
+  await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+  await vscode.commands.executeCommand("workbench.action.files.revert");
+}
+
+/// Dropped and pasted images: a link to one of the project, a copy of another.
+async function images(folder: string): Promise<void> {
+  const document = await vscode.workspace.openTextDocument(path.join(folder, "preview.adoc"));
+  await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+  const client = () =>
+    ({
+      sendRequest: async () => ({
+        imagesdir: "images",
+        directory: path.join(folder, "images"),
+        antora: false,
+      }),
+    }) as never;
+  const provider = new Images(client);
+  const end = new vscode.Position(document.lineCount - 1, 0);
+  const drop = async (file: string) => {
+    const data = new vscode.DataTransfer();
+    data.set("text/uri-list", new vscode.DataTransferItem(vscode.Uri.file(file).toString()));
+    return (await provider.provideDocumentDropEdits(document, end, data)) ?? [];
+  };
+  const value = (e: { insertText: string | vscode.SnippetString }) =>
+    typeof e.insertText === "string" ? e.insertText : e.insertText.value;
+  const linked = await drop(path.join(folder, "images", "box.svg"));
+  assert.deepStrictEqual(linked.map(value), ["image::box.svg[]"]);
+  const outside = path.join(folder, "..", "media", "preview-dark.svg");
+  const copied = await drop(outside);
+  assert.deepStrictEqual(copied.map(value), [
+    "image::preview-dark.svg[]",
+    "image::../../media/preview-dark.svg[]",
+  ]);
+  assert.ok(copied[0].additionalEdit);
+  assert.deepStrictEqual(await drop(path.join(folder, "sample.adoc")), []);
+}
+
+async function toggles(): Promise<void> {
+  const scratch = await vscode.workspace.openTextDocument({
+    language: "asciidoc",
+    content: "a word here\n\nfoobar\n",
+  });
+  const editor = await vscode.window.showTextDocument(scratch, vscode.ViewColumn.One);
+  const toggle = async (mark: string, line: number, from: number, to: number) => {
+    editor.selection = new vscode.Selection(line, from, line, to);
+    await vscode.commands.executeCommand(`asciidocrs.toggle${mark}`);
+    return scratch.lineAt(line).text;
+  };
+  assert.strictEqual(await toggle("Bold", 0, 1, 7), "a *word* here");
+  assert.strictEqual(await toggle("Bold", 0, 2, 8), "a word here");
+  assert.strictEqual(await toggle("Italic", 2, 1, 3), "f__oo__bar");
+  assert.strictEqual(await toggle("Italic", 2, 3, 5), "foobar");
+  assert.strictEqual(await toggle("Monospace", 1, 0, 0), "``");
+  assert.strictEqual(editor.selection.active.character, 1);
+  await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+}
+
+async function exportAll(folder: string): Promise<void> {
+  const document = await vscode.workspace.openTextDocument(path.join(folder, "other.adoc"));
+  await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+  assert.strictEqual(
+    expand("${relativeFileDirname}/${fileBasenameNoExtension}${unknown}", document.uri),
+    "./other${unknown}",
+  );
+  const settings = vscode.workspace.getConfiguration("asciidocrs");
+  const { Global } = vscode.ConfigurationTarget;
+  await settings.update("pdf.askOutputLocation", false, Global);
+  await settings.update("pdf.outputPath", "out/${fileBasenameNoExtension}-1.pdf", Global);
+  const written = {
+    exportHtml: ["other.html", "<!DOCTYPE html>"],
+    exportDocbook: ["other.xml", "<?xml"],
+    exportPdf: [path.join("out", "other-1.pdf"), "%PDF"],
+  };
+  try {
+    for (const [command, [file, start]] of Object.entries(written)) {
+      const output = await vscode.commands.executeCommand(`asciidocrs.${command}`);
+      assert.strictEqual(output, path.join(folder, file));
+      assert.ok(fs.readFileSync(path.join(folder, file), "utf8").startsWith(start), file);
+    }
+  } finally {
+    await settings.update("pdf.askOutputLocation", undefined, Global);
+    await settings.update("pdf.outputPath", undefined, Global);
+    for (const [file] of Object.values(written)) {
+      fs.rmSync(path.join(folder, file), { force: true });
+    }
+    fs.rmSync(path.join(folder, "out"), { recursive: true, force: true });
+  }
 }

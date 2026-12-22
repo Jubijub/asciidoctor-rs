@@ -1,3 +1,4 @@
 {
-  "asciidocrs.server.path": "${workspaceFolder}/../../../target/debug/asciidocrs-lsp"
+  "asciidocrs.server.path": "${workspaceFolder}/../../../target/debug/asciidocrs-lsp",
+  "asciidoc.preview.fontSize": 21
 }

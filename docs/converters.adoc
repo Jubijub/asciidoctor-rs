@@ -259,12 +259,8 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   documentation of each tool, shell completions (bash, zsh, fish) for the command lines,
   man pages written in AsciiDoc (the `manpage` backend: done, section "Man pages"; DocBook 5
   done, section "DocBook 5"; EPUB 3 not started), crates.io metadata, a published VS Code extension.
-. The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): what it
-  has that ours doesn't yet: scroll sync and a locked preview, preview style settings
-  (stylesheet, editor style, font), export to PDF, HTML and DocBook, completion (attribute
-  names, cross references, include paths), document links, folding, image paste and drop,
-  snippets, bold/italic/monospace toggles, a cheat sheet, Antora support, Kroki and Mermaid
-  diagrams, Asciidoctor.js extensions.
+. The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): done
+  (2026-12-22), section "The language server"; what isn't carried over is listed there.
 . A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:`: done, AD118.
 . On the user's own documents (`arch-config.wiki`, `arch-config`, 2026-12-20): HTML the same
   as Ruby's in 16 of 18 (the 2 others are overlapping spans, where Ruby's HTML is broken);
@@ -927,39 +923,53 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
 * Go to definition: from a cross reference to the element with its id, title or reference
   text (with the ids Asciidoctor generates), in the document or in the one it names
   (`other.adoc#id`); from an `include::` line to the file.
-* Completion: attribute names after `{` (those the document sets, and the built-in ones),
+* Completion: attribute entries after `:`, attribute names after `{` (those the document
+  sets, and the built-in ones),
   ids with their titles after `<<` and `xref:`, files and folders after `include::`,
-  `image::` and `image:` (images in `imagesdir`). Document links: the files of includes and
-  images, the documents cross references name. Folding: sections, delimited blocks, runs of
-  comment lines.
-* `asciidoc/render` marks each block's first element with its source line (`data-line`,
-  `html5::convert_for_preview`; none for the blocks of included files), for scroll sync.
-  `asciidoc/export` converts the document to `<name>.html` (with its stylesheet as the CLI
-  copies it) or `<name>.pdf` next to it, in the `unsafe` mode as the command lines.
-* `tests/lsp.rs` drives the binary as an editor does (initialize, open, change, formatting,
-  code actions, outline, definition, shutdown).
-* `asciidoc/render` (for previews): the whole HTML document asciidoctor-rs gives, in the
-  `safe` mode, from the document's directory.
-* `editors/vscode`: an extension that stands on its own (decided 2026-12-20: no need of the
-  Asciidoctor extension). The `asciidoc` language (`.adoc`, `.asciidoc`, `.asc`, `.ad`),
-  the TextMate grammar and language configuration of the Asciidoctor extension 4.3.0 (MIT,
-  `syntaxes/NOTICE`), a TypeScript client (`vscode-languageclient`) starting
-  `asciidocrs.server.path` (`asciidocrs-lsp` on `PATH` by default), a preview (`preview.ts`:
-  a webview of `asciidoc/render`'s HTML following the active AsciiDoc editor, updated 250
-  ms after a change, with a content security policy, a `<base>` at the document's folder
-  for images, `#` links scrolled to, other links opened outside, the scroll position kept).
-  The preview scrolls with the editor and the editor with it (settings
-  `preview.scrollPreviewWithEditor`, `preview.scrollEditorWithPreview`: between the blocks'
-  `data-line`, interpolated), a double click opens the editor at the block; a locked
-  preview stays on its document; `preview.useEditorStyle` gives it the editor theme's
-  colours, `preview.styles` adds stylesheets. Commands: export to HTML and PDF (through
-  `asciidoc/export`), toggle bold, italic, monospace (`Cmd+B`, `Cmd+I`). Snippets
-  (`snippets/asciidoc.json`). Dropping image files inserts their macros; pasting an image
-  saves it in `pasteImage.folder` (`images`) and inserts its macro.
-  `npm test` runs `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`):
-  diagnostics, formatting, the outline, the grammar, the preview, completion, folding and the
-  bold toggle.
-* Not yet: hover, rename of ids, incremental synchronization, semantic highlighting from
-  the parser, a published extension; of the Asciidoctor extension: export to DocBook, a
-  cheat sheet, Antora, Kroki and Mermaid diagrams, Asciidoctor.js extensions.
+  `image::` and `image:` (images in `imagesdir`), citation keys (`cite:`). Document links: the files of
+  includes and images, the documents cross references name. Hover: what an attribute or a
+  reference stands for. Symbols of the workspace: its sections. Folding: sections, delimited
+  blocks, runs of comment lines.
+* `.asciidoctorconfig` and `.asciidoctorconfig.adoc` files, from the root of the workspace
+  down to the document, set attributes for the diagnostics and the conversions. Antora
+  (`antora.rs`, when the client turns it on): the components of the workspace (`antora.yml`,
+  `modules/`), and those of an Antora Atlas site manifest; resource ids in references,
+  includes and images, for the conversions, the links and the completion.
+* `asciidoc/render` (for previews): the whole HTML document, each block's first element with
+  its source line (`data-line`, from 0; none for the blocks of included files), and what the
+  client has to know of it. `[mermaid]` and `[plantuml]` blocks are images holding their
+  source, for a script to draw (`diagrams.rs`); with Kroki, images of its server.
+  `asciidoc/export` writes HTML, PDF, DocBook 5 or a man page. `asciidoc/images`: where the
+  images of a document go. All in the `unsafe` mode, as the command lines.
+* `tests/lsp.rs` drives the binary as an editor does.
 
+==== The extension
+
+It stands in for the Asciidoctor extension (`../asciidoctor-vscode`, 4.3), whose settings,
+commands, menus and keys it has under `asciidocrs.*`; a setting that isn't set takes the value
+of its `asciidoc.*` namesake (`settings.ts`), and the `asciidoc.*` commands are aliases when
+that extension isn't installed. The grammar, the stylesheets, the cheat sheet and most
+translations are from it (MIT, `THIRD-PARTY-NOTICES`).
+
+* The previews (`preview.ts`: which document each shows, and when it renders; `page.ts`: the
+  page around the HTML; `media/preview.js`: the script in it). What Asciidoctor loads from
+  the web is replaced with local copies (`tasks/copy-assets.mjs`, not in git): Font Awesome,
+  highlight.js 11, and MathJax 4 with a configuration equivalent to that for MathJax 2.
+* An edit doesn't load the page again, unless what surrounds the document changes, the
+  document has scripts, or its equations are numbered: the script compares the new HTML with
+  the source of each element (not with the page, which formulas, diagrams and highlighting
+  have changed) and replaces the blocks that differ. An image or a diagram stays until its
+  new version is ready; if it can't be drawn, the old one stays, dimmed.
+* The content security policy lets the scripts of the extension run (a nonce), and those the
+  documents load over `https:` only in a trusted workspace. The levels are those of
+  VS Code's Markdown preview. In a workspace that isn't trusted, its settings can't name
+  commands or a Kroki server.
+* PDF: asciidocrs-pdf through the server by default; `asciidoctor-pdf` and `wkhtmltopdf` as
+  programs, run without a shell.
+* `npm test` runs `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`), and
+  looks into the previews through its debugging port (`webview.ts`).
+* Not carried over: extensions of Asciidoctor.js and templates (they need Asciidoctor.js),
+  VS Code for the Web (it would need the server in WebAssembly), the installation of
+  asciidoctor-pdf with Bundler, the deprecated settings and *Paste Image* command.
+* Not yet: rename of ids, incremental synchronization, semantic highlighting from the
+  parser, a published extension.

@@ -267,3 +267,22 @@ pub fn export(text: &str, context: &Context, params: &Value) -> Result<PathBuf, 
     }
     Ok(out)
 }
+
+/// The `imagesdir` at a place of the document, and the directory where its images are: that
+/// of its module for an Antora document; none when `imagesdir` is a URL.
+pub fn images(text: &str, context: &Context, offset: usize) -> Value {
+    if let Some((resource, catalog)) = &context.resource
+        && let Some(path) = &context.path
+        && let Some(component) = catalog.component_of(path)
+    {
+        let module = component.root.join("modules").join(&resource.module);
+        return json!({ "imagesdir": "", "directory": module.join("images"), "antora": true });
+    }
+    let attributes = context.read(text).attributes(offset);
+    let imagesdir = attributes.get("imagesdir").unwrap_or_default();
+    let directory = context
+        .dir()
+        .filter(|_| !imagesdir.contains("://"))
+        .map(|dir| dir.join(imagesdir));
+    json!({ "imagesdir": imagesdir, "directory": directory, "antora": false })
+}

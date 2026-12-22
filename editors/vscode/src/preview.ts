@@ -1,304 +1,610 @@
-// The preview: the HTML asciidoctor-rs gives for the document (through the language server's
-// `asciidoc/render`), in a webview that follows the active AsciiDoc editor (unless locked),
-// updates as the document changes, and scrolls with the editor both ways (the blocks carry
-// their source line, `data-line`).
+// The previews: the HTML the language server gives for a document (`asciidoc/render`), in
+// webviews. One without a lock follows the active AsciiDoc editor; a locked one stays on its
+// document. `page.ts` makes the page of a webview, `media/preview.js` runs in it.
 
 import * as path from "path";
 import * as vscode from "vscode";
 import { LanguageClient } from "vscode-languageclient/node";
 
-/// The script of the preview: keeps the scroll position across updates, scrolls to the
-/// targets of `#` links (which the `<base>` would resolve elsewhere), has the extension open
-/// other links, scrolls to a source line when the editor scrolls, tells the editor the line
-/// at the top when the preview scrolls, and opens the editor at a line on a double click.
-const SCRIPT = `
-(function () {
-  const vscode = acquireVsCodeApi();
-  const state = vscode.getState() || {};
-  let quietUntil = 0;
-  function blocks() {
-    return Array.from(document.querySelectorAll("[data-line]")).map((element) => ({
-      element,
-      line: Number(element.getAttribute("data-line")),
-      top: element.getBoundingClientRect().top + window.scrollY,
-    })).sort((a, b) => a.line - b.line);
-  }
-  function scrollToLine(line) {
-    const all = blocks();
-    if (!all.length) return;
-    let before = all[0], after = null;
-    for (const block of all) {
-      if (block.line <= line) before = block; else { after = block; break; }
-    }
-    let y = before.top;
-    if (after && after.line > before.line) {
-      y += (after.top - before.top) * (line - before.line) / (after.line - before.line);
-    }
-    quietUntil = Date.now() + 300;
-    window.scrollTo(0, Math.max(0, y - 8));
-  }
-  function lineAt(y) {
-    const all = blocks();
-    let found = null;
-    for (const block of all) {
-      if (block.top <= y + 2) found = block; else break;
-    }
-    return found ? found.line : 0;
-  }
-  window.addEventListener("load", () => {
-    if (typeof state.scrollY === "number") window.scrollTo(0, state.scrollY);
-    else if (typeof state.line === "number") scrollToLine(state.line);
-  });
-  window.addEventListener("message", (event) => {
-    const message = event.data;
-    if (message && message.type === "scroll") {
-      state.line = message.line;
-      scrollToLine(message.line);
-    }
-  });
-  let pending = false;
-  window.addEventListener("scroll", () => {
-    if (pending) return;
-    pending = true;
-    requestAnimationFrame(() => {
-      pending = false;
-      state.scrollY = window.scrollY;
-      vscode.setState(state);
-      if (Date.now() > quietUntil) {
-        vscode.postMessage({ type: "revealLine", line: lineAt(window.scrollY) });
-      }
-    });
-  });
-  document.addEventListener("dblclick", (event) => {
-    const element = event.target.closest && event.target.closest("[data-line]");
-    if (element) vscode.postMessage({ type: "openLine", line: Number(element.getAttribute("data-line")) });
-  });
-  document.addEventListener("click", (event) => {
-    const link = event.target.closest && event.target.closest("a[href]");
-    if (!link) return;
-    const href = link.getAttribute("href");
-    if (href.startsWith("#")) {
-      event.preventDefault();
-      const target = document.getElementById(decodeURIComponent(href.slice(1)));
-      if (target) target.scrollIntoView();
-    } else if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
-      event.preventDefault();
-      vscode.postMessage({ type: "open", href });
-    }
-  });
-})();
-`;
+import { Page, Rendered, contributed, page } from "./page";
+import { Security } from "./security";
+import { changes, conversion, expand, folderOf, previewStyle, setting } from "./settings";
 
-/// The colours of the editor's theme for the preview (`asciidocrs.preview.useEditorStyle`).
-const EDITOR_STYLE = `
-body, #content, #header, #footnotes, #footer { background: var(--vscode-editor-background) !important; color: var(--vscode-editor-foreground) !important; }
-#footer { border-top: 1px solid var(--vscode-panel-border); }
-h1, h2, h3, h4, h5, h6, #toctitle, .sidebarblock > .content > .title, .title { color: var(--vscode-textLink-foreground) !important; }
-a, a:visited { color: var(--vscode-textLink-foreground) !important; }
-p, li, dd, dt, td, th, blockquote, .paragraph, .ulist, .olist { color: var(--vscode-editor-foreground) !important; }
-pre, code, .literalblock pre, .listingblock pre, .listingblock > .content > pre:not(.highlight) { background: var(--vscode-textCodeBlock-background) !important; color: var(--vscode-editor-foreground) !important; }
-.sidebarblock, .exampleblock > .content, table.tableblock, th.tableblock, td.tableblock { background: transparent !important; border-color: var(--vscode-panel-border) !important; }
-.admonitionblock td.content { border-color: var(--vscode-panel-border) !important; }
-kbd { background: var(--vscode-keybindingLabel-background) !important; color: var(--vscode-keybindingLabel-foreground) !important; border-color: var(--vscode-keybindingLabel-border) !important; }
-`;
+export const VIEW = "asciidocrs.preview";
 
-export class Preview implements vscode.Disposable {
-  private panel: vscode.WebviewPanel | undefined;
-  private document: vscode.TextDocument | undefined;
-  private locked = false;
-  private timer: NodeJS.Timeout | undefined;
-  /// Until when the editor's scrolling comes from the preview (not sent back).
-  private editorQuietUntil = 0;
+const isAsciidoc = (document: vscode.TextDocument) => document.languageId === "asciidoc";
+const same = (a: vscode.Uri, b: vscode.Uri) => a.toString() === b.toString();
+
+/// Whether the preview of a document scrolls with its editor.
+const follows = (document: vscode.Uri) =>
+  setting<boolean>("preview.scrollPreviewWithEditor", document);
+
+/// What the previews share.
+interface Shared {
+  client: () => LanguageClient | undefined;
+  extension: vscode.Uri;
+  security: Security;
+  rendered: (result: Rendered) => void;
+  /// The top lines of the documents, where their editors or previews were last.
+  lines: Map<string, number>;
+}
+
+/// The state a webview keeps, to restore it when VS Code restarts.
+interface State {
+  source?: string;
+  locked?: boolean;
+  line?: number;
+}
+
+type Message =
+  | { type: "revealLine"; line: number; atBottom?: boolean }
+  | { type: "didScroll"; line: number }
+  | { type: "openLine"; line: number }
+  | { type: "clickLink"; href: string }
+  | { type: "security" }
+  | { type: "styleErrors"; styles: string[] };
+
+class Preview {
   private readonly subscriptions: vscode.Disposable[] = [];
+  private timer: NodeJS.Timeout | undefined;
+  private lastRender = 0;
+  private rendering = false;
+  private again = false;
+  /// The last page given to the webview; none when the next one has to replace it.
+  private page: Page | undefined;
+  /// Whether updates were sent since: a webview made again shows the page without them.
+  private updated = false;
+  /// Whether a render waits for the preview to be visible.
+  private waiting = false;
+  /// Until when the scrolling of the editor comes from the preview.
+  private quietUntil = 0;
+  private fragment: string | undefined;
+  disposed = false;
 
-  constructor(private readonly client: () => LanguageClient | undefined) {
+  constructor(
+    readonly panel: vscode.WebviewPanel,
+    public resource: vscode.Uri,
+    public locked: boolean,
+    private readonly shared: Shared,
+  ) {
+    const icon = (name: string) => vscode.Uri.joinPath(shared.extension, "media", name);
+    panel.iconPath = { light: icon("preview-light.svg"), dark: icon("preview-dark.svg") };
+    this.retitle();
     this.subscriptions.push(
-      vscode.workspace.onDidChangeTextDocument((event) => {
-        if (event.document === this.document) {
-          this.schedule();
+      panel.webview.onDidReceiveMessage((message: Message & { source: string }) => {
+        // one of the document shown before
+        if (message.source === this.resource.toString()) {
+          void this.received(message);
         }
       }),
-      vscode.window.onDidChangeActiveTextEditor((editor) => {
-        if (
-          this.panel &&
-          !this.locked &&
-          editor &&
-          editor.document.languageId === "asciidoc" &&
-          editor.document !== this.document
-        ) {
-          this.document = editor.document;
-          this.schedule(0);
+      panel.onDidChangeViewState(() => {
+        if (!panel.visible) {
+          return;
         }
-      }),
-      vscode.window.onDidChangeTextEditorVisibleRanges((event) => {
-        if (
-          this.panel &&
-          event.textEditor.document === this.document &&
-          Date.now() > this.editorQuietUntil &&
-          setting<boolean>("preview.scrollPreviewWithEditor", true) &&
-          event.visibleRanges.length > 0
-        ) {
-          void this.panel.webview.postMessage({
-            type: "scroll",
-            line: event.visibleRanges[0].start.line,
-          });
-        }
-      }),
-      vscode.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration("asciidocrs.preview")) {
-          this.schedule(0);
+        if (this.updated && !panel.options.retainContextWhenHidden) {
+          this.refresh();
+        } else if (this.waiting) {
+          this.render();
         }
       }),
     );
   }
 
-  /// Shows the preview of a document, in the editor's column or beside it; a locked one
-  /// stays on that document.
-  show(document: vscode.TextDocument, beside: boolean, locked = false): void {
-    this.document = document;
-    this.locked = locked;
-    const column = beside ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active;
-    if (this.panel) {
-      this.panel.reveal(column, true);
-    } else {
-      this.panel = vscode.window.createWebviewPanel(
-        "asciidocrs.preview",
-        this.title(),
-        { viewColumn: column, preserveFocus: true },
-        {
-          enableScripts: true,
-          enableFindWidget: true,
-          retainContextWhenHidden: true,
-          localResourceRoots: this.roots(),
-        },
-      );
-      this.panel.onDidDispose(() => {
-        this.panel = undefined;
-      });
-      this.panel.webview.onDidReceiveMessage((message) => void this.received(message));
-    }
-    this.schedule(0);
+  private retitle(): void {
+    const name = path.basename(this.resource.path);
+    this.panel.title = this.locked
+      ? vscode.l10n.t("[Preview] {0}", name)
+      : vscode.l10n.t("Preview {0}", name);
   }
 
-  private async received(message: { type: string; href?: string; line?: number }): Promise<void> {
-    if (message.type === "open" && message.href) {
-      await vscode.env.openExternal(vscode.Uri.parse(message.href));
+  shows(document: vscode.Uri): boolean {
+    return same(document, this.resource);
+  }
+
+  toggleLock(): void {
+    this.locked = !this.locked;
+    this.retitle();
+    // the page keeps the lock in its state
+    this.refresh();
+  }
+
+  /// Shows another document, at a fragment of it.
+  open(resource: vscode.Uri, fragment?: string): void {
+    this.fragment = fragment;
+    if (!this.shows(resource)) {
+      this.resource = resource;
+      this.retitle();
+      this.refresh();
+    } else if (fragment) {
+      this.refresh();
+    }
+  }
+
+  /// Renders again, the whole page.
+  refresh(): void {
+    this.page = undefined;
+    this.render();
+  }
+
+  /// Renders after an edit: at once after a pause, else once the interval of the settings is
+  /// over.
+  edited(): void {
+    const interval = setting<number>("preview.refreshInterval", this.resource);
+    if (interval > 0 && !this.timer) {
+      const wait = Math.max(0, this.lastRender + interval - Date.now());
+      this.timer = setTimeout(() => this.render(), wait);
+    }
+  }
+
+  /// Renders now, or after the render under way, or when the preview is visible.
+  render(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (this.disposed) {
       return;
     }
-    if (!this.document || typeof message.line !== "number") {
+    if (!this.panel.visible) {
+      this.waiting = true;
       return;
     }
-    const line = Math.min(message.line, this.document.lineCount - 1);
-    const range = new vscode.Range(line, 0, line, 0);
-    if (message.type === "revealLine" && setting<boolean>("preview.scrollEditorWithPreview", true)) {
-      const editor = vscode.window.visibleTextEditors.find((e) => e.document === this.document);
-      if (editor) {
-        this.editorQuietUntil = Date.now() + 300;
-        editor.revealRange(range, vscode.TextEditorRevealType.AtTop);
+    if (this.rendering) {
+      this.again = true;
+      return;
+    }
+    this.waiting = false;
+    this.rendering = true;
+    void this.update().finally(() => {
+      this.rendering = false;
+      this.lastRender = Date.now();
+      if (this.again) {
+        this.again = false;
+        this.render();
       }
-    } else if (message.type === "openLine") {
-      const editor = await vscode.window.showTextDocument(this.document, {
-        viewColumn: vscode.window.visibleTextEditors.find((e) => e.document === this.document)
-          ?.viewColumn,
-      });
-      editor.selection = new vscode.Selection(range.start, range.start);
-      editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
-    }
-  }
-
-  private title(): string {
-    const name = this.document ? path.basename(this.document.fileName) : "AsciiDoc";
-    return `${this.locked ? "[Locked] " : ""}Preview ${name}`;
-  }
-
-  /// The folders the preview may load files from: the workspace's and the document's.
-  private roots(): vscode.Uri[] {
-    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri);
-    if (this.document && this.document.uri.scheme === "file") {
-      roots.push(vscode.Uri.file(path.dirname(this.document.uri.fsPath)));
-    }
-    return roots;
-  }
-
-  private schedule(delay = 250): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-    }
-    this.timer = setTimeout(() => void this.update(), delay);
+    });
   }
 
   private async update(): Promise<void> {
-    const client = this.client();
-    if (!this.panel || !this.document || !client) {
+    const client = this.shared.client();
+    const resource = this.resource;
+    if (!client) {
       return;
     }
-    const document = this.document;
-    let html: string;
+    const whole = this.page === undefined;
+    let next: Page;
     try {
-      const result = await client.sendRequest<{ html: string }>("asciidoc/render", {
-        textDocument: { uri: document.uri.toString() },
+      const document = await vscode.workspace.openTextDocument(resource);
+      const given = conversion(resource);
+      const style = previewStyle(resource, false);
+      const dark = [vscode.ColorThemeKind.Dark, vscode.ColorThemeKind.HighContrast].includes(
+        vscode.window.activeColorTheme.kind,
+      );
+      const attributes = { ...given.attributes };
+      if (!Object.keys(attributes).some((name) => /^!?relfilesuffix[@!]*$/.test(name))) {
+        attributes["relfilesuffix@"] = ".adoc";
+      }
+      attributes["vscode-theme"] = dark ? "dark" : "light";
+      // these stylesheets have the colours of the editor
+      if (dark && (style === "vscode" || style === "github")) {
+        attributes["shiki-theme@"] ??= "github-dark";
+      }
+      const result = await client.sendRequest<Rendered>("asciidoc/render", {
+        textDocument: { uri: resource.toString() },
+        ...given,
+        attributes,
+        stylesheet: false,
       });
-      html = result.html;
+      if (this.disposed || !this.shows(resource)) {
+        return;
+      }
+      this.panel.webview.options = this.options();
+      next = page(result, {
+        webview: this.panel.webview,
+        extension: this.shared.extension,
+        document,
+        security: this.shared.security,
+        style: previewStyle(resource, result.antora),
+        state: {
+          source: resource.toString(),
+          locked: this.locked,
+          line: this.shared.lines.get(resource.toString()),
+          fragment: this.fragment,
+        },
+      });
+      this.shared.rendered(result);
     } catch (error) {
-      html = `<p>The preview could not be rendered: ${String(error)}</p>`;
-    }
-    if (document !== this.document || !this.panel) {
+      if (this.disposed || !this.shows(resource)) {
+        return;
+      }
+      if (!whole) {
+        // the last version stays
+        console.error("AsciiDoc preview", error);
+        return;
+      }
+      const message = vscode.l10n.t("The preview could not be rendered: {0}", String(error));
+      const escaped = message.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      this.panel.webview.html = `<!DOCTYPE html><html><body><p>${escaped}</p></body></html>`;
       return;
     }
-    this.panel.title = this.title();
-    this.panel.webview.html = this.decorate(html, document);
+    const last = this.fragment ? undefined : this.page;
+    this.fragment = undefined;
+    if (last && !next.scripted && last.shell === next.shell) {
+      void this.panel.webview.postMessage({
+        type: "update",
+        source: resource.toString(),
+        html: next.body,
+        lineCount: next.lineCount,
+      });
+      this.updated = true;
+    } else {
+      this.panel.webview.html = next.html;
+      this.updated = false;
+    }
+    this.page = next;
   }
 
-  /// The HTML with what the webview needs: a security policy, a base for relative paths
-  /// (images), the style settings, the script.
-  private decorate(html: string, document: vscode.TextDocument): string {
-    const webview = this.panel!.webview;
-    const source = webview.cspSource;
-    const policy =
-      `default-src 'none'; img-src ${source} https: http: data:; media-src ${source} https:; ` +
-      `style-src ${source} 'unsafe-inline' https:; font-src ${source} https: data:; ` +
-      `script-src ${source} 'unsafe-inline' https:; frame-src https:; connect-src https:;`;
-    let base = "";
-    if (document.uri.scheme === "file") {
-      const dir = webview.asWebviewUri(vscode.Uri.file(path.dirname(document.uri.fsPath)));
-      base = `<base href="${dir.toString()}/">`;
-    }
-    let styles = "";
-    if (setting<boolean>("preview.useEditorStyle", false)) {
-      styles += `<style>${EDITOR_STYLE}</style>`;
-    }
-    for (const sheet of setting<string[]>("preview.styles", [])) {
-      styles += `<link rel="stylesheet" href="${this.stylesheet(sheet, document, webview)}">`;
-    }
-    const head =
-      `<meta http-equiv="Content-Security-Policy" content="${policy}">${base}` +
-      `<script>${SCRIPT}</script>`;
-    const withHead = html.includes("<head>")
-      ? html.replace("<head>", `<head>\n${head}`)
-      : `<!DOCTYPE html><html><head>${head}</head><body>${html}</body></html>`;
-    // the style settings after the document's own stylesheet
-    return styles ? withHead.replace("</head>", `${styles}\n</head>`) : withHead;
+  options(): vscode.WebviewOptions {
+    return webviewOptions(this.resource, this.shared.extension);
   }
 
-  /// A stylesheet of the settings: a URL, or a path (relative to the workspace folder).
-  private stylesheet(sheet: string, document: vscode.TextDocument, webview: vscode.Webview): string {
-    if (/^https?:\/\//.test(sheet)) {
-      return sheet;
+  private async received(message: Message): Promise<void> {
+    switch (message.type) {
+      case "didScroll":
+        this.shared.lines.set(this.resource.toString(), message.line);
+        break;
+      case "revealLine":
+        this.shared.lines.set(this.resource.toString(), message.line);
+        this.quietUntil = Date.now() + 250;
+        for (const editor of this.editors()) {
+          const line = Math.min(Math.floor(message.line), editor.document.lineCount - 1);
+          const text = editor.document.lineAt(line).text;
+          const at = Math.floor((message.line - line) * text.length);
+          editor.revealRange(
+            new vscode.Range(line, at, line + 1, 0),
+            message.atBottom
+              ? vscode.TextEditorRevealType.Default
+              : vscode.TextEditorRevealType.AtTop,
+          );
+        }
+        break;
+      case "openLine":
+        await openAt(this.resource, message.line, this.editors()[0]?.viewColumn);
+        break;
+      case "clickLink":
+        await this.follow(message.href);
+        break;
+      case "security":
+        await vscode.commands.executeCommand("asciidocrs.showPreviewSecuritySelector");
+        break;
+      case "styleErrors":
+        void vscode.window.showWarningMessage(
+          vscode.l10n.t("Could not load the styles of the preview: {0}", message.styles.join(", ")),
+        );
+        break;
     }
-    const folder =
-      vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ??
-      path.dirname(document.uri.fsPath);
-    return webview.asWebviewUri(vscode.Uri.file(path.resolve(folder, sheet))).toString();
+  }
+
+  private editors(): vscode.TextEditor[] {
+    return vscode.window.visibleTextEditors.filter((e) => this.shows(e.document.uri));
+  }
+
+  /// Opens the file a link leads to: an AsciiDoc one in the preview, unless the settings say
+  /// otherwise.
+  private async follow(href: string): Promise<void> {
+    const [target, fragment] = href.split("#").map(decode);
+    const local = target.startsWith("file://") ? vscode.Uri.parse(target).fsPath : target;
+    const file = path.resolve(path.dirname(this.resource.fsPath), local);
+    const inPreview =
+      setting<string>("preview.openLinksToAsciidocFiles", this.resource) === "inPreview";
+    for (const candidate of path.extname(file) ? [file] : [file, `${file}.adoc`]) {
+      const uri = this.resource.with({ path: vscode.Uri.file(candidate).path });
+      const document = await vscode.workspace.openTextDocument(uri).then(
+        (d) => d,
+        () => undefined,
+      );
+      if (document && isAsciidoc(document)) {
+        if (inPreview) {
+          this.open(uri, fragment);
+        } else {
+          await openAt(uri, await this.lineOf(uri, fragment));
+        }
+        return;
+      }
+    }
+    await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file));
+  }
+
+  /// The line of a fragment: that of the block with this ID in the HTML of the document, or
+  /// `L12`.
+  private async lineOf(uri: vscode.Uri, fragment?: string): Promise<number> {
+    if (!fragment) {
+      return 0;
+    }
+    const result = await this.shared
+      .client()
+      ?.sendRequest<Rendered>("asciidoc/render", {
+        textDocument: { uri: uri.toString() },
+        ...conversion(uri),
+        stylesheet: false,
+      })
+      .catch(() => undefined);
+    const at = result?.html.indexOf(` id="${fragment}"`) ?? -1;
+    if (result && at >= 0) {
+      const tagEnd = result.html.indexOf(">", at);
+      const lines = [...result.html.slice(0, tagEnd).matchAll(/ data-line="(\d+)"/g)];
+      return Number(lines.at(-1)?.[1] ?? 0);
+    }
+    return Math.max(0, Number(/^L(\d+)$/i.exec(fragment)?.[1] ?? 1) - 1);
+  }
+
+  /// The editor of the document scrolled.
+  scrolled(line: number): void {
+    if (Date.now() > this.quietUntil && follows(this.resource)) {
+      this.post({ type: "scroll", line });
+    }
+  }
+
+  selected(line: number): void {
+    this.post({ type: "select", line });
+  }
+
+  private post(message: object): void {
+    if (!this.disposed) {
+      void this.panel.webview.postMessage({ ...message, source: this.resource.toString() });
+    }
   }
 
   dispose(): void {
-    this.panel?.dispose();
-    for (const subscription of this.subscriptions) {
-      subscription.dispose();
-    }
+    this.disposed = true;
+    clearTimeout(this.timer);
+    this.subscriptions.forEach((s) => s.dispose());
   }
 }
 
-function setting<T>(name: string, fallback: T): T {
-  return vscode.workspace.getConfiguration("asciidocrs").get<T>(name, fallback);
+function decode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+async function openAt(uri: vscode.Uri, line: number, column?: vscode.ViewColumn): Promise<void> {
+  const document = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(document, { viewColumn: column });
+  const at = Math.max(0, Math.min(Math.floor(line), document.lineCount - 1));
+  const range = new vscode.Range(at, 0, at, 0);
+  editor.selection = new vscode.Selection(range.start, range.start);
+  editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+}
+
+/// Scripts run, and the page loads the files of the extension, of the workspace, of the
+/// document's folder, and the stylesheets of the settings.
+function webviewOptions(resource: vscode.Uri, extension: vscode.Uri): vscode.WebviewOptions {
+  const roots = [vscode.Uri.joinPath(extension, "media"), ...contributed().roots];
+  roots.push(...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri));
+  roots.push(vscode.Uri.joinPath(resource, ".."));
+  const styles = [
+    setting<string>("preview.style", resource),
+    ...(setting<string[]>("preview.additionalStyles", resource) ?? []),
+  ];
+  for (const style of styles) {
+    if (style && !/^(https?|file):/i.test(style)) {
+      const file = path.resolve(folderOf(resource), expand(style, resource));
+      roots.push(vscode.Uri.file(path.dirname(file)));
+    }
+  }
+  return { enableScripts: true, localResourceRoots: roots };
+}
+
+export class Previews implements vscode.Disposable, vscode.WebviewPanelSerializer {
+  private readonly all: Preview[] = [];
+  private active: Preview | undefined;
+  private readonly subscriptions: vscode.Disposable[] = [];
+  private readonly shared: Shared;
+
+  constructor(
+    client: () => LanguageClient | undefined,
+    context: vscode.ExtensionContext,
+    readonly security: Security,
+  ) {
+    const hint = new KrokiHint(context.globalState);
+    this.shared = {
+      client,
+      extension: context.extensionUri,
+      security,
+      rendered: (result) => hint.offer(result),
+      lines: new Map(),
+    };
+    this.subscriptions.push(
+      vscode.window.registerWebviewPanelSerializer(VIEW, this),
+      vscode.workspace.onDidChangeTextDocument((event) => {
+        if (event.contentChanges.length > 0) {
+          this.of(event.document.uri).forEach((p) => p.edited());
+        }
+      }),
+      // a save also changes what other documents include
+      vscode.workspace.onDidSaveTextDocument(() => this.all.forEach((p) => p.render())),
+      vscode.window.onDidChangeActiveTextEditor((editor) => {
+        if (editor && isAsciidoc(editor.document)) {
+          this.all.filter((p) => !p.locked).forEach((p) => p.open(editor.document.uri));
+        }
+      }),
+      vscode.window.onDidChangeTextEditorVisibleRanges(({ textEditor, visibleRanges }) => {
+        if (isAsciidoc(textEditor.document) && visibleRanges.length > 0) {
+          const line = topLine(textEditor);
+          if (follows(textEditor.document.uri)) {
+            this.shared.lines.set(textEditor.document.uri.toString(), line);
+          }
+          this.of(textEditor.document.uri).forEach((p) => p.scrolled(line));
+        }
+      }),
+      vscode.window.onDidChangeTextEditorSelection(({ textEditor, selections }) => {
+        this.of(textEditor.document.uri).forEach((p) => p.selected(selections[0].active.line));
+      }),
+      vscode.window.onDidChangeActiveColorTheme(() => this.refresh()),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        const editor = ["editor.scrollBeyondLastLine", "editor.wordWrap"];
+        if (
+          ["preview", "extensions", "useWorkspaceRootAsBaseDirectory"].some((name) =>
+            changes(event, name),
+          ) ||
+          editor.some((name) => event.affectsConfiguration(name))
+        ) {
+          this.refresh();
+        }
+      }),
+      vscode.workspace.onDidGrantWorkspaceTrust(() => this.refresh()),
+    );
+  }
+
+  private of(document: vscode.Uri): Preview[] {
+    return this.all.filter((p) => p.shows(document));
+  }
+
+  /// The document of the active preview.
+  get document(): vscode.Uri | undefined {
+    return this.active?.resource;
+  }
+
+  /// Shows the preview of a document in a column: the one there already, if it fits.
+  show(resource: vscode.Uri, column: vscode.ViewColumn, locked: boolean): void {
+    const editor = vscode.window.visibleTextEditors.find((e) => same(e.document.uri, resource));
+    if (editor && follows(resource)) {
+      this.shared.lines.set(resource.toString(), topLine(editor));
+    }
+    // beside the active editor: any other column will do
+    const now = vscode.window.tabGroups.activeTabGroup.viewColumn;
+    const there = this.all.find(
+      (p) =>
+        p.locked === locked &&
+        (!locked || p.shows(resource)) &&
+        (column === vscode.ViewColumn.Beside
+          ? p.panel.viewColumn !== now
+          : p.panel.viewColumn === now),
+    );
+    if (there) {
+      there.panel.reveal(undefined, column === vscode.ViewColumn.Beside);
+      there.open(resource);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      VIEW,
+      "",
+      { viewColumn: column, preserveFocus: column === vscode.ViewColumn.Beside },
+      {
+        enableFindWidget: true,
+        retainContextWhenHidden: setting<boolean>("preview.preservePreviewWhenHidden", resource),
+        ...webviewOptions(resource, this.shared.extension),
+      },
+    );
+    this.add(new Preview(panel, resource, locked, this.shared));
+  }
+
+  /// A preview of the last session.
+  async deserializeWebviewPanel(panel: vscode.WebviewPanel, state?: State): Promise<void> {
+    if (!state?.source) {
+      panel.dispose();
+      return;
+    }
+    if (typeof state.line === "number") {
+      this.shared.lines.set(state.source, state.line);
+    }
+    const resource = vscode.Uri.parse(state.source);
+    this.add(new Preview(panel, resource, state.locked === true, this.shared));
+  }
+
+  private add(preview: Preview): void {
+    this.all.push(preview);
+    const { panel } = preview;
+    panel.onDidDispose(() => {
+      preview.dispose();
+      this.all.splice(this.all.indexOf(preview), 1);
+      if (this.active === preview) {
+        this.focus(undefined);
+      }
+    });
+    panel.onDidChangeViewState(() => {
+      if (panel.active) {
+        this.focus(preview);
+      } else if (this.active === preview) {
+        this.focus(undefined);
+      }
+    });
+    if (panel.active) {
+      this.focus(preview);
+    }
+    preview.render();
+  }
+
+  private focus(preview: Preview | undefined): void {
+    this.active = preview;
+    void vscode.commands.executeCommand("setContext", "asciidocrs.previewFocus", !!preview);
+  }
+
+  /// The language server started, or changed what it knows.
+  refresh(): void {
+    this.all.forEach((p) => p.refresh());
+  }
+
+  toggleLock(): void {
+    this.active?.toggleLock();
+  }
+
+  async showSource(): Promise<void> {
+    const preview = this.active;
+    if (!preview) {
+      return;
+    }
+    const uri = preview.resource;
+    const editor = vscode.window.visibleTextEditors.find((e) => same(e.document.uri, uri));
+    if (editor) {
+      await vscode.window.showTextDocument(editor.document, { viewColumn: editor.viewColumn });
+    } else {
+      await openAt(uri, this.shared.lines.get(uri.toString()) ?? 0);
+    }
+  }
+
+  dispose(): void {
+    this.subscriptions.forEach((s) => s.dispose());
+    [...this.all].forEach((p) => p.panel.dispose());
+  }
+}
+
+/// The line at the top of an editor, and how far in it (a wrapped one).
+function topLine(editor: vscode.TextEditor): number {
+  const start = editor.visibleRanges[0]?.start;
+  if (!start) {
+    return 0;
+  }
+  const { text } = editor.document.lineAt(start.line);
+  return start.line + (text.length ? start.character / (text.length + 1) : 0);
+}
+
+/// Tells, once ever, that Kroki can draw the diagrams of a document. It sends them to a
+/// server: only the user turns it on.
+class KrokiHint {
+  private static readonly KEY = "krokiHintShown";
+  private shown = false;
+
+  constructor(private readonly state: vscode.Memento) {}
+
+  offer(result: Rendered): void {
+    if (!result.needsKroki || this.shown || this.state.get(KrokiHint.KEY)) {
+      return;
+    }
+    this.shown = true;
+    void this.state.update(KrokiHint.KEY, true);
+    const enable = vscode.l10n.t("Enable Kroki");
+    const message = vscode.l10n.t(
+      "This document contains diagrams that Kroki, a server, can render in the preview. Kroki is currently disabled.",
+    );
+    void vscode.window.showInformationMessage(message, enable).then(async (answer) => {
+      if (answer === enable) {
+        // the previews follow the settings
+        await vscode.workspace
+          .getConfiguration("asciidocrs")
+          .update("extensions.enableKroki", true, vscode.ConfigurationTarget.Global);
+      }
+    });
+  }
 }

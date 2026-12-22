@@ -1,0 +1,492 @@
+/*
+ * AsciiDoc preview — editor theme enhancements
+ *
+ * Loaded on top of `asciidoctor-editor.css` to give the preview a cleaner,
+ * more modern look that integrates with the active VS Code color theme.
+ * Everything here is derived from `--vscode-*` theme variables (with safe
+ * fallbacks), so it adapts to light, dark and high-contrast themes.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --adoc-fg: var(
+    --vscode-editor-foreground,
+    var(--vscode-foreground, currentColor)
+  );
+  --adoc-muted: var(
+    --vscode-descriptionForeground,
+    color-mix(in srgb, var(--adoc-fg) 62%, transparent)
+  );
+  --adoc-border: var(
+    --vscode-widget-border,
+    var(
+      --vscode-panel-border,
+      color-mix(in srgb, var(--adoc-fg) 22%, transparent)
+    )
+  );
+  --adoc-link: var(--vscode-textLink-foreground, #3794ff);
+  --adoc-link-active: var(--vscode-textLink-activeForeground, var(--adoc-link));
+  --adoc-code-bg: var(
+    --vscode-textCodeBlock-background,
+    color-mix(in srgb, var(--adoc-fg) 7%, transparent)
+  );
+
+  /* Translucent fg overlays — work over any theme background. */
+  --adoc-surface-1: color-mix(in srgb, var(--adoc-fg) 4%, transparent);
+  --adoc-surface-2: color-mix(in srgb, var(--adoc-fg) 7%, transparent);
+
+  --adoc-radius: 6px;
+
+  /* Admonition accents, mapped to the theme's chart palette. */
+  --adoc-note: var(--vscode-charts-blue, #4daafc);
+  --adoc-tip: var(--vscode-charts-green, #4bb543);
+  --adoc-important: var(--vscode-charts-purple, #b180d7);
+  --adoc-warning: var(--vscode-charts-yellow, #d9a400);
+  --adoc-caution: var(--vscode-charts-orange, #d18616);
+}
+
+/* Give the preview a solid, theme-matched background. The editor stylesheet
+ * leaves the body transparent and relies on the webview backdrop, but in some
+ * hosts (notably VS Code for the Web) that backdrop shows through as black even
+ * under a light theme. Anchor it to the editor background, falling back to white
+ * so a light theme never renders on black. */
+body {
+  background-color: var(--vscode-editor-background, #fff);
+}
+
+/* ----------------------------------------------------------------------
+ * Typography & rhythm
+ * -------------------------------------------------------------------- */
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+#toctitle,
+.sidebarblock > .content > .title {
+  font-family: var(--asciidoc-font-family, serif), serif;
+  font-weight: 600;
+  color: var(--adoc-fg);
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+h1 {
+  letter-spacing: -0.02em;
+}
+
+/* Give the top-level structural headings a quiet underline for hierarchy. */
+.sect1 > h2,
+h1.sect0 {
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--adoc-border);
+}
+
+a {
+  color: var(--adoc-link);
+  text-decoration: none;
+}
+
+a:hover,
+a:focus {
+  color: var(--adoc-link-active);
+  text-decoration: underline;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--adoc-border);
+}
+
+/* Muted captions/metadata. */
+.title,
+caption.title,
+figcaption,
+#footer-text,
+.colist > table td:last-child {
+  color: var(--adoc-muted);
+}
+
+#header .details {
+  color: var(--adoc-muted);
+  border-bottom: 1px solid var(--adoc-border);
+  padding-bottom: 0.6em;
+}
+
+/* ----------------------------------------------------------------------
+ * Inline code & code blocks
+ * -------------------------------------------------------------------- */
+
+/* Text color intentionally isn't `--vscode-textPreformat-foreground`: that
+ * token is calibrated by theme authors against `textPreformat.background`
+ * (a translucent overlay), not against the opaque `--adoc-code-bg` used
+ * here — pairing the two can leave inline code unreadable in some themes
+ * (#1190). `--adoc-fg` matches what VS Code's own Markdown preview does. */
+:not(pre):not([class^="L"]) > code {
+  background: var(--adoc-code-bg);
+  color: var(--adoc-fg);
+  border: 1px solid color-mix(in srgb, var(--adoc-fg) 10%, transparent);
+  padding: 0.12em 0.4em;
+}
+
+.listingblock > .content,
+.literalblock > .content {
+  position: relative;
+}
+
+.listingblock > .content > pre,
+.literalblock > .content > pre {
+  background: var(--adoc-code-bg);
+  border: 1px solid var(--adoc-border);
+  border-radius: var(--adoc-radius);
+  padding: 0.85em 1em;
+  overflow: auto;
+}
+
+/* Let the (theme-aware) highlight.js tokens sit on the unified code surface. */
+.listingblock pre.highlight > code.hljs,
+.listingblock pre > code.hljs {
+  background: transparent;
+  padding: 0;
+}
+
+/* Callout numbers — a vivid badge that stays legible on the dark code
+   block background (the muted badge color blends into it) as well as on the
+   page. A thin halo separates it from whatever sits behind it. */
+.conum[data-value] {
+  background: var(--vscode-button-background, var(--adoc-link));
+  color: var(--vscode-button-foreground, #fff) !important;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px
+    color-mix(in srgb, var(--vscode-button-foreground, #fff) 35%, transparent);
+}
+
+/* ----------------------------------------------------------------------
+ * Admonitions (NOTE / TIP / IMPORTANT / WARNING / CAUTION)
+ * -------------------------------------------------------------------- */
+
+.admonitionblock > table {
+  background: color-mix(
+    in srgb,
+    var(--adoc-accent, var(--adoc-fg)) 8%,
+    transparent
+  );
+  /* Same tint as the (translucent) background, but composited over the page so a
+   * nested table's marker gap matches: 8% accent over transparent rendered on the
+   * page equals 8% accent over the page. */
+  --adoc-marker-gap: color-mix(
+    in srgb,
+    var(--adoc-accent, var(--adoc-fg)) 8%,
+    var(--vscode-editor-background, #fff)
+  );
+  border-left: 3px solid var(--adoc-accent, var(--adoc-border));
+  border-radius: 0 var(--adoc-radius) var(--adoc-radius) 0;
+}
+
+.admonitionblock > table td.icon {
+  width: 56px;
+  padding-left: 0.4em;
+}
+
+.admonitionblock > table td.content {
+  border-left: 0;
+  padding: 0.55em 1.15em;
+}
+
+.admonitionblock.note {
+  --adoc-accent: var(--adoc-note);
+}
+.admonitionblock.tip {
+  --adoc-accent: var(--adoc-tip);
+}
+.admonitionblock.important {
+  --adoc-accent: var(--adoc-important);
+}
+.admonitionblock.warning {
+  --adoc-accent: var(--adoc-warning);
+}
+.admonitionblock.caution {
+  --adoc-accent: var(--adoc-caution);
+}
+
+/* Font-based icons (`:icons: font`) and the text label fallback. */
+.admonitionblock td.icon [class^="fa icon-"] {
+  font-size: 1.9em;
+  text-shadow: none;
+}
+
+.admonitionblock td.icon [class^="fa icon-"]::before {
+  color: var(--adoc-accent, var(--adoc-muted)) !important;
+  text-shadow: none !important;
+}
+
+.admonitionblock td.icon .title {
+  color: var(--adoc-accent, var(--adoc-muted));
+  font-weight: 600;
+}
+
+/* ----------------------------------------------------------------------
+ * Tables
+ * -------------------------------------------------------------------- */
+
+table.tableblock,
+th.tableblock,
+td.tableblock {
+  border-color: var(--adoc-border);
+}
+
+/* Tables keep square corners on purpose: rounding a `border-collapse: collapse`
+ * table needs `overflow: hidden`, which the webview does not clip cleanly around
+ * header backgrounds and merged cells, and it hides the collapsed outer border.
+ * The frame and the precise internal borders (rowspan/colspan, see #609) come
+ * from the merged-border model in `asciidoctor-editor.css`. */
+
+table.tableblock > thead > tr > th,
+table.tableblock > tfoot > tr > th,
+table.tableblock > tfoot > tr > td {
+  background: var(--adoc-surface-2);
+  font-weight: 600;
+}
+
+table.tableblock > thead > tr > th {
+  border-bottom: 2px solid var(--adoc-border);
+}
+
+/* Zebra striping for readability (re-enables the disabled default). */
+table.tableblock > tbody > tr:nth-of-type(even) {
+  background: var(--adoc-surface-1);
+}
+
+table.stripes-all > tbody > tr,
+table.stripes-odd > tbody > tr:nth-of-type(odd),
+table.stripes-even > tbody > tr:nth-of-type(even),
+table.stripes-hover > tbody > tr:hover {
+  background: var(--adoc-surface-2);
+}
+
+/* ----------------------------------------------------------------------
+ * Quotes, sidebars, examples, collapsible blocks
+ * -------------------------------------------------------------------- */
+
+.quoteblock,
+.verseblock {
+  display: block;
+  margin: 0 0 1.25em;
+  border-left: 3px solid var(--vscode-textBlockQuote-border, var(--adoc-link));
+  background: var(--vscode-textBlockQuote-background, var(--adoc-surface-1));
+  /* Colour of the editor-selection marker's gutter gap for a nested table. */
+  --adoc-marker-gap: var(
+    --vscode-textBlockQuote-background,
+    var(--adoc-surface-1)
+  );
+  border-radius: 0 var(--adoc-radius) var(--adoc-radius) 0;
+  padding: 0.75em 1.25em;
+}
+
+.quoteblock > .title {
+  margin-left: 0;
+}
+
+.quoteblock blockquote {
+  border: 0;
+}
+
+/* Drop the default hanging quotation mark for a cleaner left-bar quote. */
+.quoteblock blockquote::before {
+  content: none;
+}
+
+.quoteblock blockquote,
+.quoteblock p {
+  text-align: left;
+}
+
+.quoteblock > .attribution,
+.verseblock > .attribution {
+  color: var(--adoc-muted);
+}
+
+.sidebarblock {
+  background: var(--adoc-surface-2);
+  --adoc-marker-gap: var(--adoc-surface-2);
+  border: 1px solid var(--adoc-border);
+  border-radius: var(--adoc-radius);
+}
+
+.exampleblock > .content {
+  background: var(--adoc-surface-1);
+  --adoc-marker-gap: var(--adoc-surface-1);
+  border: 1px solid var(--adoc-border);
+  border-radius: var(--adoc-radius);
+}
+
+details {
+  border: 1px solid var(--adoc-border);
+  border-radius: var(--adoc-radius);
+  padding: 0.4em 1em;
+  background: var(--adoc-surface-1);
+  --adoc-marker-gap: var(--adoc-surface-1);
+}
+
+details > summary {
+  color: var(--adoc-link);
+  cursor: pointer;
+}
+
+/* ----------------------------------------------------------------------
+ * Table of contents & UI macros
+ * -------------------------------------------------------------------- */
+
+/* A body-placed TOC (the `toc::[]` macro, which can sit anywhere in the
+ * document) is boxed as a card so it reads as a self-contained block. A
+ * header-anchored TOC is instead bracketed by two rules (see the `#header …
+ * #toc` border-color rule below). */
+#content #toc {
+  border: 1px solid var(--adoc-border);
+  border-radius: var(--adoc-radius);
+  background: var(--adoc-surface-1);
+  padding: 0.75em 1.25em;
+}
+
+#toctitle {
+  margin-top: 0.25em;
+}
+
+#toc a {
+  color: var(--adoc-fg);
+}
+
+#toc a:hover {
+  color: var(--adoc-link-active);
+}
+
+/* Header / TOC structural separators. The base editor stylesheet draws them
+ * with `currentColor` — a harsh black (light theme) or white (dark) rule.
+ * Soften them to the subtle theme border, matching the treatment already
+ * applied to `#header .details` and the section-heading underlines. This also
+ * covers the `toc: left`/`right` sidebar (`#toc.toc2`), whose divider and
+ * collapsed bottom border were left at `currentColor`. */
+#header > h1:only-child,
+body.toc2 #header > h1:nth-last-child(2),
+#header > h1:first-child + #toc,
+#header #toc,
+#content > h1:first-child:not([class]) {
+  border-color: var(--adoc-border);
+}
+
+/* When a `toc: left`/`right` sidebar collapses below the title at narrow
+ * widths, the title's underline stacks against the TOC's own bottom border,
+ * leaving two rules a few lines apart. Drop the title's redundant one so the
+ * header and TOC read as a single banner with a single divider underneath. */
+@media screen and (max-width: 767.98px) {
+  body.toc2 #header > h1:only-child,
+  body.toc2 #header > h1:nth-last-child(2) {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+}
+
+kbd {
+  background: var(--vscode-keybindingLabel-background, var(--adoc-surface-2));
+  color: var(--vscode-keybindingLabel-foreground, var(--adoc-fg));
+  border: 1px solid var(--vscode-keybindingLabel-border, var(--adoc-border));
+  border-bottom-width: 2px;
+  border-radius: 4px;
+}
+
+/* ----------------------------------------------------------------------
+ * Built-in text-span roles (colors & color backgrounds)
+ *
+ * `asciidoctor-editor.css` ships these roles with the colors from the
+ * default Asciidoctor stylesheet, which are tuned for a white page. Against
+ * a dark editor theme the dark foreground colors (black, navy, blue, …) are
+ * unreadable, and the light color backgrounds keep the theme's (light)
+ * foreground, leaving text invisible. Re-derive them so they stay legible on
+ * any theme: foreground colors keep their semantic hue but switch to a
+ * brighter shade under a dark color-scheme (`light-dark()`), and the color
+ * backgrounds force a fixed, contrasting text color. The sizing/decoration
+ * roles (`.big`, `.small`, `.underline`, `.overline`, `.line-through`) are
+ * theme-independent and inherited as-is from `asciidoctor-editor.css`.
+ * -------------------------------------------------------------------- */
+
+.aqua {
+  color: light-dark(#00bfbf, #2ad4d4);
+}
+.black {
+  color: var(--adoc-fg);
+}
+.blue {
+  color: light-dark(#0000bf, #6ea8ff);
+}
+.fuchsia {
+  color: light-dark(#bf00bf, #e673e6);
+}
+.gray {
+  color: light-dark(#606060, #a6a6a6);
+}
+.green {
+  color: light-dark(#006000, #3aae3a);
+}
+.lime {
+  color: light-dark(#00bf00, #4fd44f);
+}
+.maroon {
+  color: light-dark(#600000, #d97a7a);
+}
+.navy {
+  color: light-dark(#000060, #8a97ff);
+}
+.olive {
+  color: light-dark(#606000, #b3b300);
+}
+.purple {
+  color: light-dark(#600060, #cf73cf);
+}
+.red {
+  color: light-dark(#bf0000, #ff6b6b);
+}
+.silver {
+  color: light-dark(#909090, #c2c2c2);
+}
+.teal {
+  color: light-dark(#006060, #3ab3b3);
+}
+.white {
+  color: light-dark(#bfbfbf, #e6e6e6);
+}
+.yellow {
+  color: light-dark(#bfbf00, #d4d400);
+}
+
+/* Color backgrounds stay the fixed colors from `asciidoctor-editor.css`;
+   only the text color is pinned so it reads on that (theme-independent) fill. */
+.aqua-background,
+.lime-background,
+.silver-background,
+.white-background,
+.yellow-background {
+  color: #000;
+}
+.black-background,
+.blue-background,
+.fuchsia-background,
+.gray-background,
+.green-background,
+.maroon-background,
+.navy-background,
+.olive-background,
+.purple-background,
+.red-background,
+.teal-background {
+  color: #fff;
+}
+
+/* Respect users who prefer reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+  }
+}

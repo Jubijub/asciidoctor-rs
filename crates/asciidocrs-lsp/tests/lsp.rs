@@ -249,6 +249,10 @@ fn completion_links_folding_preview_and_export() {
         "{links}"
     );
 
+    let place = client.request("asciidoc/images", at(11, 0));
+    assert_eq!(place["imagesdir"], "images");
+    assert_eq!(place["directory"], json!(dir.join("images")), "{place}");
+
     let folds = client.request(
         "textDocument/foldingRange",
         json!({ "textDocument": { "uri": uri } }),

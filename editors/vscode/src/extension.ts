@@ -1,118 +1,212 @@
-// The VS Code client of `asciidocrs-lsp`: it starts the server for AsciiDoc documents (files
-// and unsaved ones) and restarts it on demand or when its path changes.
-
-import * as vscode from "vscode";
-import {
-  LanguageClient,
-  LanguageClientOptions,
-  ServerOptions,
-} from "vscode-languageclient/node";
-
-import { ImageDrop, ImagePaste, exportDocument, toggleSpan } from "./editing";
-import { Preview } from "./preview";
-
-let client: LanguageClient | undefined;
+// The extension: it runs the language server (`asciidocrs-lsp`), which knows the documents,
+// and gives VS Code what is its own: the previews, the exports, the images dropped and
+// pasted, the marks toggled.
 
 import * as path from "path";
+import * as vscode from "vscode";
+import { LanguageClient, LanguageClientOptions, ServerOptions } from "vscode-languageclient/node";
 
-// The server's executable: `${workspaceFolder}` expanded, a relative path (one with a
-// separator) taken from the first workspace folder, a bare name looked for on PATH.
+import { Antora } from "./antora";
+import { Format, exportDocument } from "./export";
+import { toggleSpan } from "./format";
+import { COPY, Images, LINK, PASTED } from "./images";
+import { Previews } from "./preview";
+import { Security } from "./security";
+import { changes, conversion, expand, setting } from "./settings";
+
+const OFFICIAL = "asciidoctor.asciidoctor-vscode";
+
+let client: LanguageClient | undefined;
+let antora: Antora;
+let previews: Previews;
+
+/// The executable of the server: a relative path (one with a separator) starts from the first
+/// workspace folder, a bare name is looked for on PATH.
 function serverPath(): string {
-  let command = vscode.workspace
-    .getConfiguration("asciidocrs")
-    .get<string>("server.path", "asciidocrs-lsp");
+  const command = expand(setting<string>("server.path") || "asciidocrs-lsp");
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  if (folder) {
-    command = command.replace(/\$\{workspaceFolder\}/g, folder);
-    if (!path.isAbsolute(command) && /[\\/]/.test(command)) {
-      command = path.resolve(folder, command);
-    }
-  }
-  return command;
+  return folder && !path.isAbsolute(command) && /[\\/]/.test(command)
+    ? path.resolve(folder, command)
+    : command;
 }
 
-async function start(context: vscode.ExtensionContext): Promise<void> {
-  const command = serverPath();
-  const serverOptions: ServerOptions = {
-    run: { command },
-    debug: { command },
-  };
-  const clientOptions: LanguageClientOptions = {
-    documentSelector: [
-      { scheme: "file", language: "asciidoc" },
-      { scheme: "untitled", language: "asciidoc" },
-    ],
-    synchronize: {
-      // a change of the configuration lints the open documents again (on their next save)
-      fileEvents: vscode.workspace.createFileSystemWatcher("**/{asciidoc,.asciidoc}.toml"),
+/// The settings the server uses.
+function serverSettings(): object {
+  const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+  return {
+    attributes: conversion(folder ?? vscode.Uri.file(path.sep)).attributes,
+    diagnostics: setting<boolean>("debug.enableErrorDiagnostics", folder),
+    antora: {
+      enabled: antora.enabled,
+      siteManifest: expand(setting<string>("antora.siteManifestPath", folder) ?? "") || undefined,
     },
   };
-  client = new LanguageClient(
-    "asciidocrs",
-    "AsciiDoc (asciidocrs)",
-    serverOptions,
-    clientOptions,
-  );
+}
+
+/// Starts the server; the cheat sheet, a file of the extension, isn't linted.
+async function start(cheatSheet: vscode.Uri): Promise<void> {
+  const command = serverPath();
+  const options: ServerOptions = { run: { command }, debug: { command } };
+  const clientOptions: LanguageClientOptions = {
+    // not the old versions of a file, in a diff
+    documentSelector: ["file", "untitled"].map((scheme) => ({ scheme, language: "asciidoc" })),
+    initializationOptions: serverSettings(),
+    middleware: {
+      handleDiagnostics: (uri, diagnostics, next) =>
+        next(uri, uri.path === cheatSheet.path ? [] : diagnostics),
+    },
+    synchronize: {
+      // what the diagnostics and the references depend on
+      fileEvents: [
+        "**/{asciidoc,.asciidoc}.toml",
+        "**/.asciidoctorconfig*",
+        "**/antora.yml",
+        "**/modules/**",
+        "**/*.bib",
+      ].map((files) => vscode.workspace.createFileSystemWatcher(files)),
+    },
+  };
+  const starting = new LanguageClient("asciidocrs", "AsciiDoc (asciidocrs)", options, clientOptions);
   try {
-    await client.start();
+    await starting.start();
+    client = starting;
+    previews.refresh();
   } catch (error) {
-    client = undefined;
     void vscode.window.showErrorMessage(
-      `Cannot start the AsciiDoc language server (${command}): ${error}. ` +
-        "Install it (cargo install --path crates/asciidocrs-lsp) or set asciidocrs.server.path.",
+      vscode.l10n.t(
+        "Cannot start the AsciiDoc language server ({0}): {1}. Install it (cargo install --path crates/asciidocrs-lsp) or set asciidocrs.server.path.",
+        command,
+        String(error),
+      ),
     );
   }
 }
 
 async function stop(): Promise<void> {
-  if (client) {
-    await client.stop();
-    client = undefined;
+  const running = client;
+  client = undefined;
+  await running?.stop();
+}
+
+/// Tells the server the settings, and has the previews follow.
+async function configure(): Promise<void> {
+  await client?.sendNotification("workspace/didChangeConfiguration", {
+    settings: serverSettings(),
+  });
+  previews.refresh();
+}
+
+/// The document a command is for: that of the menu it comes from (the explorer, a tab), else
+/// that of the active editor, else that of the active preview.
+function target(argument: unknown): vscode.Uri | undefined {
+  if (argument instanceof vscode.Uri && argument.scheme !== "webview-panel") {
+    return argument;
   }
+  const editor = vscode.window.activeTextEditor;
+  if (previews.document) {
+    return previews.document;
+  }
+  return editor?.document.languageId === "asciidoc" ? editor.document.uri : undefined;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  const preview = new Preview(() => client);
-  const showPreview = (beside: boolean) => {
-    const editor = vscode.window.activeTextEditor;
-    if (editor && editor.document.languageId === "asciidoc") {
-      preview.show(editor.document, beside);
+  const security = new Security(context.globalState, context.workspaceState);
+  antora = new Antora(context.workspaceState, () => void configure());
+  previews = new Previews(() => client, context, security);
+  const cheatSheet = vscode.Uri.joinPath(context.extensionUri, "media", "cheatsheet.adoc");
+  const images = new Images(() => client);
+  const official = vscode.extensions.getExtension(OFFICIAL) !== undefined;
+
+  /// A command, also under its name in the Asciidoctor extension if that one isn't there, for
+  /// the keys and tasks that use it.
+  const command = (name: string, alias: string | undefined, run: (argument?: unknown) => unknown) => {
+    context.subscriptions.push(vscode.commands.registerCommand(`asciidocrs.${name}`, run));
+    if (alias && !official) {
+      context.subscriptions.push(vscode.commands.registerCommand(`asciidoc.${alias}`, run));
     }
   };
+  const show = (column: vscode.ViewColumn, locked: boolean) => (argument?: unknown) => {
+    const uri = target(argument);
+    if (uri) {
+      previews.show(uri, column, locked);
+    }
+  };
+  const convert = (format: Format) => async (argument?: unknown) => {
+    const uri = target(argument);
+    if (uri) {
+      return exportDocument(client, await vscode.workspace.openTextDocument(uri), format);
+    }
+  };
+
+  command("preview", "showPreview", show(vscode.ViewColumn.Active, false));
+  command("previewToSide", "showPreviewToSide", show(vscode.ViewColumn.Beside, false));
+  command("lockedPreviewToSide", "showLockedPreviewToSide", show(vscode.ViewColumn.Beside, true));
+  command("showSource", "showSource", () => previews.showSource());
+  command("showCheatSheet", "showCheatSheet", () =>
+    previews.show(cheatSheet, vscode.ViewColumn.Active, true),
+  );
+  command("showPreviewSecuritySelector", "showPreviewSecuritySelector", async () => {
+    const uri = target(undefined) ?? vscode.workspace.workspaceFolders?.[0]?.uri;
+    if (uri && (await security.select(uri))) {
+      previews.refresh();
+    }
+  });
+  command("preview.refresh", "preview.refresh", () => previews.refresh());
+  command("preview.toggleLock", "preview.toggleLock", () => previews.toggleLock());
+  // the server reads the files of an Antora site and the `asciidoc.toml` again
+  command("clearCache", "clearCache", async () => {
+    await client?.sendNotification("workspace/didChangeWatchedFiles", { changes: [] });
+    previews.refresh();
+  });
+  command("exportHtml", "saveHTML", convert("html"));
+  command("exportPdf", "exportAsPDF", convert("pdf"));
+  command("exportDocbook", "saveDocbook", convert("docbook5"));
+  command("enableAntoraSupport", "enableAntoraSupport", () => antora.enable(true));
+  command("disableAntoraSupport", "disableAntoraSupport", () => antora.enable(false));
+  command("toggleBold", "toggleBold", () => toggleSpan("*"));
+  command("toggleItalic", "toggleItalic", () => toggleSpan("_"));
+  command("toggleMonospace", "toggleMonospace", () => toggleSpan("`"));
+  command("restartServer", undefined, async () => {
+    await stop();
+    await start(cheatSheet);
+  });
+
+  const selector = { language: "asciidoc" };
   context.subscriptions.push(
-    preview,
-    vscode.commands.registerCommand("asciidocrs.preview", () => showPreview(false)),
-    vscode.commands.registerCommand("asciidocrs.previewToSide", () => showPreview(true)),
-    vscode.commands.registerCommand("asciidocrs.lockedPreviewToSide", () => {
-      const editor = vscode.window.activeTextEditor;
-      if (editor && editor.document.languageId === "asciidoc") {
-        preview.show(editor.document, true, true);
+    previews,
+    vscode.languages.registerDocumentDropEditProvider(selector, images, {
+      providedDropEditKinds: [LINK, COPY],
+      dropMimeTypes: ["text/uri-list"],
+    }),
+    vscode.languages.registerDocumentPasteEditProvider(selector, images, {
+      providedPasteEditKinds: [LINK, COPY],
+      pasteMimeTypes: PASTED,
+    }),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (editor) {
+        void antora.offer(editor.document);
       }
     }),
-    vscode.commands.registerCommand("asciidocrs.exportHtml", () => exportDocument(client, "html")),
-    vscode.commands.registerCommand("asciidocrs.exportPdf", () => exportDocument(client, "pdf")),
-    vscode.commands.registerCommand("asciidocrs.toggleBold", () => toggleSpan("*")),
-    vscode.commands.registerCommand("asciidocrs.toggleItalic", () => toggleSpan("_")),
-    vscode.commands.registerCommand("asciidocrs.toggleMonospace", () => toggleSpan("`")),
-    vscode.languages.registerDocumentDropEditProvider({ language: "asciidoc" }, new ImageDrop()),
-    vscode.languages.registerDocumentPasteEditProvider({ language: "asciidoc" }, new ImagePaste(), {
-      providedPasteEditKinds: [ImagePaste.kind],
-      pasteMimeTypes: ["image/png", "image/jpeg", "image/gif", "image/webp"],
-    }),
-    vscode.commands.registerCommand("asciidocrs.restartServer", async () => {
-      await stop();
-      await start(context);
-    }),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
-      if (event.affectsConfiguration("asciidocrs.server.path")) {
+      if (changes(event, "server.path")) {
         await stop();
-        await start(context);
+        await start(cheatSheet);
+      } else if (
+        ["preview.asciidoctorAttributes", "debug", "antora", "extensions"].some((name) =>
+          changes(event, name),
+        )
+      ) {
+        await configure();
       }
     }),
   );
-  await start(context);
+  await start(cheatSheet);
+  if (vscode.window.activeTextEditor) {
+    void antora.offer(vscode.window.activeTextEditor.document);
+  }
 }
 
 export async function deactivate(): Promise<void> {
   await stop();
 }
+

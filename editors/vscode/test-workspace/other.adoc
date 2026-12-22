@@ -1,0 +1,15 @@
+= Other
+:source-highlighter: highlight.js
+
+[source,ruby,subs="+quotes"]
+----
+def a # <1>
+  *b* "text"
+end
+----
+<1> A method.
+
+[#there]
+== There
+
+The target.

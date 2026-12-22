@@ -24,6 +24,8 @@ type Cached = (Option<SystemTime>, Rc<Defines>);
 #[derive(Default)]
 pub struct Workspace {
     pub folders: Vec<PathBuf>,
+    /// Whether to lint the documents.
+    pub diagnostics: bool,
     /// Whether the documents under an `antora.yml` are Antora's (`antora.enabled`).
     antora: bool,
     site_manifest: Option<PathBuf>,
@@ -92,10 +94,12 @@ impl Workspace {
         workspace
     }
 
-    /// Takes the settings: `{ "antora": { "enabled", "siteManifest" }, "attributes" }`.
+    /// Takes the settings: `{ "antora": { "enabled", "siteManifest" }, "attributes",
+    /// "diagnostics" }`.
     pub fn configure(&mut self, settings: &Value) {
         // as the client sends them, or in their section
         let settings = settings.get("asciidocrs").unwrap_or(settings);
+        self.diagnostics = settings["diagnostics"] != false;
         self.antora = settings["antora"]["enabled"] == true;
         self.site_manifest = settings["antora"]["siteManifest"]
             .as_str()

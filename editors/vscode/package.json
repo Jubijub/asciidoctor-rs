@@ -1,7 +1,7 @@
 {
   "name": "asciidocrs",
   "displayName": "AsciiDoc (asciidocrs)",
-  "description": "AsciiDoc in VS Code with asciidoctor-rs: highlighting, a preview rendered by asciidoctor-rs, diagnostics from asciidocrs-lint, formatting with asciidocrs-format, the outline and go to definition.",
+  "description": "%description%",
   "version": "0.1.0",
   "publisher": "asciidocrs",
   "license": "MIT",
@@ -13,14 +13,32 @@
     "vscode": "^1.97.0"
   },
   "categories": [
+    "Programming Languages",
     "Linters",
-    "Formatters",
-    "Programming Languages"
+    "Formatters"
   ],
   "activationEvents": [
-    "onLanguage:asciidoc"
+    "onWebviewPanel:asciidocrs.preview"
   ],
   "main": "./out/extension.js",
+  "l10n": "./l10n",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "%untrusted%",
+      "restrictedConfigurations": [
+        "asciidocrs.server.path",
+        "asciidocrs.pdf.engine",
+        "asciidocrs.pdf.asciidoctorPdfCommandPath",
+        "asciidocrs.pdf.asciidoctorPdfCommandArgs",
+        "asciidocrs.pdf.wkhtmltopdfCommandPath",
+        "asciidocrs.pdf.wkhtmltopdfCommandArgs",
+        "asciidocrs.extensions.enableKroki",
+        "asciidocrs.extensions.kroki.serverUrl"
+      ]
+    },
+    "virtualWorkspaces": false
+  },
   "contributes": {
     "languages": [
       {
@@ -40,92 +58,467 @@
     ],
     "commands": [
       {
-        "command": "asciidocrs.restartServer",
-        "title": "AsciiDoc (asciidocrs): Restart the language server"
-      },
-      {
         "command": "asciidocrs.preview",
-        "title": "AsciiDoc (asciidocrs): Open Preview",
-        "icon": "$(open-preview)"
+        "title": "%command.preview%",
+        "category": "AsciiDoc",
+        "icon": {
+          "light": "./media/preview-light.svg",
+          "dark": "./media/preview-dark.svg"
+        }
       },
       {
         "command": "asciidocrs.previewToSide",
-        "title": "AsciiDoc (asciidocrs): Open Preview to the Side",
+        "title": "%command.previewToSide%",
+        "category": "AsciiDoc",
         "icon": "$(open-preview)"
       },
       {
         "command": "asciidocrs.lockedPreviewToSide",
-        "title": "AsciiDoc (asciidocrs): Open Locked Preview to the Side"
+        "title": "%command.lockedPreviewToSide%",
+        "category": "AsciiDoc",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "asciidocrs.showSource",
+        "title": "%command.showSource%",
+        "category": "AsciiDoc",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "asciidocrs.showCheatSheet",
+        "title": "%command.showCheatSheet%",
+        "category": "AsciiDoc",
+        "icon": "$(book)"
+      },
+      {
+        "command": "asciidocrs.showPreviewSecuritySelector",
+        "title": "%command.showPreviewSecuritySelector%",
+        "category": "AsciiDoc"
+      },
+      {
+        "command": "asciidocrs.preview.refresh",
+        "title": "%command.preview.refresh%",
+        "category": "AsciiDoc"
+      },
+      {
+        "command": "asciidocrs.preview.toggleLock",
+        "title": "%command.preview.toggleLock%",
+        "category": "AsciiDoc"
+      },
+      {
+        "command": "asciidocrs.clearCache",
+        "title": "%command.clearCache%",
+        "category": "AsciiDoc"
       },
       {
         "command": "asciidocrs.exportHtml",
-        "title": "AsciiDoc (asciidocrs): Export to HTML"
+        "title": "%command.exportHtml%",
+        "category": "AsciiDoc",
+        "icon": "$(globe)"
       },
       {
         "command": "asciidocrs.exportPdf",
-        "title": "AsciiDoc (asciidocrs): Export to PDF"
+        "title": "%command.exportPdf%",
+        "category": "AsciiDoc",
+        "icon": "$(file-pdf)"
+      },
+      {
+        "command": "asciidocrs.exportDocbook",
+        "title": "%command.exportDocbook%",
+        "category": "AsciiDoc",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "asciidocrs.enableAntoraSupport",
+        "title": "%command.enableAntoraSupport%",
+        "category": "AsciiDoc"
+      },
+      {
+        "command": "asciidocrs.disableAntoraSupport",
+        "title": "%command.disableAntoraSupport%",
+        "category": "AsciiDoc"
       },
       {
         "command": "asciidocrs.toggleBold",
-        "title": "AsciiDoc (asciidocrs): Toggle Bold"
+        "title": "%command.toggleBold%",
+        "category": "AsciiDoc"
       },
       {
         "command": "asciidocrs.toggleItalic",
-        "title": "AsciiDoc (asciidocrs): Toggle Italic"
+        "title": "%command.toggleItalic%",
+        "category": "AsciiDoc"
       },
       {
         "command": "asciidocrs.toggleMonospace",
-        "title": "AsciiDoc (asciidocrs): Toggle Monospace"
+        "title": "%command.toggleMonospace%",
+        "category": "AsciiDoc"
+      },
+      {
+        "command": "asciidocrs.restartServer",
+        "title": "%command.restartServer%",
+        "category": "AsciiDoc"
       }
     ],
-    "configuration": {
-      "title": "AsciiDoc (asciidocrs)",
-      "properties": {
-        "asciidocrs.server.path": {
-          "type": "string",
-          "default": "asciidocrs-lsp",
-          "markdownDescription": "The `asciidocrs-lsp` executable: a name looked for on `PATH`, or a path (`${workspaceFolder}` stands for the first workspace folder; a relative path starts from it). Build it with `cargo install --path crates/asciidocrs-lsp`."
-        },
-        "asciidocrs.trace.server": {
-          "type": "string",
-          "enum": [
-            "off",
-            "messages",
-            "verbose"
-          ],
-          "default": "off",
-          "description": "Trace the messages between VS Code and the language server (in the output panel)."
-        },
-        "asciidocrs.preview.scrollPreviewWithEditor": {
-          "type": "boolean",
-          "default": true,
-          "description": "Scroll the preview with the editor."
-        },
-        "asciidocrs.preview.scrollEditorWithPreview": {
-          "type": "boolean",
-          "default": true,
-          "description": "Scroll the editor with the preview."
-        },
-        "asciidocrs.preview.useEditorStyle": {
-          "type": "boolean",
-          "default": false,
-          "description": "Give the preview the colours of the editor's theme rather than Asciidoctor's default stylesheet."
-        },
-        "asciidocrs.preview.styles": {
-          "type": "array",
-          "items": {
-            "type": "string"
+    "configuration": [
+      {
+        "id": "editor",
+        "order": 20,
+        "title": "%setting.editor.title%",
+        "properties": {
+          "asciidocrs.editor.enableDrop": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.editor.enableDrop.desc%",
+            "scope": "resource"
           },
-          "default": [],
-          "markdownDescription": "Stylesheets added to the preview after the document's own: URLs, or paths relative to the workspace folder."
-        },
-        "asciidocrs.pasteImage.folder": {
-          "type": "string",
-          "default": "images",
-          "description": "The folder, relative to the document, where pasted images are saved."
+          "asciidocrs.editor.drop.copyIntoWorkspace": {
+            "type": "string",
+            "default": "smart",
+            "enum": [
+              "smart",
+              "never"
+            ],
+            "enumDescriptions": [
+              "%setting.editor.drop.copyIntoWorkspace.smart%",
+              "%setting.editor.drop.copyIntoWorkspace.never%"
+            ],
+            "markdownDescription": "%setting.editor.drop.copyIntoWorkspace.desc%",
+            "scope": "resource"
+          },
+          "asciidocrs.editor.paste.enabled": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.editor.paste.enabled.desc%",
+            "scope": "resource"
+          },
+          "asciidocrs.editor.paste.copyIntoWorkspace": {
+            "type": "string",
+            "default": "smart",
+            "enum": [
+              "smart",
+              "never"
+            ],
+            "enumDescriptions": [
+              "%setting.editor.paste.copyIntoWorkspace.smart%",
+              "%setting.editor.paste.copyIntoWorkspace.never%"
+            ],
+            "markdownDescription": "%setting.editor.paste.copyIntoWorkspace.desc%",
+            "scope": "resource"
+          }
+        }
+      },
+      {
+        "id": "preview",
+        "order": 21,
+        "title": "%setting.preview.title%",
+        "properties": {
+          "asciidocrs.preview.asciidoctorAttributes": {
+            "type": "object",
+            "default": {},
+            "markdownDescription": "%setting.preview.asciidoctorAttributes.desc%",
+            "order": 1,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.refreshInterval": {
+            "type": "number",
+            "default": 500,
+            "markdownDescription": "%setting.preview.refreshInterval.desc%",
+            "order": 2,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.preservePreviewWhenHidden": {
+            "type": "boolean",
+            "default": false,
+            "description": "%setting.preview.preservePreviewWhenHidden.desc%",
+            "order": 3,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.style": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "%setting.preview.style.desc%",
+            "order": 5,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.defaultStyle": {
+            "type": "string",
+            "enum": [
+              "",
+              "vscode",
+              "asciidoctor",
+              "antora",
+              "github"
+            ],
+            "enumItemLabels": [
+              "%setting.preview.defaultStyle.auto.label%",
+              "vscode",
+              "asciidoctor",
+              "antora",
+              "github"
+            ],
+            "enumDescriptions": [
+              "%setting.preview.defaultStyle.auto.desc%",
+              "%setting.preview.defaultStyle.vscode.desc%",
+              "%setting.preview.defaultStyle.asciidoctor.desc%",
+              "%setting.preview.defaultStyle.antora.desc%",
+              "%setting.preview.defaultStyle.github.desc%"
+            ],
+            "default": "",
+            "markdownDescription": "%setting.preview.defaultStyle.desc%",
+            "order": 4,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.additionalStyles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "markdownDescription": "%setting.preview.additionalStyles.desc%",
+            "order": 6,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.fontFamily": {
+            "type": "string",
+            "default": "-apple-system, BlinkMacSystemFont, 'Segoe WPC', 'Segoe UI', 'HelveticaNeue-Light', 'Ubuntu', 'Droid Sans', sans-serif",
+            "markdownDescription": "%setting.preview.fontFamily.desc%",
+            "order": 7,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.fontSize": {
+            "type": "number",
+            "default": 14,
+            "markdownDescription": "%setting.preview.fontSize.desc%",
+            "order": 8,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.lineHeight": {
+            "type": "number",
+            "default": 1.6,
+            "markdownDescription": "%setting.preview.lineHeight.desc%",
+            "order": 9,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.scrollPreviewWithEditor": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.preview.scrollPreviewWithEditor.desc%",
+            "order": 10,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.scrollEditorWithPreview": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.preview.scrollEditorWithPreview.desc%",
+            "order": 11,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.markEditorSelection": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.preview.markEditorSelection.desc%",
+            "order": 12,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.doubleClickToSwitchToEditor": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.preview.doubleClickToSwitchToEditor.desc%",
+            "order": 13,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.openLinksToAsciidocFiles": {
+            "type": "string",
+            "default": "inPreview",
+            "markdownDescription": "%setting.preview.openLinksToAsciidocFiles.desc%",
+            "enum": [
+              "inPreview",
+              "inEditor"
+            ],
+            "enumDescriptions": [
+              "%setting.preview.openLinksToAsciidocFiles.inPreview%",
+              "%setting.preview.openLinksToAsciidocFiles.inEditor%"
+            ],
+            "order": 14,
+            "scope": "resource"
+          }
+        }
+      },
+      {
+        "id": "pdf",
+        "order": 22,
+        "title": "%setting.pdf.title%",
+        "properties": {
+          "asciidocrs.pdf.engine": {
+            "type": "string",
+            "default": "asciidocrs",
+            "markdownDescription": "%setting.pdf.engine.desc%",
+            "enum": [
+              "asciidocrs",
+              "asciidoctor-pdf",
+              "wkhtmltopdf"
+            ],
+            "enumDescriptions": [
+              "%setting.pdf.engine.asciidocrs.desc%",
+              "%setting.pdf.engine.asciidoctorPdf.desc%",
+              "%setting.pdf.engine.wkhtmltopdf.desc%"
+            ],
+            "order": 1,
+            "scope": "resource"
+          },
+          "asciidocrs.pdf.asciidoctorPdfCommandPath": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "%setting.pdf.asciidoctorPdfCommandPath.desc%",
+            "order": 2,
+            "scope": "resource"
+          },
+          "asciidocrs.pdf.asciidoctorPdfCommandArgs": {
+            "type": "array",
+            "markdownDescription": "%setting.pdf.asciidoctorPdfCommandArgs.desc%",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": false,
+            "order": 3,
+            "scope": "resource",
+            "default": []
+          },
+          "asciidocrs.pdf.wkhtmltopdfCommandPath": {
+            "type": "string",
+            "markdownDescription": "%setting.pdf.wkhtmltopdfCommandPath.desc%",
+            "order": 4,
+            "scope": "resource",
+            "default": ""
+          },
+          "asciidocrs.pdf.wkhtmltopdfCommandArgs": {
+            "type": "array",
+            "markdownDescription": "%setting.pdf.wkhtmltopdfCommandArgs.desc%",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": false,
+            "order": 5,
+            "scope": "resource",
+            "default": []
+          },
+          "asciidocrs.pdf.outputDirectory": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "%setting.pdf.outputDirectory.desc%",
+            "order": 6,
+            "scope": "resource"
+          },
+          "asciidocrs.pdf.outputPath": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "%setting.pdf.outputPath.desc%",
+            "order": 7,
+            "scope": "resource"
+          },
+          "asciidocrs.pdf.askOutputLocation": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.pdf.askOutputLocation.desc%",
+            "order": 8,
+            "scope": "resource"
+          }
+        }
+      },
+      {
+        "id": "extensions",
+        "order": 23,
+        "title": "%setting.extensions.title%",
+        "properties": {
+          "asciidocrs.extensions.enableKroki": {
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "%setting.extensions.enableKroki.desc%",
+            "order": 1,
+            "scope": "resource"
+          },
+          "asciidocrs.extensions.kroki.serverUrl": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "%setting.extensions.kroki.serverUrl.desc%",
+            "order": 2,
+            "scope": "resource"
+          }
+        }
+      },
+      {
+        "id": "common",
+        "order": 24,
+        "title": "%setting.common.title%",
+        "properties": {
+          "asciidocrs.useWorkspaceRootAsBaseDirectory": {
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "%setting.useWorkspaceRootAsBaseDirectory.desc%",
+            "markdownDeprecationMessage": "%setting.useWorkspaceRootAsBaseDirectory.deprecation%",
+            "order": 1,
+            "scope": "resource"
+          }
+        }
+      },
+      {
+        "id": "debug",
+        "order": 25,
+        "title": "%setting.debug.title%",
+        "properties": {
+          "asciidocrs.debug.enableErrorDiagnostics": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.enableErrorDiagnostics.desc%",
+            "order": 2,
+            "scope": "resource"
+          }
+        }
+      },
+      {
+        "id": "antora",
+        "order": 26,
+        "title": "%setting.antora.title%",
+        "properties": {
+          "asciidocrs.antora.showEnableAntoraPrompt": {
+            "type": "boolean",
+            "default": false,
+            "markdownDescription": "%setting.antora.showEnableAntoraPrompt.desc%",
+            "scope": "window"
+          },
+          "asciidocrs.antora.siteManifestPath": {
+            "type": "string",
+            "default": "",
+            "markdownDescription": "%setting.antora.siteManifestPath.desc%",
+            "scope": "window"
+          }
+        }
+      },
+      {
+        "id": "server",
+        "order": 27,
+        "title": "%setting.server.title%",
+        "properties": {
+          "asciidocrs.server.path": {
+            "type": "string",
+            "default": "asciidocrs-lsp",
+            "markdownDescription": "%setting.server.path.desc%",
+            "scope": "window"
+          },
+          "asciidocrs.trace.server": {
+            "type": "string",
+            "enum": [
+              "off",
+              "messages",
+              "verbose"
+            ],
+            "default": "off",
+            "description": "%setting.trace.server.desc%",
+            "scope": "window"
+          }
         }
       }
-    },
+    ],
     "grammars": [
       {
         "language": "asciidoc",
@@ -134,14 +527,78 @@
       }
     ],
     "menus": {
+      "webview/context": [
+        {
+          "command": "asciidocrs.exportHtml",
+          "when": "webviewId == 'asciidocrs.preview'",
+          "group": "1_asciidoc_export@1"
+        },
+        {
+          "command": "asciidocrs.exportPdf",
+          "when": "webviewId == 'asciidocrs.preview'",
+          "group": "1_asciidoc_export@2"
+        },
+        {
+          "command": "asciidocrs.exportDocbook",
+          "when": "webviewId == 'asciidocrs.preview'",
+          "group": "1_asciidoc_export@3"
+        }
+      ],
       "editor/title": [
         {
           "command": "asciidocrs.previewToSide",
           "when": "editorLangId == asciidoc",
+          "alt": "asciidocrs.preview",
+          "group": "navigation"
+        },
+        {
+          "command": "asciidocrs.showSource",
+          "when": "asciidocrs.previewFocus",
+          "group": "navigation"
+        },
+        {
+          "command": "asciidocrs.preview.refresh",
+          "when": "asciidocrs.previewFocus",
+          "group": "1_asciidoc"
+        },
+        {
+          "command": "asciidocrs.preview.toggleLock",
+          "when": "asciidocrs.previewFocus",
+          "group": "1_asciidoc"
+        },
+        {
+          "command": "asciidocrs.showPreviewSecuritySelector",
+          "when": "asciidocrs.previewFocus",
+          "group": "1_asciidoc"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "asciidocrs.preview",
+          "when": "resourceLangId == asciidoc",
+          "group": "navigation"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "asciidocrs.preview",
+          "when": "resourceLangId == asciidoc",
           "group": "navigation"
         }
       ],
       "commandPalette": [
+        {
+          "command": "asciidocrs.exportPdf",
+          "when": "editorLangId == asciidoc || asciidocrs.previewFocus"
+        },
+        {
+          "command": "asciidocrs.exportHtml",
+          "when": "editorLangId == asciidoc || asciidocrs.previewFocus"
+        },
+        {
+          "command": "asciidocrs.exportDocbook",
+          "when": "editorLangId == asciidoc || asciidocrs.previewFocus"
+        },
         {
           "command": "asciidocrs.preview",
           "when": "editorLangId == asciidoc"
@@ -155,12 +612,24 @@
           "when": "editorLangId == asciidoc"
         },
         {
-          "command": "asciidocrs.exportHtml",
-          "when": "editorLangId == asciidoc"
+          "command": "asciidocrs.showSource",
+          "when": "asciidocrs.previewFocus"
         },
         {
-          "command": "asciidocrs.exportPdf",
-          "when": "editorLangId == asciidoc"
+          "command": "asciidocrs.showPreviewSecuritySelector",
+          "when": "editorLangId == asciidoc || asciidocrs.previewFocus"
+        },
+        {
+          "command": "asciidocrs.preview.toggleLock",
+          "when": "asciidocrs.previewFocus"
+        },
+        {
+          "command": "asciidocrs.disableAntoraSupport",
+          "when": "asciidocrs.antora"
+        },
+        {
+          "command": "asciidocrs.enableAntoraSupport",
+          "when": "!asciidocrs.antora"
         },
         {
           "command": "asciidocrs.toggleBold",
@@ -173,20 +642,30 @@
         {
           "command": "asciidocrs.toggleMonospace",
           "when": "editorLangId == asciidoc"
+        },
+        {
+          "command": "asciidocrs.preview.refresh",
+          "when": "editorLangId == asciidoc || asciidocrs.previewFocus"
         }
       ]
     },
     "keybindings": [
       {
         "command": "asciidocrs.preview",
-        "key": "ctrl+shift+v",
-        "mac": "cmd+shift+v",
+        "key": "shift+ctrl+v",
+        "mac": "shift+cmd+v",
         "when": "editorLangId == asciidoc"
       },
       {
         "command": "asciidocrs.previewToSide",
         "key": "ctrl+k v",
         "mac": "cmd+k v",
+        "when": "editorLangId == asciidoc"
+      },
+      {
+        "command": "asciidocrs.exportHtml",
+        "key": "ctrl+alt+s",
+        "mac": "cmd+alt+s",
         "when": "editorLangId == asciidoc"
       },
       {
@@ -200,6 +679,12 @@
         "key": "ctrl+i",
         "mac": "cmd+i",
         "when": "editorTextFocus && editorLangId == asciidoc"
+      },
+      {
+        "command": "asciidocrs.toggleMonospace",
+        "key": "ctrl+m",
+        "mac": "cmd+m",
+        "when": "editorTextFocus && editorLangId == asciidoc"
       }
     ],
     "snippets": [
@@ -207,22 +692,49 @@
         "language": "asciidoc",
         "path": "./snippets/asciidoc.json"
       }
-    ]
+    ],
+    "configurationDefaults": {
+      "[asciidoc]": {
+        "editor.wordWrap": "on",
+        "editor.wordBasedSuggestions": "off",
+        "editor.quickSuggestions": {
+          "comments": "off",
+          "strings": "off",
+          "other": "off"
+        }
+      }
+    }
   },
   "scripts": {
-    "compile": "tsc -p ./",
+    "assets": "node tasks/copy-assets.mjs",
+    "compile": "node -e \"fs.rmSync('out', { recursive: true, force: true })\" && tsc -p ./",
     "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run assets && npm run compile",
     "package": "vsce package",
-    "pretest": "npm run compile",
+    "pretest": "npm run assets && npm run compile",
     "test": "node ./out/test/run.js"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {
+    "@fontsource/noto-serif": "^4.5.11",
+    "@fontsource/open-sans": "^4.5.14",
+    "@fontsource/roboto": "^4.5.8",
+    "@fontsource/roboto-mono": "^4.5.10",
+    "@highlightjs/cdn-assets": "~11.11.0",
+    "@mathjax/mathjax-mhchem-font-extension": "^4.1.3",
+    "@mathjax/mathjax-newcm-font": "^4.1.3",
+    "@mermaid-js/layout-elk": "^0.2.3",
+    "@mermaid-js/mermaid-zenuml": "^0.2.3",
+    "@plantuml/core": "^1.2026.7",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.97.0",
-    "typescript": "^5.4.0",
-    "@vscode/test-electron": "^2.4.0"
+    "@vscode/test-electron": "^2.4.0",
+    "@vscode/vsce": "^3.9.2",
+    "font-awesome": "^4.7.0",
+    "mathjax": "^4.1.3",
+    "mermaid": "^11.16.0",
+    "typescript": "^5.4.0"
   }
 }

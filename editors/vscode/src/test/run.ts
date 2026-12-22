@@ -10,7 +10,9 @@ import { runTests } from "@vscode/test-electron";
 async function main(): Promise<void> {
   const root = path.resolve(__dirname, "../..");
   const workspace = path.join(root, "test-workspace");
+  const port = String(9300 + (process.pid % 600));
   const code = await runTests({
+    extensionTestsEnv: { ASCIIDOCRS_DEBUG_PORT: port },
     vscodeExecutablePath: process.env.VSCODE_PATH,
     extensionDevelopmentPath: root,
     extensionTestsPath: path.join(__dirname, "suite"),
@@ -18,6 +20,7 @@ async function main(): Promise<void> {
     launchArgs: [
       workspace,
       "--disable-extensions",
+      `--remote-debugging-port=${port}`,
       `--user-data-dir=${fs.mkdtempSync(path.join(os.tmpdir(), "adrs-"))}`,
     ],
   });

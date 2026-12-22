@@ -1,33 +1,50 @@
-# AsciiDoc linter and formatter (asciidoctor-rs)
+# AsciiDoc in VS Code (asciidoctor-rs)
 
-AsciiDoc in VS Code with [asciidoctor-rs](https://github.com/Jubijub/asciidoctor-rs), on its
-own (it doesn't need the Asciidoctor extension):
+AsciiDoc in VS Code with [asciidoctor-rs](https://github.com/Jubijub/asciidoctor-rs), in place
+of the Asciidoctor extension: it does what that one does (the exceptions are below), and it
+lints and formats.
 
-- syntax highlighting (the TextMate grammar of the Asciidoctor extension, MIT: see
-  `syntaxes/NOTICE`), comment toggling, brackets;
-- a preview rendered by asciidoctor-rs, the HTML it gives on the command line and under Hugo,
-  with Asciidoctor's default stylesheet: *Open Preview* (`Cmd+Shift+V`) or *to the Side*
-  (`Cmd+K V`, or the button of the editor's title bar). It follows the active AsciiDoc
-  editor and updates as you type; images resolve from the document's folder, `#` links
-  scroll, other links open in the browser;
-- diagnostics from `asciidocrs-lint`, as you type (the rules and their codes:
-  `asciidocrs-lint --list-rules`);
-- *Format Document* with `asciidocrs-format`, which checks that the document means the same
-  after formatting;
-- quick fixes: fix with the formatter, or turn a rule off for the next line or the file
-  (an `// asciidocrs-lint-disable-next-line ADxxx` comment);
-- the outline (sections), and go to definition from a cross reference or an `include::`.
+- **Preview** (`Cmd+Shift+V`, or `Cmd+K V` beside the editor), updated as you type, block by
+  block. It scrolls with the editor and marks the block of the cursor; a double click goes to
+  the source. Locked previews stay on their document. Four styles (the editor's colours,
+  Asciidoctor, Antora, GitHub), or your own stylesheets. Formulas, Mermaid and PlantUML
+  diagrams are drawn without a network; the other diagrams by a Kroki server, if you turn it on.
+- **Exports** to HTML (`Cmd+Alt+S`), PDF and DocBook 5. The PDF comes from asciidoctor-rs;
+  `asciidoctor-pdf` and `wkhtmltopdf` can be chosen instead.
+- **Diagnostics** from `asciidocrs-lint`, as you type, with quick fixes, and *Format Document*
+  with `asciidocrs-format`, which checks that the document means the same afterwards. Both
+  read the nearest `asciidoc.toml`.
+- **Editing**: completion (attributes, cross references, files, citations), go to definition,
+  hover, links, the outline, the symbols of the workspace, folding, snippets, bold, italic and
+  monospace (`Cmd+B`, `Cmd+I`, `Cmd+M`), images dropped and pasted.
+- **Antora**: the references, images and attributes of its components (*Enable Antora support
+  in this workspace*), and `.asciidoctorconfig` files.
+- A cheat sheet of AsciiDoc.
 
-Both tools read the nearest `asciidoc.toml` above the document.
+On Linux and Windows, `Ctrl` stands for `Cmd`.
 
-With the Asciidoctor extension (`asciidoctor.asciidoctor-vscode`) installed too, both
-highlight and both preview (theirs with Asciidoctor.js): disable one of them.
+## Coming from the Asciidoctor extension
+
+Disable it (both would preview, complete and highlight). Your settings still work: a setting
+`asciidocrs.x` that isn't set takes the value of `asciidoc.x`. The commands keep their
+`asciidoc.*` names too, for your key bindings.
+
+What differs:
+
+- the PDF engine is asciidoctor-rs's by default, not `asciidoctor-pdf`;
+- code is highlighted with the themes of VS Code (`:source-highlighter: shiki`), unless the
+  document sets another highlighter;
+- extensions of Asciidoctor.js (`.asciidoctor/lib`) and templates (`.asciidoctor/templates`)
+  aren't supported: they run in Asciidoctor.js;
+- it needs the server, a native program: no VS Code for the Web;
+- `asciidoctor-pdf` has to be installed for its engine: the extension doesn't do it with
+  Bundler.
 
 ## Install
 
 ```sh
 cargo install --path crates/asciidocrs-lsp     # puts asciidocrs-lsp on PATH
-cd editors/vscode && npm install && npx @vscode/vsce package
+cd editors/vscode && npm install && npm run package
 code --install-extension asciidocrs-0.1.0.vsix
 ```
 
@@ -35,6 +52,10 @@ Or set `asciidocrs.server.path` to the executable.
 
 ## Develop
 
-`npm run compile`, then *Run Extension* from VS Code on this folder. `npm test` runs the
-test in an isolated VS Code (set `VSCODE_PATH` to the `Code` executable of an installed one),
-against the debug build of the server (`cargo build -p asciidocrs-lsp` first).
+`npm run assets` (once: MathJax, Mermaid... into `media/vendor`) and `npm run compile`, then
+*Run Extension* from VS Code on this folder. `npm test` runs the test in an isolated VS Code
+(set `VSCODE_PATH` to the `Code` executable of an installed one), against the debug build of
+the server (`cargo build -p asciidocrs-lsp` first); with `SCREENSHOTS` set to a folder, it
+puts pictures of the previews there.
+
+The work of others it includes is listed in `THIRD-PARTY-NOTICES`.

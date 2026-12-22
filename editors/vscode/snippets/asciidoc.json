@@ -217,5 +217,105 @@
       "===="
     ],
     "description": "A collapsible block"
+  },
+  "Heading": {
+    "prefix": "heading",
+    "body": [
+      "${1|=,==,===,====,=====,======|} ${2:${TM_SELECTED_TEXT:Title}}",
+      "",
+      "$0"
+    ],
+    "description": "A heading of a chosen level"
+  },
+  "Unordered list": {
+    "prefix": "unordered list",
+    "body": [
+      "* ${1:first}",
+      "* ${2:second}",
+      "* ${3:third}",
+      "$0"
+    ],
+    "description": "An unordered list"
+  },
+  "Ordered list": {
+    "prefix": "ordered list",
+    "body": [
+      ". ${1:first}",
+      ". ${2:second}",
+      ". ${3:third}",
+      "$0"
+    ],
+    "description": "An ordered list"
+  },
+  "Checklist": {
+    "prefix": "checklist",
+    "body": [
+      "* [${1: }] ${2:first}",
+      "* [${3: }] ${4:second}",
+      "* [${5: }] ${6:third}",
+      "$0"
+    ],
+    "description": "A checklist"
+  },
+  "Tagged region": {
+    "prefix": "tag",
+    "body": [
+      "// tag::${1:name}[]",
+      "${2:$TM_SELECTED_TEXT}",
+      "// end::${1:name}[]",
+      "$0"
+    ],
+    "description": "A region an include can choose"
+  },
+  "Video": {
+    "prefix": "video",
+    "body": [
+      "video::${1:path}[]"
+    ],
+    "description": "A video"
+  },
+  "Mail link": {
+    "prefix": "mailto",
+    "body": [
+      "mailto:${1:${TM_SELECTED_TEXT:address}}[${2:text}]"
+    ],
+    "description": "A link to an e-mail address"
+  },
+  "Named footnote": {
+    "prefix": "footnote-label",
+    "body": [
+      "footnote:${1:id}[${2:text}]"
+    ],
+    "description": "A footnote that can be referred to again"
+  },
+  "Technical document": {
+    "prefix": "asciidoc-tech-doc",
+    "body": [
+      "= ${1:${TM_FILENAME_BASE:Title}}",
+      "${2:Author} <${3:author@example.org}>",
+      "v${4:1.0}, $CURRENT_YEAR-$CURRENT_MONTH-$CURRENT_DATE: ${5:Initial release}",
+      ":toc:",
+      "",
+      "== Introduction",
+      "",
+      "$0",
+      "",
+      "== Background",
+      "",
+      "== Theory",
+      "",
+      "== Materials and apparatus",
+      "",
+      "== Procedure",
+      "",
+      "== Results",
+      "",
+      "== Discussion",
+      "",
+      "== Conclusion",
+      "",
+      "== Recommendations"
+    ],
+    "description": "The outline of a technical document"
   }
 }

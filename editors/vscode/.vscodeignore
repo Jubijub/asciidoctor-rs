@@ -1,5 +1,11 @@
 src/**
+tasks/**
 tsconfig.json
 **/*.map
 out/test/**
 test-workspace/**
+.vscode-test/**
+media/vendor/highlightjs/styles/**/*.css
+!media/vendor/highlightjs/styles/**/*.min.css
+l10n/bundle.l10n.json
+.gitignore

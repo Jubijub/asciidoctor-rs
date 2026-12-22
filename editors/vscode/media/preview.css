@@ -1,0 +1,36 @@
+/* What the preview adds to a document, whatever its stylesheet. */
+
+#preview-warning {
+  position: fixed;
+  top: 0;
+  right: 0;
+  margin: 10px;
+  padding: 7px 12px;
+  z-index: 100;
+  cursor: pointer;
+  text-align: center;
+  text-decoration: none;
+  color: var(--vscode-editorWidget-foreground, #444);
+  background: var(--vscode-editorWidget-background, #eee);
+  border: 1px solid var(--vscode-editorWidget-border, transparent);
+  box-shadow: 1px 1px 3px rgb(0 0 0 / 25%);
+}
+
+.scrollBeyondLastLine #preview-root {
+  padding-bottom: calc(100vh - 4rem);
+}
+
+/* a diagram or an image whose new version can't be drawn or loaded */
+.preview-stale {
+  opacity: 0.5;
+}
+
+.diagram-error {
+  color: var(--vscode-errorForeground, #a1260d);
+}
+
+/* highlighted code has the background and the colour of its theme, on its `pre` */
+.vscode-body pre.shiki > code {
+  color: inherit !important;
+  background: none !important;
+}
