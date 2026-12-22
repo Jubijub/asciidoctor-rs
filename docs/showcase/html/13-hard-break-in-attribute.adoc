@@ -1,0 +1,5 @@
+// differs (edge case): a hard line break (` + \`) in the value of an attribute continued on the next line.
+:address: 1 Main Street + \
+Springfield
+
+{address}

@@ -1,0 +1,4 @@
+extends: default
+sidebar:
+  border_width: [0.5, 0, 0.5, 6]
+  border_color: '2156a5'

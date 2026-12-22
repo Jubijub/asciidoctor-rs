@@ -1,0 +1,5 @@
+// differs (not done): the `position` of a background image: it is centred.
+= A background image
+:page-background-image: image:support/mark.svg[fit=none,position=top right]
+
+The circle belongs in the top right corner.

@@ -1,4 +1,4 @@
-// differs (Ruby's output is broken): spans that overlap code spans; lines from your wiki and dotfiles README.
+// differs (Ruby's output is broken): spans that overlap code spans.
 // Ruby gives mis-nested HTML (<kbd><code></kbd>, a <sub> across two code spans); asciidoctor-rs keeps the code spans whole.
 :experimental:
 

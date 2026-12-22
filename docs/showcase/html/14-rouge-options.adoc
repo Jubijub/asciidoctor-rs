@@ -1,0 +1,7 @@
+// differs (edge case): options of Rouge in the language of a block. Rouge isn't run, and the options stay in data-lang; it looks the same.
+:source-highlighter: rouge
+
+[source,console?prompt=$>]
+----
+$> asciidoctor --version
+----

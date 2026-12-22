@@ -84,6 +84,8 @@ const BASE_FONTS: [(&str, &str); 3] = [
 ];
 
 const STYLES: [&str; 4] = ["normal", "bold", "italic", "bold_italic"];
+/// What the names of the embedded files call these styles.
+const SUFFIXES: [&str; 4] = ["regular", "bold", "italic", "bold_italic"];
 
 /// The fonts of a document.
 pub struct Fonts {
@@ -310,7 +312,7 @@ impl Fonts {
         }
         for (base, file) in BASE_FONTS {
             if !fonts.families.iter().any(|f| f == base) {
-                for (style, suffix) in STYLES.iter().zip(STYLES) {
+                for (style, suffix) in STYLES.into_iter().zip(SUFFIXES) {
                     let name = format!("{file}-{suffix}-subset.ttf");
                     if let Some((_, bytes)) = EMBEDDED.iter().find(|(n, _)| *n == name) {
                         fonts.register(base, style, bytes.to_vec());

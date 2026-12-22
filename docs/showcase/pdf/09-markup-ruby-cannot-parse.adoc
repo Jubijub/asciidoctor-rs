@@ -1,0 +1,4 @@
+// differs (Ruby's output is broken): HTML in a passthrough that asciidoctor-pdf doesn't know. Its formatter gives up and prints the markup of the whole paragraph; here, only the unknown element shows.
+= Markup Ruby can't parse
+
+This has *strong text*, `code` and pass:[<u>]underlined *and strong*pass:[</u>] text.

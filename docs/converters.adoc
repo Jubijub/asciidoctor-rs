@@ -167,6 +167,9 @@ Not yet:
   linter will want them in the model, with Ruby's id registration order (explicit ids of later
   blocks don't make a generated id unique, as in Ruby);
 
+`scripts/showcase.py --differences` shows each of these, and those of the PDF, side by side
+(`target/showcase/differences.html`).
+
 Tests: the converter has a doc test only; the corpus comparison is the check. Hand-written
 cases checked against Ruby (like `tests/asg.rs` for the parser) should follow.
 
@@ -717,8 +720,8 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   in a table cell, a wrapped line that holds only a code span is as high as a line of the
   cell's font in Ruby, of the code font here (the 1 to 5 pt offsets of a few documents);
-  the text of a theme on the base theme (no `extends`: `Helvetica`) is measured with Noto
-  Sans, not Helvetica's metrics, so its lines are as wide as Ruby's only by chance;
+  the text of a theme on the base theme (no `extends`: `Helvetica`) is drawn and measured with
+  Noto Sans, not Helvetica's metrics, so its lines are as wide as Ruby's only by chance;
   the lines with an enlarged `fi` or `mdi` icon (1 to 2 pt lower: Prawn leaves the icon
   font's line gap out of a first line); the character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
   draws a `.notdef` box, as here; krilla maps that glyph to one character per font and puts

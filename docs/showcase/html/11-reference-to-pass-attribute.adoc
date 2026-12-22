@@ -1,0 +1,5 @@
+// differs (edge case): an attribute whose value has a reference to one set by pass:q[]: its text goes in without its markup.
+:big: pass:q[_big_]
+:bigfoot: {big}foot
+
+Directly: {big}. Through another attribute: {bigfoot}.

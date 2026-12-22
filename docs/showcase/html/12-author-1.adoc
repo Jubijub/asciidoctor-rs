@@ -1,0 +1,5 @@
+// differs (edge case): the author set by author_1 rather than author.
+= Document Title
+:author_1: Doc Writer
+
+Written by {author}.

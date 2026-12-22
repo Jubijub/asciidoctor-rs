@@ -55,7 +55,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 - `crates/asciidocrs-pdf`: the PDF converter and the `asciidocrs-pdf` CLI, following `../asciidoctor-pdf`. `scripts/compare-pdf-themes-with-ruby.py` compares its theme loader with Ruby's over the bundled and fixture themes.
 - `crates/asciidocrs-epub`: the EPUB 3 packaging and the `asciidocrs-epub` CLI; the XHTML is written by `crates/asciidocrs-html/src/html5/epub3.rs` (the `ep_*` methods of the HTML converter). `tests/spec.rs` checks what the specs of `../asciidoctor-epub3` expect, over its fixtures.
 - `cargo run --example dump_tree -- $'= T\n\ntext'` prints the syntax tree.
-- `scripts/showcase.py` renders the snippets of `docs/showcase` (HTML, man pages and PDF next to Ruby's, the formatter, the linter) into `target/showcase/index.html`; keep a snippet there for each known difference.
+- `scripts/showcase.py` renders the snippets of `docs/showcase` (HTML, man pages and PDF next to Ruby's, the formatter, the linter) into `target/showcase/index.html`; keep a snippet there for each known difference (`--differences`: a page of these alone, HTML and PDF).
 
 ## Running the TCK against the reference implementations
 

@@ -1,0 +1,4 @@
+// differs (Ruby's output is broken): four backticks, which aren't a Markdown fence (three are), around code.
+````ruby
+puts "Hello, World!"
+````

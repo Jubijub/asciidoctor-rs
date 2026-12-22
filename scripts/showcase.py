@@ -16,13 +16,20 @@ only: ...`) shown as its caption. The page goes to target/showcase/index.html. B
 binaries first (release).
 
     scripts/showcase.py
+
+With `--differences`, only the HTML and PDF snippets that differ, in one file that needs no
+other (target/showcase/differences.html): the source, both renderings, and the lines of HTML
+that differ. The PDFs are pictures, drawn by scripts/pdf-to-png.swift (macOS).
 """
+import base64
+import difflib
 import html
 import importlib.util
 import json
 import pathlib
 import re
 import subprocess
+import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACE = REPO.parent
@@ -207,9 +214,140 @@ def lint_html(path):
 </section>"""
 
 
+def source_of(path):
+    """The snippet without its caption."""
+    lines = path.read_text().splitlines()
+    while lines and lines[0].startswith("//"):
+        lines.pop(0)
+    return "\n".join(lines).strip()
+
+
+DIFFERENCES_CSS = """
+:root { --page: #f4f5f7; --card: #fff; --ink: #1d232b; --soft: #5b6673; --line: #d9dee5;
+  --ruby: #b3263a; --ours: #1f6f54; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --page: #14171b;
+  --card: #1d2127; --ink: #e4e8ee; --soft: #9aa5b2; --line: #333a43; --ruby: #f08a98; --ours: #6fcfab; } }
+:root[data-theme=dark] { --page: #14171b; --card: #1d2127; --ink: #e4e8ee; --soft: #9aa5b2;
+  --line: #333a43; --ruby: #f08a98; --ours: #6fcfab; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 2rem clamp(1rem, 4vw, 3rem) 4rem; background: var(--page);
+  color: var(--ink); font: 1rem/1.55 system-ui, sans-serif; }
+main { max-width: 76rem; margin: auto; }
+h1 { font-size: 1.7rem; line-height: 1.2; margin: 0 0 .5rem; text-wrap: balance; }
+h2 { font-size: 1.25rem; margin: 3rem 0 1rem; }
+h3 { font-size: 1.05rem; margin: 0 0 .25rem; }
+p { max-width: 70ch; margin: .4rem 0; } .soft { color: var(--soft); }
+article { background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+  padding: 1.1rem 1.25rem 1.25rem; margin: 1rem 0; }
+pre { font: .82rem/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap;
+  overflow-wrap: anywhere; margin: .75rem 0; padding: .7rem .85rem; border: 1px solid var(--line);
+  border-radius: 4px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 1rem; } .cols > div { min-width: 0; }
+.who { font-size: .85rem; font-weight: 600; margin-bottom: .3rem; }
+.who.ruby { color: var(--ruby); } .who.ours { color: var(--ours); }
+iframe, .pages { width: 100%; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
+.pages img { display: block; width: 100%; } .pages img + img { border-top: 3px double #999; }
+iframe { display: block; } del, ins { display: block; text-decoration: none; }
+del { color: var(--ruby); } ins { color: var(--ours); }
+summary { cursor: pointer; color: var(--soft); font-size: .9rem; margin-top: .75rem; }
+ul { padding-left: 1.2rem; max-width: 70ch; }
+"""
+
+
+def article(path, ruby, ours, more=""):
+    note, _ = caption(path.read_text())
+    kind, _, text = note.partition(": ")
+    title = path.stem.split("-", 1)[1].replace("-", " ").capitalize()
+    text = text[:1].upper() + text[1:]
+    kind = re.sub(r"^differs( \((.*)\))?$", lambda m: m[2] or "", kind)
+    kind = f" <span class='soft'>({html.escape(kind)})</span>" if kind else ""
+    return f"""
+<article>
+<h3>{html.escape(title)}{kind}</h3>
+<p>{html.escape(text)}</p>
+<pre>{html.escape(source_of(path))}</pre>
+<div class="cols">
+<div><div class="who ruby">Ruby</div>{ruby}</div>
+<div><div class="who ours">asciidoctor-rs</div>{ours}</div>
+</div>{more}
+</article>"""
+
+
+def differences():
+    """The page of what differs, HTML then PDF."""
+    parts = []
+    for path in sorted((SHOWCASE / "html").glob("*.adoc")):
+        if not caption(path.read_text())[0].startswith("differs"):
+            continue
+        ruby, _ = run(RUBY_ASCIIDOCTOR + ["-s", "-a", "reproducible", "-o", "-"], path)
+        ours, _ = run([str(BIN / "asciidocrs"), "-s", "-a", "reproducible", "-o", "-"], path)
+        if normalize(ruby) == normalize(ours):
+            print(f"{path.name}: the same HTML, though its caption says it differs", file=sys.stderr)
+        lines = [l for l in difflib.unified_diff(normalize(ruby).splitlines(),
+                                                 normalize(ours).splitlines(), n=0, lineterm="")
+                 if not l.startswith(("---", "+++", "@@"))]
+        diff = "".join(f"<{t}>{html.escape(l)}</{t}>" for l in lines
+                       for t in ("del" if l[0] == "-" else "ins",))
+
+        def frame(body):
+            page = (f"<!DOCTYPE html><meta charset=utf-8><style>{CSS}</style>"
+                    f"<style>body{{margin:0;padding:.75rem 1rem}}</style><body>{body}")
+            height = 5 + 1.7 * (body.count("<br>") + body.count("\n<p>") + len(body) // 220)
+            return (f"<iframe sandbox title='rendering' style='height:{height:.0f}rem' "
+                    f"srcdoc=\"{html.escape(page)}\"></iframe>")
+        parts.append(article(path, frame(ruby), frame(ours),
+                             f"<details open><summary>HTML that differs</summary><pre>{diff}</pre></details>"))
+    pdfs = []
+    cmp = compare_pdf_module()
+    out = OUT / "pdf"
+    snippets = [p for p in sorted((SHOWCASE / "pdf").glob("*.adoc"))
+                if caption(p.read_text())[0].startswith("differs")]
+    for old in out.glob("*.png"):
+        old.unlink()
+    for path in snippets:
+        pdf_html(path, cmp)
+    files = [str(out / f"{p.stem}-{who}.pdf") for p in snippets for who in ("ruby", "rs")]
+    subprocess.run(["swift", str(REPO / "scripts/pdf-to-png.swift"), "2", "2", *files],
+                   check=True, stdin=subprocess.DEVNULL)
+    for path in snippets:
+        def pages(who):
+            images = [base64.b64encode(p.read_bytes()).decode()
+                      for p in sorted(out.glob(f"{path.stem}-{who}-?.png"))]
+            return "<div class='pages'>" + "".join(
+                f"<img alt='page {k + 1}' src='data:image/png;base64,{i}'>"
+                for k, i in enumerate(images)) + "</div>"
+        pdfs.append(article(path, pages("ruby"), pages("rs")))
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruby and asciidoctor-rs: what still differs</title>
+<meta name="claude:search" content="Side-by-side comparison of AsciiDoc rendered by Asciidoctor (Ruby) and by asciidoctor-rs: for each known difference in HTML and PDF, the source, both renderings, and the lines of HTML that differ. A visual diff, or regression gallery.">
+<style>{DIFFERENCES_CSS}</style></head><body><main>
+<h1>Ruby and asciidoctor-rs: what still differs</h1>
+<p>Each known difference in HTML and PDF: the source, how Asciidoctor (Ruby) renders it, how
+asciidoctor-rs does. PDF pages are cut below their content.</p>
+<h2>HTML ({len(parts)})</h2>{"".join(parts)}
+<h2>PDF ({len(pdfs)})</h2>{"".join(pdfs)}
+<h2>Known, not shown</h2>
+<ul>
+<li>PDF: remote images (<code>allow-uri-read</code>), orphans and widows, and PDF/A aren't done.</li>
+<li>PDF: list markers are 0.5 pt closer together in Ruby (character spacing), too little to see.</li>
+<li>HTML: an <code>htmlsyntax</code> entry that Ruby resets at a <code>backend</code> entry
+(<code>&lt;hr&gt;</code> or <code>&lt;hr/&gt;</code>), which looks the same; includes in encodings
+other than UTF-8 and ISO-8859-1.</li>
+</ul>
+</main></body></html>"""
+    (OUT / "differences.html").write_text(page)
+    print(OUT / "differences.html")
+
+
 def main():
     subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidocrs-html",
                     "-p", "asciidocrs-pdf", "-p", "asciidocrs-format", "-p", "asciidocrs-lint"], cwd=REPO, check=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    if "--differences" in sys.argv[1:]:
+        return differences()
     parts = ["<h2>HTML: Asciidoctor (Ruby) and asciidoctor-rs</h2>"]
     parts += [section_html(p) for p in sorted((SHOWCASE / "html").glob("*.adoc"))]
     parts.append("<h2>Man pages: Asciidoctor (Ruby) and asciidoctor-rs</h2>")

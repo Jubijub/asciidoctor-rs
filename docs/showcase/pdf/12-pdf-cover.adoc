@@ -1,0 +1,5 @@
+// differs (not done): a PDF file as the cover: Ruby imports its first page, here there is no cover.
+= A document with a cover
+:front-cover-image: image:support/cover.pdf[]
+
+The body.

@@ -1,0 +1,11 @@
+// differs (small): in a table cell, a wrapped line that holds only a code span is as high as a line of the cell's font in Ruby, of the code font here: 1 to 5 pt.
+= Code in a cell
+
+[cols="1,5"]
+|===
+|Before it we have `registerExte`
+|The last line of the first cell holds only code.
+
+|Next
+|This row starts higher or lower.
+|===

@@ -530,7 +530,11 @@ impl Layout<'_> {
     }
 
     fn color(&self, key: &str) -> Option<Rgb> {
-        self.theme.color(key).and_then(to_rgb)
+        match self.theme.color(key) {
+            Some(color) => to_rgb(color),
+            // the base theme is read as it is: its colours are strings
+            None => to_rgb(&Color::Hex(self.theme.str(key)?.to_owned())),
+        }
     }
 
     fn str(&self, key: &str) -> Option<&str> {
@@ -2591,6 +2595,7 @@ impl Layout<'_> {
         };
         let stroke = self
             .color("code_border_color")
+            .or(self.color("base_border_color"))
             .filter(|_| border_width > 0.0)
             .map(|c| (c, border_width));
         let (x, w) = (self.x, self.width);
@@ -2766,6 +2771,7 @@ impl Layout<'_> {
             .filter(|c| *c != [255, 255, 255]);
         let stroke = self
             .color(&format!("{category}_border_color"))
+            .or(self.color("base_border_color"))
             .filter(|_| border_width > 0.0)
             .map(|c| (c, border_width));
         let paint = self.block_paint(category, fill, stroke);
