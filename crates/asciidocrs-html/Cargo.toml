@@ -18,7 +18,10 @@ asciidocrs-parser.workspace = true
 giallo.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
-# the embeds: oEmbed and Open Graph, fetched with allow-uri-read
-ureq = "3"
 # AsciiMath as MathML, for EPUB
 mathemascii = "0.4"
+
+# what allow-uri-read fetches: the embeds (oEmbed and Open Graph), images, includes. Not in a
+# browser, which has no sockets.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ureq = "3"

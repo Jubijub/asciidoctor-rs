@@ -10,5 +10,6 @@
     "strict": true,
     "sourceMap": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/web", "src/test/web.ts"]
 }

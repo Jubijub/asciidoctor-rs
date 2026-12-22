@@ -121,6 +121,17 @@ cargo --version   # 1.99 or later
 `tck/run-tck.sh` runs with macOS's `/bin/bash` 3.2.
 It avoids the bash 4+ behaviour it would otherwise depend on (see the comment at its top), and it was checked on macOS on 2026-12-12.
 
+=== The extension for the browser
+
+`npm run web`, `npm run test:web` and `npm run package`, in `editors/vscode`, build the language server as WebAssembly.
+On any system:
+
+[source,sh]
+----
+rustup target add wasm32-wasip1
+rustup component add llvm-tools
+----
+
 [#tck]
 == Running the TCK
 

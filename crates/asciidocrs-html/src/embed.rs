@@ -20,7 +20,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -154,38 +153,61 @@ pub trait Fetch {
     fn get(&self, url: &str) -> Result<String, String>;
 }
 
-/// Fetches over HTTP, with a timeout and a generic user agent.
-pub struct Http {
-    agent: ureq::Agent,
-}
+/// Over HTTP.
+#[cfg(not(target_family = "wasm"))]
+mod http {
+    use std::time::Duration;
 
-impl Default for Http {
-    fn default() -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(15)))
-            .user_agent("Mozilla/5.0 (compatible; asciidocrs embed)")
-            .build()
-            .into();
-        Http { agent }
+    use super::Fetch;
+
+    /// Fetches over HTTP, with a timeout and a generic user agent.
+    pub struct Http {
+        agent: ureq::Agent,
+    }
+
+    impl Default for Http {
+        fn default() -> Self {
+            let agent = ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(15)))
+                .user_agent("Mozilla/5.0 (compatible; asciidocrs embed)")
+                .build()
+                .into();
+            Http { agent }
+        }
+    }
+
+    impl Fetch for Http {
+        fn get(&self, url: &str) -> Result<String, String> {
+            let mut response = self
+                .agent
+                .get(url)
+                .header("Accept-Language", "en")
+                .call()
+                .map_err(|e| e.to_string())?;
+            response
+                .body_mut()
+                .with_config()
+                .limit(5 * 1024 * 1024)
+                .read_to_string()
+                .map_err(|e| e.to_string())
+        }
     }
 }
 
-impl Fetch for Http {
-    fn get(&self, url: &str) -> Result<String, String> {
-        let mut response = self
-            .agent
-            .get(url)
-            .header("Accept-Language", "en")
-            .call()
-            .map_err(|e| e.to_string())?;
-        response
-            .body_mut()
-            .with_config()
-            .limit(5 * 1024 * 1024)
-            .read_to_string()
-            .map_err(|e| e.to_string())
+/// Not at all.
+#[cfg(target_family = "wasm")]
+mod http {
+    #[derive(Default)]
+    pub struct Http;
+
+    impl super::Fetch for Http {
+        fn get(&self, _url: &str) -> Result<String, String> {
+            Err("no network here".to_owned())
+        }
     }
 }
+
+pub use http::Http;
 
 /// Resolves URLs to embeds.
 pub struct Resolver {

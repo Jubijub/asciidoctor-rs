@@ -7,9 +7,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { LanguageClient } from "vscode-languageclient/node";
 
 import { Asciidoctor, usesAsciidoctor } from "./asciidoctor";
+import { LanguageClient, fileUri, isFile, isWeb } from "./platform";
 import { conversion, expand, folderOf, setting } from "./settings";
 
 export type Format = "html" | "docbook5" | "epub" | "pdf";
@@ -59,7 +59,7 @@ export async function exportDocument(
   if (!client) {
     return undefined;
   }
-  if (document.uri.scheme !== "file") {
+  if (!isFile(document.uri)) {
     void vscode.window.showWarningMessage(
       vscode.l10n.t("Save the document before exporting it."),
     );
@@ -70,7 +70,7 @@ export async function exportDocument(
     output = pdfPath(document.uri);
     if (setting<boolean>("pdf.askOutputLocation", document.uri)) {
       const chosen = await vscode.window.showSaveDialog({
-        defaultUri: vscode.Uri.file(output),
+        defaultUri: fileUri(output),
         filters: { PDF: ["pdf"] },
       });
       if (!chosen) {
@@ -89,7 +89,10 @@ export async function exportDocument(
     const done = vscode.l10n.t("Exported {0}", path.basename(written));
     void vscode.window.showInformationMessage(done, open).then((choice) => {
       if (choice === open) {
-        void vscode.env.openExternal(vscode.Uri.file(written));
+        const file = fileUri(written);
+        void (isWeb
+          ? vscode.commands.executeCommand("vscode.open", file)
+          : vscode.env.openExternal(file));
       }
     });
     return written;
@@ -115,7 +118,7 @@ async function convert(
       return asciidoctor.export(client, document, to, out, attributes);
     }
     const result = await client.sendRequest<{ path: string }>("asciidoc/export", {
-      textDocument: { uri: uri.toString() },
+      textDocument: { uri: client.code2ProtocolConverter.asUri(uri) },
       format: to,
       output: out,
       ...given,
@@ -123,7 +126,7 @@ async function convert(
     });
     return result.path;
   };
-  const engine = format === "pdf" ? setting<string>("pdf.engine", uri) : "asciidocrs";
+  const engine = format === "pdf" && !isWeb ? setting<string>("pdf.engine", uri) : "asciidocrs";
   const command = (name: string, fallback: string) =>
     expand(setting<string>(name, uri) ?? "", uri) || fallback;
   if (output && engine === "asciidoctor-pdf") {

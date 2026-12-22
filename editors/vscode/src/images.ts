@@ -4,7 +4,7 @@
 
 import * as path from "path";
 import * as vscode from "vscode";
-import { LanguageClient } from "vscode-languageclient/node";
+import { LanguageClient, fileUri, isFile } from "./platform";
 
 import { setting } from "./settings";
 
@@ -76,7 +76,7 @@ async function exists(uri: vscode.Uri): Promise<boolean> {
 async function free(directory: string, name: string, taken: Set<string>): Promise<vscode.Uri> {
   const { name: stem, ext } = path.parse(name);
   for (let n = 0; ; n++) {
-    const uri = vscode.Uri.file(path.join(directory, n ? `${stem}-${n}${ext}` : name));
+    const uri = fileUri(path.join(directory, n ? `${stem}-${n}${ext}` : name));
     if (!taken.has(uri.fsPath) && !(await exists(uri))) {
       taken.add(uri.fsPath);
       return uri;
@@ -96,15 +96,16 @@ export class Images implements vscode.DocumentDropEditProvider, vscode.DocumentP
     if (sources.length === 0) {
       return [];
     }
-    const place = (await this.client()
+    const client = this.client();
+    const place = (await client
       ?.sendRequest<Place | null>("asciidoc/images", {
-        textDocument: { uri: document.uri.toString() },
+        textDocument: { uri: client.code2ProtocolConverter.asUri(document.uri) },
         position: { line: position.line, character: position.character },
       })
       .catch(() => undefined)) ?? { imagesdir: "", antora: false };
     const files = sources.filter((s) => "uri" in s);
     const out: Edit[] = [];
-    const directory = document.uri.scheme === "file" ? place.directory : undefined;
+    const directory = isFile(document.uri) ? place.directory : undefined;
     const outside = sources.some(
       (s) => !("uri" in s) || !directory || !within(s.uri.fsPath, directory),
     );

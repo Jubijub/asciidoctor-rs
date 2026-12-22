@@ -3,8 +3,10 @@ tasks/**
 tsconfig.json
 **/*.map
 out/test/**
+out/web/test.js
 test-workspace/**
 .vscode-test/**
+.vscode-test-web/**
 media/vendor/highlightjs/styles/**/*.css
 !media/vendor/highlightjs/styles/**/*.min.css
 l10n/bundle.l10n.json

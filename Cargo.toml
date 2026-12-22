@@ -19,3 +19,12 @@ serde_json = "1"
 # EUPL-1.2 (weak copyleft), accepted 2026-12-14: see docs/converters.adoc
 giallo = { version = "0.6", features = ["dump"] }
 jiff = "0.2"
+
+# the language server for the web (WebAssembly): small
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

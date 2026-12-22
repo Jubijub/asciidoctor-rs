@@ -272,6 +272,7 @@ async function images(folder: string): Promise<void> {
   await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
   const client = () =>
     ({
+      code2ProtocolConverter: { asUri: String },
       sendRequest: async () => ({
         imagesdir: "images",
         directory: path.join(folder, "images"),

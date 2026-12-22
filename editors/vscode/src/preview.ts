@@ -4,10 +4,10 @@
 
 import * as path from "path";
 import * as vscode from "vscode";
-import { LanguageClient } from "vscode-languageclient/node";
 
 import { Asciidoctor, usesAsciidoctor } from "./asciidoctor";
 import { Page, Rendered, contributed, page } from "./page";
+import { LanguageClient, fileUri } from "./platform";
 import { Security } from "./security";
 import { Attributes, changes, conversion, expand, folderOf, previewStyle, setting } from "./settings";
 
@@ -60,7 +60,7 @@ function rendering(
     return shared.asciidoctor.render(client, document, attributes, languages);
   }
   return client.sendRequest<Rendered>("asciidoc/render", {
-    textDocument: { uri: uri.toString() },
+    textDocument: { uri: client.code2ProtocolConverter.asUri(uri) },
     ...conversion(uri),
     attributes,
     stylesheet: false,
@@ -69,7 +69,7 @@ function rendering(
 
 class Preview {
   private readonly subscriptions: vscode.Disposable[] = [];
-  private timer: NodeJS.Timeout | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
   private lastRender = 0;
   private rendering = false;
   private again = false;
@@ -315,7 +315,7 @@ class Preview {
     const inPreview =
       setting<string>("preview.openLinksToAsciidocFiles", this.resource) === "inPreview";
     for (const candidate of path.extname(file) ? [file] : [file, `${file}.adoc`]) {
-      const uri = this.resource.with({ path: vscode.Uri.file(candidate).path });
+      const uri = this.resource.with({ path: fileUri(candidate).path });
       const document = await vscode.workspace.openTextDocument(uri).then(
         (d) => d,
         () => undefined,
@@ -329,7 +329,7 @@ class Preview {
         return;
       }
     }
-    await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(file));
+    await vscode.commands.executeCommand("vscode.open", fileUri(file));
   }
 
   /// The line of a fragment: that of the block with this ID in the HTML of the document, or
@@ -408,7 +408,7 @@ function webviewOptions(resource: vscode.Uri, extension: vscode.Uri): vscode.Web
   for (const style of styles) {
     if (style && !/^(https?|file):/i.test(style)) {
       const file = path.resolve(folderOf(resource), expand(style, resource));
-      roots.push(vscode.Uri.file(path.dirname(file)));
+      roots.push(fileUri(path.dirname(file)));
     }
   }
   return { enableScripts: true, localResourceRoots: roots };

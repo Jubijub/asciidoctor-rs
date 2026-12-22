@@ -41,9 +41,15 @@ What differs:
   document sets another highlighter;
 - extensions of Asciidoctor.js and templates run when `asciidocrs.engine` is `asciidoctor.js`
   only;
-- it needs the server, a native program: no VS Code for the Web;
 - `asciidoctor-pdf` has to be installed for its engine: the extension doesn't do it with
   Bundler.
+
+## In the browser
+
+In VS Code for the Web (vscode.dev, github.dev), the server runs as WebAssembly in the browser:
+nothing to install, and the documents aren't sent anywhere. The diagnostics, the formatter,
+the completion, the preview and the exports are the same. What needs a computer isn't there:
+Asciidoctor.js, `asciidoctor-pdf` and `wkhtmltopdf`, and the remote images of a PDF or an EPUB.
 
 ## Asciidoctor.js
 
@@ -81,5 +87,9 @@ Or set `asciidocrs.server.path` to the executable.
 (set `VSCODE_PATH` to the `Code` executable of an installed one), against the debug build of
 the server (`cargo build -p asciidocrs-lsp` first); with `SCREENSHOTS` set to a folder, it
 puts pictures of the previews there.
+
+`npm run test:web` builds the browser's version and runs its test in VS Code for the Web, in a
+headless Chromium. It needs `rustup target add wasm32-wasip1` and
+`rustup component add llvm-tools`; so does `npm run package`.
 
 The work of others it includes is listed in `THIRD-PARTY-NOTICES`.

@@ -8,7 +8,7 @@ import * as fs from "fs";
 import { createRequire } from "module";
 import * as path from "path";
 import * as vscode from "vscode";
-import { LanguageClient } from "vscode-languageclient/node";
+import { LanguageClient } from "./platform";
 
 import type { Rendered } from "./page";
 import { conversion, expand, folderOf, setting } from "./settings";
@@ -219,7 +219,7 @@ export class Asciidoctor implements vscode.Disposable {
   ): Promise<{ options: any; context: Context; watch: (doc: Node) => void; restore: () => void }> {
     const uri = document.uri;
     const given = conversion(uri);
-    const request = { textDocument: { uri: uri.toString() } };
+    const request = { textDocument: { uri: client.code2ProtocolConverter.asUri(uri) } };
     const context = await client.sendRequest<Context | null>("asciidoc/context", {
       ...request,
       attributes: { ...given.attributes, ...more },

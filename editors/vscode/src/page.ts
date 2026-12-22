@@ -2,10 +2,10 @@
 // it: a security policy, the stylesheets, the local copies of what the document would load
 // from the web (highlight.js, Font Awesome, MathJax), the scripts of the preview.
 
-import * as crypto from "crypto";
 import * as path from "path";
 import * as vscode from "vscode";
 
+import { fileUri } from "./platform";
 import { Security } from "./security";
 import { Style, expand, folderOf, setting } from "./settings";
 
@@ -128,14 +128,14 @@ function stylesheet(sheet: string, context: Context): string {
   const { uri } = context.document;
   const file = /^file:/i.test(sheet)
     ? vscode.Uri.parse(sheet)
-    : vscode.Uri.file(path.resolve(folderOf(uri), expand(sheet, uri)));
+    : fileUri(path.resolve(folderOf(uri), expand(sheet, uri)));
   return context.webview.asWebviewUri(file).toString();
 }
 
 export function page(rendered: Rendered, context: Context): Page {
   const { webview, extension, document, security, state } = context;
   const { uri } = document;
-  const nonce = crypto.randomBytes(16).toString("hex");
+  const nonce = globalThis.crypto.randomUUID();
   const media = (...file: string[]) =>
     webview.asWebviewUri(vscode.Uri.joinPath(extension, "media", ...file)).toString();
   const vendor = (...file: string[]) => media("vendor", ...file);

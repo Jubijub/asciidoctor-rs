@@ -4,13 +4,13 @@
 
 import * as path from "path";
 import * as vscode from "vscode";
-import { LanguageClient, LanguageClientOptions, ServerOptions } from "vscode-languageclient/node";
 
 import { Asciidoctor } from "./asciidoctor";
 import { Antora } from "./antora";
 import { Format, exportDocument } from "./export";
 import { toggleSpan } from "./format";
 import { COPY, Images, LINK, PASTED } from "./images";
+import { LanguageClient, LanguageClientOptions, fileUri, schemes, startServer } from "./platform";
 import { Previews } from "./preview";
 import { Security } from "./security";
 import { changes, conversion, expand, setting } from "./settings";
@@ -22,21 +22,11 @@ let client: LanguageClient | undefined;
 let antora: Antora;
 let previews: Previews;
 
-/// The executable of the server: a relative path (one with a separator) starts from the first
-/// workspace folder, a bare name is looked for on PATH.
-function serverPath(): string {
-  const command = expand(setting<string>("server.path") || "asciidocrs-lsp");
-  const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  return folder && !path.isAbsolute(command) && /[\\/]/.test(command)
-    ? path.resolve(folder, command)
-    : command;
-}
-
 /// The settings the server uses.
 function serverSettings(): object {
   const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
   return {
-    attributes: conversion(folder ?? vscode.Uri.file(path.sep)).attributes,
+    attributes: conversion(folder ?? fileUri(path.sep)).attributes,
     diagnostics: setting<boolean>("debug.enableErrorDiagnostics", folder),
     antora: {
       enabled: antora.enabled,
@@ -46,12 +36,9 @@ function serverSettings(): object {
 }
 
 /// Starts the server; the cheat sheet, a file of the extension, isn't linted.
-async function start(cheatSheet: vscode.Uri): Promise<void> {
-  const command = serverPath();
-  const options: ServerOptions = { run: { command }, debug: { command } };
+async function start(context: vscode.ExtensionContext, cheatSheet: vscode.Uri): Promise<void> {
   const clientOptions: LanguageClientOptions = {
-    // not the old versions of a file, in a diff
-    documentSelector: ["file", "untitled"].map((scheme) => ({ scheme, language: "asciidoc" })),
+    documentSelector: [...new Set([...schemes(), cheatSheet.scheme])].map((scheme) => ({ scheme, language: "asciidoc" })),
     initializationOptions: serverSettings(),
     middleware: {
       handleDiagnostics: (uri, diagnostics, next) =>
@@ -68,19 +55,12 @@ async function start(cheatSheet: vscode.Uri): Promise<void> {
       ].map((files) => vscode.workspace.createFileSystemWatcher(files)),
     },
   };
-  const starting = new LanguageClient("asciidocrs", "AsciiDoc (asciidocrs)", options, clientOptions);
   try {
-    await starting.start();
-    client = starting;
+    client = await startServer(context, clientOptions);
     previews.refresh();
   } catch (error) {
-    void vscode.window.showErrorMessage(
-      vscode.l10n.t(
-        "Cannot start the AsciiDoc language server ({0}): {1}. Install it (cargo install --path crates/asciidocrs-lsp) or set asciidocrs.server.path.",
-        command,
-        String(error),
-      ),
-    );
+    const message = error instanceof Error ? error.message : String(error);
+    void vscode.window.showErrorMessage(message);
   }
 }
 
@@ -184,7 +164,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   command("toggleMonospace", "toggleMonospace", () => toggleSpan("`"));
   command("restartServer", undefined, async () => {
     await stop();
-    await start(cheatSheet);
+    await start(context, cheatSheet);
   });
 
   const selector = { language: "asciidoc" };
@@ -207,7 +187,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (changes(event, "server.path")) {
         await stop();
-        await start(cheatSheet);
+        await start(context, cheatSheet);
       } else if (
         ["preview.asciidoctorAttributes", "debug", "antora", "extensions"].some((name) =>
           changes(event, name),
@@ -217,7 +197,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
   );
-  await start(cheatSheet);
+  await start(context, cheatSheet);
   if (vscode.window.activeTextEditor) {
     void antora.offer(vscode.window.activeTextEditor.document);
   }

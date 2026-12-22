@@ -21,6 +21,7 @@
     "onWebviewPanel:asciidocrs.preview"
   ],
   "main": "./out/extension.js",
+  "browser": "./out/web/extension.js",
   "l10n": "./l10n",
   "capabilities": {
     "untrustedWorkspaces": {
@@ -39,7 +40,10 @@
         "asciidocrs.extensions.kroki.serverUrl"
       ]
     },
-    "virtualWorkspaces": false
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "%virtual%"
+    }
   },
   "contributes": {
     "languages": [
@@ -768,11 +772,14 @@
   "scripts": {
     "assets": "node tasks/copy-assets.mjs",
     "compile": "node -e \"fs.rmSync('out', { recursive: true, force: true })\" && tsc -p ./",
+    "web": "tsc -p src/web && node tasks/build-web.mjs",
     "watch": "tsc -watch -p ./",
-    "vscode:prepublish": "npm run assets && npm run compile",
+    "vscode:prepublish": "npm run assets && npm run compile && npm run web",
     "package": "vsce package",
     "pretest": "npm run assets && npm run compile",
-    "test": "node ./out/test/run.js"
+    "test": "node ./out/test/run.js",
+    "pretest:web": "npm run assets && npm run web",
+    "test:web": "node tasks/test-web.mjs"
   },
   "dependencies": {
     "@asciidoctor/core": "^4.4.0",
@@ -791,12 +798,16 @@
     "@mermaid-js/mermaid-zenuml": "^0.2.3",
     "@plantuml/core": "^1.2026.7",
     "@types/node": "^20.0.0",
+    "@types/path-browserify": "^1.0.3",
     "@types/vscode": "^1.97.0",
     "@vscode/test-electron": "^2.4.0",
+    "@vscode/test-web": "^0.0.81",
     "@vscode/vsce": "^3.9.2",
+    "esbuild": "^0.28.2",
     "font-awesome": "^4.7.0",
     "mathjax": "^4.1.3",
     "mermaid": "^11.16.0",
+    "path-browserify": "^1.0.1",
     "typescript": "^5.4.0"
   }
 }

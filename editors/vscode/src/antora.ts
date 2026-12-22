@@ -1,12 +1,18 @@
 // Whether Antora's documents are read as such, a choice kept for the workspace.
 
-import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 
+import { fileUri, isFile } from "./platform";
 import { setting } from "./settings";
 
 const KEY = "antoraSupport";
+
+const exists = (uri: vscode.Uri) =>
+  vscode.workspace.fs.stat(uri).then(
+    () => true,
+    () => false,
+  );
 
 export class Antora {
   private asked = false;
@@ -38,14 +44,14 @@ export class Antora {
       this.asked ||
       this.state.get(KEY) !== undefined ||
       document.languageId !== "asciidoc" ||
-      document.uri.scheme !== "file" ||
+      !isFile(document.uri) ||
       !setting<boolean>("antora.showEnableAntoraPrompt", document.uri)
     ) {
       return;
     }
     const root = vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath;
     let directory = path.dirname(document.uri.fsPath);
-    while (!fs.existsSync(path.join(directory, "antora.yml"))) {
+    while (!(await exists(fileUri(path.join(directory, "antora.yml"))))) {
       const up = path.dirname(directory);
       if (directory === root || up === directory) {
         return;
