@@ -104,7 +104,7 @@ pub fn decode_references(text: &str) -> String {
 /// Applies the `replacements` substitution to a text node, `before` and `after` being what
 /// surrounds it.
 pub fn replacements(text: &str, before: Edge, after: Edge) -> String {
-    if !text.contains(['(', '-', '.', '`', '\'', '>', '<', '&']) {
+    if !PATTERNS.iter().any(|(needle, _)| text.contains(needle)) {
         return text.to_owned();
     }
     let mut chars: Vec<char> = Vec::with_capacity(text.len() + 2);
@@ -115,8 +115,13 @@ pub fn replacements(text: &str, before: Edge, after: Edge) -> String {
     if after == Edge::Tag {
         chars.push(TAG);
     }
-    for pattern in PATTERNS {
-        chars = gsub(&chars, *pattern);
+    // one may leave what another looks for: `<\->` is `<->` once the arrow is unescaped
+    let mut changed = false;
+    for (needle, pattern) in PATTERNS {
+        if changed || text.contains(needle) {
+            chars = gsub(&chars, *pattern);
+            changed = true;
+        }
     }
     chars.into_iter().filter(|&c| c != TAG).collect()
 }
@@ -124,20 +129,21 @@ pub fn replacements(text: &str, before: Edge, after: Edge) -> String {
 /// A replacement pattern: at a position, the length of the match and its replacement.
 type Pattern = fn(&[char], usize) -> Option<(usize, String)>;
 
-const PATTERNS: &[Pattern] = &[
-    |c, i| fixed(c, i, "(C)", "\u{a9}"),
-    |c, i| fixed(c, i, "(R)", "\u{ae}"),
-    |c, i| fixed(c, i, "(TM)", "\u{2122}"),
-    spaced_em_dash,
-    em_dash,
-    |c, i| fixed(c, i, "...", "\u{2026}\u{200b}"),
-    |c, i| fixed(c, i, "`'", "\u{2019}"),
-    apostrophe,
-    |c, i| fixed(c, i, "->", "\u{2192}"),
-    |c, i| fixed(c, i, "=>", "\u{21d2}"),
-    |c, i| fixed(c, i, "<-", "\u{2190}"),
-    |c, i| fixed(c, i, "<=", "\u{21d0}"),
-    entity,
+/// The patterns, each with what its matches hold.
+const PATTERNS: &[(&str, Pattern)] = &[
+    ("(C)", |c, i| fixed(c, i, "(C)", "\u{a9}")),
+    ("(R)", |c, i| fixed(c, i, "(R)", "\u{ae}")),
+    ("(TM)", |c, i| fixed(c, i, "(TM)", "\u{2122}")),
+    ("--", spaced_em_dash),
+    ("--", em_dash),
+    ("...", |c, i| fixed(c, i, "...", "\u{2026}\u{200b}")),
+    ("`'", |c, i| fixed(c, i, "`'", "\u{2019}")),
+    ("'", apostrophe),
+    ("->", |c, i| fixed(c, i, "->", "\u{2192}")),
+    ("=>", |c, i| fixed(c, i, "=>", "\u{21d2}")),
+    ("<-", |c, i| fixed(c, i, "<-", "\u{2190}")),
+    ("<=", |c, i| fixed(c, i, "<=", "\u{21d0}")),
+    ("&", entity),
 ];
 
 /// `String#gsub`: replaces every match, scanning from the end of the previous one.

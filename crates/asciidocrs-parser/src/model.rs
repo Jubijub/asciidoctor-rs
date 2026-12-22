@@ -792,16 +792,31 @@ impl Callouts {
 
 /// The source range of a node without the trivia (and line terminators) at its end.
 pub(crate) fn content_range(node: &SyntaxNode) -> Option<Loc> {
-    let mut tokens = node
-        .descendants_with_tokens()
-        .filter_map(SyntaxElement::into_token)
-        .filter(|t| !t.kind().is_trivia() && t.kind() != NEWLINE && !t.text().is_empty());
-    let first = tokens.next()?;
-    let last = tokens.last().unwrap_or_else(|| first.clone());
-    Some((
-        first.text_range().start().into(),
-        last.text_range().end().into(),
-    ))
+    let content =
+        |t: &SyntaxToken| !t.kind().is_trivia() && t.kind() != NEWLINE && !t.text().is_empty();
+    let range = node.text_range();
+    let inside = |t: &SyntaxToken| range.contains_range(t.text_range());
+    // from both ends (rowan finds no token at an end where a node is empty)
+    let (first, last) = match (node.first_token(), node.last_token()) {
+        (Some(first), Some(last)) => (
+            std::iter::successors(Some(first), SyntaxToken::next_token)
+                .take_while(inside)
+                .find(content)?,
+            std::iter::successors(Some(last), SyntaxToken::prev_token)
+                .take_while(inside)
+                .find(content)?,
+        ),
+        _ => {
+            let mut tokens = node
+                .descendants_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .filter(content);
+            let first = tokens.next()?;
+            let last = tokens.last().unwrap_or_else(|| first.clone());
+            (first, last)
+        }
+    };
+    Some((start_of(&first), end_of(&last)))
 }
 
 fn start_of(token: &SyntaxToken) -> usize {

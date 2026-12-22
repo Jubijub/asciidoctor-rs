@@ -24,16 +24,18 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::{Atom, MacroAtom, PartAtom, Subs};
+use super::{Atom, Chars, MacroAtom, PartAtom, Subs, for_contents};
 use crate::lines::is_word_char;
 use crate::syntax::SyntaxKind::{self, *};
 
 /// Finds the macros in `atoms`. `text` is the parsed text, `values` the values of its
 /// attribute references; `bibliography` for the text of a bibliography list item; `raw` when
-/// the special characters of the text aren't escaped by then.
+/// the special characters of the text aren't escaped by then; `chars` those of the text.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     mut atoms: Vec<Atom>,
     text: &str,
+    mut chars: Chars,
     values: &HashMap<usize, String>,
     bibliography: bool,
     experimental: bool,
@@ -46,16 +48,25 @@ pub(super) fn run(
         raw,
         compat: false,
     };
-    let mut matchers: Vec<Matcher> = Vec::new();
-    if experimental {
-        matchers.extend([kbd_btn as Matcher, menu_macro, menu_quoted]);
-    }
-    matchers.extend([image as Matcher, indexterm, url, link_macro, email]);
-    if bibliography {
-        matchers.push(biblio_anchor);
-    }
-    matchers.extend([anchor as Matcher, xref, footnote]);
-    for matcher in matchers {
+    values.values().for_each(|value| chars.add(value));
+    // each with characters its matches hold: without them, it has nothing to find
+    let colon = chars.has(':');
+    let bracket = chars.has('[');
+    let matchers: [(bool, Matcher); 12] = [
+        (experimental && colon && bracket, kbd_btn),
+        (experimental && colon && bracket, menu_macro),
+        (experimental && chars.has('"'), menu_quoted),
+        (colon && bracket, image),
+        (colon || chars.has('('), indexterm),
+        (colon && chars.has('/'), url),
+        (colon && bracket, link_macro),
+        (chars.has('@'), email),
+        (bibliography && bracket, biblio_anchor),
+        (bracket, anchor),
+        (colon || chars.any("<&"), xref),
+        (colon && bracket, footnote),
+    ];
+    for (_, matcher) in matchers.into_iter().filter(|(runs, _)| *runs) {
         atoms = pass(atoms, matcher, &cx, escapes);
     }
     atoms
@@ -76,6 +87,7 @@ struct Cx<'a> {
 pub(super) fn passthroughs(
     mut atoms: Vec<Atom>,
     text: &str,
+    chars: Chars,
     compat: bool,
     escapes: &mut Vec<usize>,
 ) -> Vec<Atom> {
@@ -86,7 +98,12 @@ pub(super) fn passthroughs(
         raw: true,
         compat,
     };
-    for matcher in [pass_macro as Matcher, inline_pass, stem] {
+    let matchers: [(bool, Matcher); 3] = [
+        (chars.any("+$:"), pass_macro),
+        (chars.any("+`"), inline_pass),
+        (chars.has(':') && chars.has('['), stem),
+    ];
+    for (_, matcher) in matchers.into_iter().filter(|(runs, _)| *runs) {
         atoms = pass(atoms, matcher, &cx, escapes);
     }
     atoms
@@ -116,8 +133,8 @@ struct View {
 impl View {
     fn new(atoms: &[Atom], cx: &Cx<'_>) -> Self {
         let mut view = View {
-            chars: Vec::new(),
-            atom: Vec::new(),
+            chars: Vec::with_capacity(atoms.len()),
+            atom: Vec::with_capacity(atoms.len()),
             starts: Vec::with_capacity(atoms.len() + 1),
         };
         let escape = !cx.raw;
@@ -485,42 +502,15 @@ fn first_positional(chars: &[char], r: Range<usize>) -> Option<Range<usize>> {
 }
 
 /// Runs one macro pass over `atoms`, and over the content of their spans and macros.
-fn pass(atoms: Vec<Atom>, matcher: Matcher, cx: &Cx<'_>, escapes: &mut Vec<usize>) -> Vec<Atom> {
-    let mut nested = |children: Vec<Atom>, before: char, after: char| {
-        let mut with_edges = Vec::with_capacity(children.len() + 2);
-        with_edges.push(Atom::Edge(before));
-        with_edges.extend(children);
-        with_edges.push(Atom::Edge(after));
-        pass(with_edges, matcher, cx, escapes)
-            .into_iter()
-            .filter(|a| !matches!(a, Atom::Edge(_)))
-            .collect::<Vec<_>>()
-    };
-    let atoms: Vec<Atom> = atoms
-        .into_iter()
-        .map(|atom| match atom {
-            Atom::Span(mut s) => {
-                let (before, after) = if s.pass.entities {
-                    (';', '&')
-                } else {
-                    ('>', '<')
-                };
-                s.children = nested(std::mem::take(&mut s.children), before, after);
-                Atom::Span(s)
-            }
-            // the content of a passthrough gets its own substitutions, later
-            Atom::Macro(m) if m.kind == PASS => Atom::Macro(m),
-            Atom::Macro(mut m) => {
-                for part in &mut m.parts {
-                    if let PartAtom::Text(_, children) = part {
-                        *children = nested(std::mem::take(children), '>', '<');
-                    }
-                }
-                Atom::Macro(m)
-            }
-            atom => atom,
-        })
-        .collect();
+fn pass(
+    mut atoms: Vec<Atom>,
+    matcher: Matcher,
+    cx: &Cx<'_>,
+    escapes: &mut Vec<usize>,
+) -> Vec<Atom> {
+    for_contents(&mut atoms, &mut |children| {
+        pass(children, matcher, cx, escapes)
+    });
 
     let view = View::new(&atoms, cx);
     let scan = Scan {
@@ -610,7 +600,7 @@ enum Prefix {
 /// (?:([^\s\[\]]+)\[(|.*?[^\\])\]|\2([^\s]+?)&gt;|([^\s\[\]<]*([^\s,.?!\[\]<\)])))
 /// ```
 fn url(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
-    let mut prefixes: Vec<(Range<usize>, Prefix)> = Vec::with_capacity(2);
+    let mut prefixes: Vec<(Range<usize>, Prefix)> = Vec::new();
     if p == 0 || scan.at(p - 1) == Some('\n') {
         prefixes.push((p..p, Prefix::Other));
     }
@@ -1042,13 +1032,10 @@ fn is_legacy(scan: &Scan<'_>, r: &Range<usize>) -> bool {
 /// ```
 fn pass_macro(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
     // `(?:(\\?)\[([^\[\]]+)\])?`, tried with the attribute list first
-    let mut starts = Vec::with_capacity(2);
     let escaped_list = scan.at(p) == Some('\\');
-    if let Some(close) = attrlist_at(scan, p + usize::from(escaped_list)) {
-        starts.push((Some((p + usize::from(escaped_list), close)), close + 1));
-    }
-    starts.push((None, p));
-    for (list, q) in starts {
+    let open = p + usize::from(escaped_list);
+    let with_list = attrlist_at(scan, open).map(|close| (Some((open, close)), close + 1));
+    for (list, q) in with_list.into_iter().chain([(None, p)]) {
         // `(\\{0,2})`, greedy, then the boundary
         let mut backslashes = 0;
         while backslashes < 2 && scan.at(q + backslashes) == Some('\\') {
@@ -1175,7 +1162,7 @@ fn inline_pass(scan: &Scan<'_>, p: usize) -> Option<(usize, Outcome)> {
         return compat_inline_pass(scan, p);
     }
     // the alternatives of the first group: (where what follows starts, `\2` is set, it is `\`)
-    let mut preceding: Vec<(usize, bool, bool)> = Vec::with_capacity(3);
+    let mut preceding: Vec<(usize, bool, bool)> = Vec::new();
     let line_start = p == 0 || scan.at(p - 1) == Some('\n');
     let c = scan.at(p)?;
     if line_start && (c == '[' || c == '+') {

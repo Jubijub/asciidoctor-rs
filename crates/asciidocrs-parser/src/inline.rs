@@ -244,6 +244,33 @@ impl Atom {
     }
 }
 
+/// The ASCII characters of a text: a pass whose marks aren't among them has nothing to find, so
+/// it doesn't run (Asciidoctor looks for them in the text too, before most of its passes).
+#[derive(Debug, Clone, Copy, Default)]
+struct Chars(u128);
+
+impl Chars {
+    fn of(text: &str) -> Self {
+        let mut chars = Self::default();
+        chars.add(text);
+        chars
+    }
+
+    fn add(&mut self, text: &str) {
+        for b in text.bytes().filter(u8::is_ascii) {
+            self.0 |= 1 << b;
+        }
+    }
+
+    fn has(self, c: char) -> bool {
+        c.is_ascii() && self.0 & (1 << c as u32) != 0
+    }
+
+    fn any(self, chars: &str) -> bool {
+        chars.chars().any(|c| self.has(c))
+    }
+}
+
 /// What the content of a span may be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Content {
@@ -791,6 +818,7 @@ pub fn parse(
     let atoms: Vec<Atom> = text.char_indices().map(|(i, c)| Atom::Ch(i, c)).collect();
     let mut state = State {
         text,
+        chars: Chars::of(text),
         resolve,
         values: HashMap::new(),
         values_subs: HashMap::new(),
@@ -814,6 +842,8 @@ pub fn parse(
 
 struct State<'a> {
     text: &'a str,
+    /// Those of `text`.
+    chars: Chars,
     resolve: &'a mut dyn FnMut(&str) -> Option<String>,
     values: HashMap<usize, String>,
     values_subs: HashMap<usize, Subs>,
@@ -829,7 +859,8 @@ impl State<'_> {
     /// Applies `subs` to `atoms` (`apply_subs`).
     fn substitute(&mut self, mut atoms: Vec<Atom>, subs: Subs) -> Vec<Atom> {
         if subs.macros && !self.value {
-            atoms = macros::passthroughs(atoms, self.text, self.compat, &mut self.escapes);
+            atoms =
+                macros::passthroughs(atoms, self.text, self.chars, self.compat, &mut self.escapes);
         }
         for sub in subs.sequence() {
             atoms = match sub {
@@ -838,8 +869,13 @@ impl State<'_> {
                         if self.compat { &COMPAT_PASSES } else { &PASSES };
                     passes
                         .iter()
+                        .filter(|pass| {
+                            pass.open.chars().all(|c| self.chars.has(c))
+                                && pass.close.chars().all(|c| self.chars.has(c))
+                        })
                         .fold(atoms, |atoms, pass| apply(atoms, pass, &mut self.escapes))
                 }
+                Sub::Attributes if !self.chars.has('{') => atoms,
                 Sub::Attributes => {
                     let State {
                         text,
@@ -864,12 +900,14 @@ impl State<'_> {
                 Sub::Macros => macros::run(
                     atoms,
                     self.text,
+                    self.chars,
                     &self.values,
                     self.bibliography,
                     self.experimental,
                     !self.value && !subs.before(Sub::SpecialChars, Sub::Macros),
                     &mut self.escapes,
                 ),
+                Sub::PostReplacements if !self.chars.has('+') => atoms,
                 Sub::PostReplacements => hard_breaks(atoms, !self.hardbreaks),
                 // these don't change the structure: the model applies them to the text
                 Sub::SpecialChars | Sub::Replacements | Sub::Callouts => atoms,
@@ -879,15 +917,13 @@ impl State<'_> {
     }
 
     /// Applies the substitutions of each passthrough to its content (`restore_passthroughs`).
-    fn pass_contents(&mut self, atoms: Vec<Atom>) -> Vec<Atom> {
-        atoms
-            .into_iter()
-            .map(|atom| match atom {
-                Atom::Span(mut s) => {
+    fn pass_contents(&mut self, mut atoms: Vec<Atom>) -> Vec<Atom> {
+        for atom in &mut atoms {
+            match atom {
+                Atom::Span(s) => {
                     s.children = self.pass_contents(std::mem::take(&mut s.children));
-                    Atom::Span(s)
                 }
-                Atom::Macro(mut m) => {
+                Atom::Macro(m) => {
                     let pass = m.kind == PASS;
                     for part in &mut m.parts {
                         if let PartAtom::Text(_, children) = part {
@@ -899,11 +935,11 @@ impl State<'_> {
                             };
                         }
                     }
-                    Atom::Macro(m)
                 }
-                atom => atom,
-            })
-            .collect()
+                _ => {}
+            }
+        }
+        atoms
     }
 }
 
@@ -936,45 +972,10 @@ struct Match {
     action: Action,
 }
 
-fn apply(atoms: Vec<Atom>, pass: &'static Pass, escapes: &mut Vec<usize>) -> Vec<Atom> {
+fn apply(mut atoms: Vec<Atom>, pass: &'static Pass, escapes: &mut Vec<usize>) -> Vec<Atom> {
     // The pass runs over the content of the spans made by earlier passes too, but not over
     // the spans it makes itself: a regex substitution does not rescan its replacements.
-    let atoms: Vec<Atom> = atoms
-        .into_iter()
-        .map(|atom| match atom {
-            Atom::Span(mut s) => {
-                let (before, after) = if s.pass.entities {
-                    (';', '&')
-                } else {
-                    ('>', '<')
-                };
-                let mut children = vec![Atom::Edge(before)];
-                children.append(&mut s.children);
-                children.push(Atom::Edge(after));
-                s.children = apply(children, pass, escapes)
-                    .into_iter()
-                    .filter(|a| !matches!(a, Atom::Edge(_)))
-                    .collect();
-                Atom::Span(s)
-            }
-            // the text of a macro, when the macros come before the quotes
-            Atom::Macro(mut m) if m.kind != PASS => {
-                for part in &mut m.parts {
-                    if let PartAtom::Text(_, children) = part {
-                        let mut inner = vec![Atom::Edge('>')];
-                        inner.append(children);
-                        inner.push(Atom::Edge('<'));
-                        *children = apply(inner, pass, escapes)
-                            .into_iter()
-                            .filter(|a| !matches!(a, Atom::Edge(_)))
-                            .collect();
-                    }
-                }
-                Atom::Macro(m)
-            }
-            ch => ch,
-        })
-        .collect();
+    for_contents(&mut atoms, &mut |children| apply(children, pass, escapes));
 
     let matches = find_matches(&atoms, pass);
     if matches.is_empty() {
@@ -1032,6 +1033,34 @@ fn apply(atoms: Vec<Atom>, pass: &'static Pass, escapes: &mut Vec<usize>) -> Vec
     out
 }
 
+/// Runs `f` over the content of each span and the text of each macro, between what Asciidoctor
+/// has around it by then: tags, or character references. (The content of a passthrough gets its
+/// own substitutions, later.)
+fn for_contents(atoms: &mut [Atom], f: &mut dyn FnMut(Vec<Atom>) -> Vec<Atom>) {
+    let mut run = |children: &mut Vec<Atom>, before: char, after: char| {
+        let mut inner = Vec::with_capacity(children.len() + 2);
+        inner.push(Atom::Edge(before));
+        inner.append(children);
+        inner.push(Atom::Edge(after));
+        *children = f(inner);
+        children.retain(|a| !matches!(a, Atom::Edge(_)));
+    };
+    for atom in atoms {
+        match atom {
+            Atom::Span(s) if s.pass.entities => run(&mut s.children, ';', '&'),
+            Atom::Span(s) => run(&mut s.children, '>', '<'),
+            Atom::Macro(m) if m.kind != PASS => {
+                for part in &mut m.parts {
+                    if let PartAtom::Text(_, children) = part {
+                        run(children, '>', '<');
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The matches of a pass's regular expression, from left to right.
 fn find_matches(atoms: &[Atom], pass: &Pass) -> Vec<Match> {
     let mut matches = Vec::new();
@@ -1068,7 +1097,7 @@ pub struct Overlap {
 /// this runs the passes as Asciidoctor does, over the tags of the earlier ones.
 pub fn overlaps(text: &str, compat: bool) -> Vec<Overlap> {
     let atoms: Vec<Atom> = text.char_indices().map(|(i, c)| Atom::Ch(i, c)).collect();
-    let mut atoms = macros::passthroughs(atoms, text, compat, &mut Vec::new());
+    let mut atoms = macros::passthroughs(atoms, text, Chars::of(text), compat, &mut Vec::new());
     let mut spans: Vec<(Range<usize>, Range<usize>)> = Vec::new();
     let passes: &'static [Pass] = if compat { &COMPAT_PASSES } else { &PASSES };
     for pass in passes {
@@ -1204,38 +1233,37 @@ fn span_match(
 
 /// Matches `(?:\[([^\[\]]+)\])?` at `b`; returns where the mark must start, for each
 /// alternative in the order the regex tries them.
-fn attrlist_alternatives(atoms: &[Atom], b: usize) -> Vec<(Option<Range<usize>>, usize)> {
-    let mut alts = Vec::with_capacity(2);
+fn attrlist_alternatives(
+    atoms: &[Atom],
+    b: usize,
+) -> impl Iterator<Item = (Option<Range<usize>>, usize)> {
+    let mut with_list = None;
     if b < atoms.len() && atoms[b].is('[') {
         let mut j = b + 1;
         while j < atoms.len() && atoms[j].ch().is_some_and(|c| c != '[' && c != ']') {
             j += 1;
         }
         if j > b + 1 && j < atoms.len() && atoms[j].is(']') {
-            alts.push((Some(b..j + 1), j + 1));
+            with_list = Some((Some(b..j + 1), j + 1));
         }
     }
-    alts.push((None, b));
-    alts
+    with_list.into_iter().chain([(None, b)])
 }
 
-/// Whether the characters of `marks` are at `i`.
+/// Whether the characters of `marks` (ASCII) are at `i`.
 fn marks_at(atoms: &[Atom], i: usize, marks: &str) -> bool {
-    (i..).zip(marks.chars()).all(|(k, c)| {
+    atoms.get(i..i + marks.len()).is_some_and(|atoms| {
         atoms
-            .get(k)
-            .is_some_and(|a| matches!(a, Atom::Ch(_, x) if *x == c))
+            .iter()
+            .zip(marks.bytes())
+            .all(|(a, b)| matches!(a, Atom::Ch(_, x) if *x == char::from(b)))
     })
-}
-
-fn len(marks: &str) -> usize {
-    marks.chars().count()
 }
 
 /// The part of the constrained regex after the leading group, at `b`.
 /// Returns the attribute list, opening mark and closing mark, as atom index ranges.
 fn constrained_body(atoms: &[Atom], b: usize, pass: &Pass) -> Option<Body> {
-    let (open, close) = (len(pass.open), len(pass.close));
+    let (open, close) = (pass.open.len(), pass.close.len());
     for (attrlist, m) in attrlist_alternatives(atoms, b) {
         if !marks_at(atoms, m, pass.open) {
             continue;
@@ -1275,7 +1303,7 @@ fn unconstrained_at(atoms: &[Atom], s: usize, pass: &Pass) -> Option<Match> {
 }
 
 fn unconstrained_body(atoms: &[Atom], b: usize, pass: &Pass) -> Option<Body> {
-    let (open, close) = (len(pass.open), len(pass.close));
+    let (open, close) = (pass.open.len(), pass.close.len());
     for (attrlist, m) in attrlist_alternatives(atoms, b) {
         if !marks_at(atoms, m, pass.open) {
             continue;
@@ -1403,27 +1431,21 @@ pub(crate) fn reference_end(ch: &dyn Fn(usize) -> Option<char>, start: usize) ->
 /// of a line of Asciidoctor's output, so also in the text of a span or link that a line ends
 /// in. `at_end`: also at the end of the text (the last line), which the `hardbreaks` option
 /// leaves alone.
-fn hard_breaks(atoms: Vec<Atom>, at_end: bool) -> Vec<Atom> {
-    let mut atoms: Vec<Atom> = atoms
-        .into_iter()
-        .map(|atom| match atom {
-            Atom::Span(mut s) => {
-                s.children = hard_breaks(std::mem::take(&mut s.children), false);
-                Atom::Span(s)
-            }
+fn hard_breaks(mut atoms: Vec<Atom>, at_end: bool) -> Vec<Atom> {
+    for atom in &mut atoms {
+        match atom {
+            Atom::Span(s) => s.children = hard_breaks(std::mem::take(&mut s.children), false),
             // the content of a passthrough is put back after the post replacements
-            Atom::Macro(m) if m.kind == PASS => Atom::Macro(m),
-            Atom::Macro(mut m) => {
+            Atom::Macro(m) if m.kind != PASS => {
                 for part in &mut m.parts {
                     if let PartAtom::Text(_, children) = part {
                         *children = hard_breaks(std::mem::take(children), false);
                     }
                 }
-                Atom::Macro(m)
             }
-            atom => atom,
-        })
-        .collect();
+            _ => {}
+        }
+    }
     let mut i = 0;
     while i + 1 < atoms.len() {
         let line_end = match atoms.get(i + 2) {

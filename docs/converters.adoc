@@ -103,11 +103,10 @@ stylesheet rather than inline styles (giallo can).
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
 `.adoc` of the sibling clones with both and compares the output: 997 of 1003 identical embedded,
 997 of 1003 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
-(as strings, from `../asciidoctor/test`): 1877 of 1889 identical embedded. (Until 2026-12-21 the
-extraction kept only the first line of most multi-line inputs; the whole inputs gave 1732, and
-the fixes of that day the rest.) Of the 16 left, 7 are the comparison's: two inputs on one
-source line share a label, two XPath expressions are taken for inputs, two need options the
-tests pass to the API, one makes Ruby fail; the 9 others are listed below. With `-a source-highlighter=shiki`, all 902 `.adoc` of the clones convert
+(as strings, from `../asciidoctor/test`): 1881 of 1892 identical embedded. Of the 11 left, some
+are the comparison's (two inputs on one source line share a label, XPath expressions are taken
+for inputs, options the tests pass to the API are missing, one makes Ruby fail); the others are
+listed below. With `-a source-highlighter=shiki`, all `.adoc` of the clones convert
 (6 s for all of them).
 
 Converted: the document (header, details, footer, default stylesheet, MathJax), preamble,
@@ -130,8 +129,7 @@ writes files without a final line terminator, as `Document#write`. The `xhtml5` 
 `update_backend_attributes` sets it; an `htmlsyntax` entry counts once a `backend` entry
 follows it, and `:backend: xhtml5` sets it): void elements closed with `/>`, boolean attributes with
 a value (`checked="checked"`, `controls="controls"`...), `xmlns` on `<html>`;
-`scripts/compare-html-with-ruby.py --xhtml` gives the same 909 of 915 (3207 of 3214 for the
-test inputs), the same documents apart.
+`scripts/compare-html-with-ruby.py --xhtml` gave the same documents apart as HTML (2026-12-19).
 
 A title is converted once, as Ruby keeps `@converted_title`: one converted by the first pass
 (for a generated id, or as the text of a cross reference in such a title) sees only the
@@ -243,6 +241,35 @@ builds `crates/asciidocrs-html/fixtures/hugo-site` (front matter, a table of con
 out, an include with `workingFolderCurrent`, a listing with callouts, a `video::` macro, a
 Hugo shortcode, `{{< youtube >}}`, which Hugo expands before the converter sees the page)
 with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are identical.
+
+=== Speed (2026-12-22)
+
+`scripts/benchmark.py` times asciidoctor-rs, Asciidoctor (Ruby 4.0, without and with YJIT) and
+Asciidoctor.js (Node.js 26) as commands: the best of several runs, on an Apple M6, without
+highlighting. "Each more" is another conversion in a process already warm.
+
+[cols="3,2,2,2,2"]
+|===
+|Case |asciidoctor-rs |Ruby |Ruby, YJIT |Asciidoctor.js
+
+|HTML, 3 lines |6 ms |39 ms |42 ms |51 ms
+|HTML, 2,290 lines |8 ms |49 ms |138 ms |94 ms
+|the same, each more |4.5 ms |9.2 ms |11.3 ms |6.3 ms
+|HTML, 22,433 lines |44 ms |129 ms |225 ms |146 ms
+|HTML, 100 files |41 ms |108 ms |295 ms |147 ms
+|PDF, 2,290 lines |35 ms |651 ms |1.11 s |-
+|the same, each more |29 ms |485 ms |386 ms |-
+|EPUB, 2,290 lines |18 ms |242 ms |506 ms |-
+|===
+
+* The first measure had asciidoctor-rs slower than Ruby on HTML (21 ms for each more): every
+  substitution rebuilt the text, and all of them ran on every text. A pass now runs only if the
+  text has the characters it looks for (`Chars` in `inline.rs`, `PATTERNS` in `subs.rs`; Ruby
+  does so too), and changes the text in place.
+* What is left is spread out: the inline substitutions and the lowering of the tree, each about
+  a quarter. Link-time optimization gains 3%: not worth the build time.
+* Highlighting (`:source-highlighter: shiki`) adds 13 ms to load the grammars and themes, once
+  for each document that has code.
 
 === Next steps
 
