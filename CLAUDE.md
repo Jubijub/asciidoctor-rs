@@ -24,7 +24,7 @@ This `asciidoctor-rs` project is cloned in a repository that contains other clon
 * `../asciidoctor.org`: cloned from `https://github.com/asciidoctor/asciidoctor.org/tree/main`, the subdirectory `docs` is the official asciidoc documentation. It's also a large repository of .adoc files that probably exercise all the main aspects of the spec, and can be compared with how the doc is rendered online https://asciidoctor.org/docs/ .
 
 Read the data from the clones, not online.
-Sync them regularly so the work incorporates the latest upstream changes: `scripts/sync-upstream.sh` fast-forwards each clone on `main` and lists the new commits. After a sync, review those commits (spec changes can contradict Asciidoctor: record that in `docs/parser.adoc`), then rerun `tck/run-tck.sh all` and `cargo test`.
+Sync them regularly so the work incorporates the latest upstream changes: `scripts/sync-upstream.sh` fast-forwards each clone on `main` and lists the new commits. After a sync, review those commits (spec changes can contradict Asciidoctor: record that in `docs/parser.adoc`; a fix of a bug listed in "Bugs of Asciidoctor we have too" in `docs/converters.adoc` is ours to make too), then rerun `tck/run-tck.sh all` and `cargo test`.
 
 ## Workflow
 

@@ -55,7 +55,7 @@ for repo in asciidoc-lang asciidoc-tck asciidoctor asciidoctor-pdf asciidoctor-e
 done
 ----
 
-When upstream changes, rerun the TCK (see <<tck>>).
+When upstream changes, rerun the TCK (see <<tck>>), and check whether one of the bugs we share with Ruby is fixed ("Bugs of Asciidoctor we have too" in `docs/converters.adoc`).
 A result that differs from the one recorded in `tck/README.adoc` is something to investigate:
 the TCK may have gained tests or changed its adapter contract, and the adapters, the baseline, or both then need updating.
 `tck/README.adoc` records the revisions the current baseline was taken at.

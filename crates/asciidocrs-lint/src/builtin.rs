@@ -183,6 +183,8 @@ pub(crate) const MORE: &[&str] = &[
     "back-cover-image",
     "front-cover-image",
     "hyphens",
+    "hyphens-min-after",
+    "hyphens-min-before",
     "media",
     "optimize",
     "page-background-image",

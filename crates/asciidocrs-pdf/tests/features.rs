@@ -99,3 +99,20 @@ fn base_fonts() {
     let (pdf, _) = convert(&["-a", "pdf-theme=base"], "Привет\n").unwrap();
     assert!(pdf.contains("NotoSans"));
 }
+
+#[test]
+fn hyphenation_leaves_enough_letters() {
+    let text = "characteristically incomprehensible internationalization ".repeat(20);
+    let pdf = |header: &str| {
+        let source = format!("= T\n:reproducible:\n{header}\n{text}\n");
+        convert(&[], &source).unwrap().0
+    };
+    let plain = pdf("");
+    assert_ne!(pdf(":hyphens: en\n"), plain);
+    for side in ["before", "after"] {
+        assert_eq!(
+            pdf(&format!(":hyphens: en\n:hyphens-min-{side}: 30\n")),
+            plain
+        );
+    }
+}

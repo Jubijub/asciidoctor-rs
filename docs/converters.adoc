@@ -289,6 +289,10 @@ highlighting. "Each more" is another conversion in a process already warm.
 . The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): done
   (2026-12-22), section "The language server"; what isn't carried over is listed there.
 . A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:`: done, AD118.
+. Themes of the highlighter (asked 2026-12-22): a clear way to find and install them. Shiki's
+  themes are built in (`:shiki-theme: catppuccin-mocha`), but nothing lists them, and another one
+  has to be a VS Code theme file next to the document. To do: a command that lists the themes,
+  a folder of the user's where a theme file is found by its name, and user documentation.
 . On the user's own documents (`arch-config.wiki`, `arch-config`, 2026-12-20): HTML the same
   as Ruby's in 16 of 18 (the 2 others are overlapping spans, where Ruby's HTML is broken);
   PDF: 15 of 18 the same text. Fixed (2026-12-20): an inline image in a section title lost
@@ -328,6 +332,15 @@ Status (2026-12-21): `scripts/compare-manpage-with-ruby.py` converts the documen
 sibling clones that set `:doctype: manpage` and the inputs of `test/manpage_test.rb` with
 both: 209 of 209 identical (one more input, an empty table, makes Asciidoctor fail with a
 `NoMethodError`).
+
+[#ruby-bugs]
+=== Bugs of Asciidoctor we have too, on purpose
+
+We follow Ruby, so these stay until upstream fixes them; then we fix them too. Look at this list
+after each sync of the clones.
+
+* https://github.com/asciidoctor/asciidoctor/issues/4875[asciidoctor#4875]: nested fonts in man
+  pages: the end of an inner span goes back to the wrong font (decided 2026-12-22).
 
 == DocBook 5 (`crates/asciidocrs-html/src/html5/docbook5.rs`, `asciidocrs -b docbook5`)
 
@@ -752,6 +765,8 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
   repacks the fragments that line reached without their zero-width spaces: the text is laid out
   again for the next page without them (a URL then doesn't break where it could). Ruby then also
   keeps a `[` before a shown URL on the line above, which isn't followed here.
+* Our own hyphenation settings (2026-12-22): `hyphens-min-before` and `hyphens-min-after`, the
+  letters a break leaves on each side at least (2 by default, as in Ruby).
 * Hyphenation (`hyphens`, else the theme's `base_hyphens`; the language from its value, else
   `lang`, else English): the words of paragraphs, list items, table cells and footnotes have
   soft hyphens where they may break (not those of a bare URL), which take no room; a line that

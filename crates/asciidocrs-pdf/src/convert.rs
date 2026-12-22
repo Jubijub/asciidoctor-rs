@@ -2626,6 +2626,13 @@ impl Layout<'_> {
         let Some(lang) = self.hyphens else {
             return rich;
         };
+        // the letters a break leaves on each side, at least (text-hyphen's default is 2 too)
+        let letters = |name: &str| {
+            self.doc_attr(name)
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map_or(2, |n| n.max(1))
+        };
+        let (before, after) = (letters("hyphens-min-before"), letters("hyphens-min-after"));
         let bare = |at: usize| {
             rich.spans.iter().any(|(r, s)| {
                 r.contains(&at)
@@ -2649,7 +2656,7 @@ impl Layout<'_> {
                 let pieces: Vec<&str> = if bare(k) {
                     vec![word]
                 } else {
-                    hypher::hyphenate_bounded(word, lang, 2, 2).collect()
+                    hypher::hyphenate_bounded(word, lang, before, after).collect()
                 };
                 let mut at = k;
                 for (n, piece) in pieces.iter().enumerate() {
