@@ -113,6 +113,10 @@ impl<'p> Html5<'p> {
             embed_css: Cell::new(false),
             xml,
             slash: if xml { "/" } else { "" },
+            docbook: false,
+            unescaped: Cell::new(false),
+            root_id: Rc::default(),
+            callouts: Rc::default(),
         }
     }
 
@@ -126,6 +130,9 @@ impl<'p> Html5<'p> {
         inner.footnote_number = self.footnote_number.clone();
         inner.xml = self.xml;
         inner.slash = self.slash;
+        inner.docbook = self.docbook;
+        inner.root_id = self.root_id.clone();
+        inner.callouts = self.callouts.clone();
         inner.doc_blocks = blocks.to_vec();
         inner.body_start.set(
             blocks
@@ -217,6 +224,15 @@ struct Html5<'p> {
     /// For a preview: the starts of the lines of the document's own source, to mark blocks
     /// with theirs (`convert_for_preview`).
     source_lines: Option<Vec<usize>>,
+    /// Whether the output is DocBook 5 (`docbook5.rs`), not HTML.
+    docbook: bool,
+    /// For DocBook: whether the text goes in a `CDATA` section (math), as it is.
+    unescaped: Cell<bool>,
+    /// For DocBook: the id of the document, given to it by the first reference to it if it
+    /// has none.
+    root_id: Rc<RefCell<Option<String>>>,
+    /// For DocBook: the callouts since the last callout list.
+    callouts: Rc<RefCell<docbook5::Callouts>>,
 }
 
 /// The state of the first pass.
@@ -1032,6 +1048,9 @@ impl Html5<'_> {
     }
 
     fn block(&self, block: &Block) -> String {
+        if self.docbook {
+            return self.db_block(block);
+        }
         let html = self.block_html(block);
         let Some(starts) = &self.source_lines else {
             return html;
@@ -1758,7 +1777,8 @@ impl Html5<'_> {
         )
     }
 
-    fn stem(&self, block: &Block) -> String {
+    /// The language of a block of math: `latexmath` or `asciimath`.
+    fn stem_style(&self, block: &Block) -> String {
         // `[stem]`: the type is the second positional value, or the document's `stem`
         let stem = match block.style.as_deref() {
             Some("stem") => block
@@ -1767,7 +1787,7 @@ impl Html5<'_> {
                 .or_else(|| self.attr(block, "stem")),
             _ => self.attr(block, "stem"),
         };
-        let style = match block.style.as_deref() {
+        match block.style.as_deref() {
             Some(s @ ("latexmath" | "asciimath")) => s.to_owned(),
             _ => stem
                 .filter(|s| !s.is_empty())
@@ -1775,7 +1795,11 @@ impl Html5<'_> {
                     "latexmath" | "latex" | "tex" => "latexmath".to_owned(),
                     _ => "asciimath".to_owned(),
                 }),
-        };
+        }
+    }
+
+    fn stem(&self, block: &Block) -> String {
+        let style = self.stem_style(block);
         let (open, close) = if style == "latexmath" {
             ("\\[", "\\]")
         } else {
@@ -1927,6 +1951,20 @@ impl Html5<'_> {
         )
     }
 
+    /// `AbstractBlock#alt`: an alt text of its own gets the replacements.
+    fn image_alt(&self, block: &Block) -> String {
+        let alt = block.metadata.attr("alt").unwrap_or_default();
+        if Some(alt) == block.metadata.attr("default-alt") {
+            escape(alt)
+        } else {
+            escape(&asciidocrs_parser::subs::replacements(
+                alt,
+                asciidocrs_parser::subs::Edge::Text,
+                asciidocrs_parser::subs::Edge::Text,
+            ))
+        }
+    }
+
     fn image(&self, block: &Block) -> String {
         let slash = self.slash;
         let target = block.target.as_deref().unwrap_or_default();
@@ -1938,17 +1976,7 @@ impl Html5<'_> {
         if let Some(h) = block.metadata.attr("height") {
             attrs.push_str(&format!(" height=\"{h}\""));
         }
-        // `AbstractBlock#alt`: an alt text of its own gets the replacements
-        let alt = block.metadata.attr("alt").unwrap_or_default();
-        let alt = if Some(alt) == block.metadata.attr("default-alt") {
-            escape(alt)
-        } else {
-            escape(&asciidocrs_parser::subs::replacements(
-                alt,
-                asciidocrs_parser::subs::Edge::Text,
-                asciidocrs_parser::subs::Edge::Text,
-            ))
-        };
+        let alt = self.image_alt(block);
         let mut img = format!(
             "<img src=\"{src}\" alt=\"{}\"{attrs}{slash}>",
             encode_attribute_value(&alt)
@@ -2890,16 +2918,22 @@ impl Html5<'_> {
 
     fn inline(&self, out: &mut String, inline: &Inline) {
         let slash = self.slash;
+        if self.docbook && !matches!(inline, Inline::Text { .. }) {
+            out.push_str(&self.db_inline(inline));
+            return;
+        }
         match inline {
             // a concealed index term shows nothing
             Inline::IndexTerms { .. } => {}
             Inline::Text { value, raw, .. } => {
                 if *raw {
                     out.push_str(&asciidocrs_parser::subs::unmark(value));
+                } else if self.unescaped.get() {
+                    out.push_str(value);
                 } else if self.hardbreaks.get() && value.contains('\n') {
                     for (k, line) in value.split('\n').enumerate() {
                         if k > 0 {
-                            let br = if self.xml { "<br/>" } else { "<br>" };
+                            let br = self.line_break();
                             if !out.ends_with(br) {
                                 out.push_str(br);
                             }
@@ -3040,7 +3074,7 @@ impl Html5<'_> {
                 alt,
                 ..
             } => out.push_str(&self.inline_image(*icon, target, attributes, alt)),
-            Inline::IndexTerm { inlines } => out.push_str(&self.inlines(inlines)),
+            Inline::IndexTerm { inlines, .. } => out.push_str(&self.inlines(inlines)),
             Inline::Kbd { keys, .. } => {
                 let keys: Vec<String> = keys.iter().map(|k| escape(k)).collect();
                 if keys.len() == 1 {
@@ -3070,7 +3104,7 @@ impl Html5<'_> {
                     out.push(']');
                 }
             }
-            Inline::Break { .. } => out.push_str(if self.xml { "<br/>" } else { "<br>" }),
+            Inline::Break { .. } => out.push_str(self.line_break()),
             Inline::Callout { number, guard, .. } => {
                 let icons = self.doc_attr("icons");
                 match icons {
@@ -3094,6 +3128,61 @@ impl Html5<'_> {
                 }
             }
         }
+    }
+
+    /// A hard line break.
+    fn line_break(&self) -> &'static str {
+        match (self.docbook, self.xml) {
+            (true, _) => "<?asciidoc-br?>",
+            (_, true) => "<br/>",
+            _ => "<br>",
+        }
+    }
+
+    /// The address of a reference to another document at `path`, and that of its file.
+    fn xref_file(&self, xref: &model::XrefTarget, path: &str) -> (String, String) {
+        let suffix = if xref.src2src {
+            self.doc_attr("relfilesuffix")
+                .or(self.doc_attr("outfilesuffix"))
+                .unwrap_or(".html")
+        } else {
+            ""
+        };
+        let file = format!(
+            "{}{path}{suffix}",
+            self.doc_attr("relfileprefix").unwrap_or_default()
+        );
+        let href = match &xref.fragment {
+            Some(f) => format!("{file}#{f}"),
+            None => file.clone(),
+        };
+        (href, file)
+    }
+
+    /// The id a fragment names: itself, or that of the section or block with this title
+    /// (`Document#resolve_id`).
+    fn resolve_fragment(&self, fragment: String) -> String {
+        if !self.refs.borrow().contains_key(&fragment)
+            && (fragment.contains(' ') || fragment.to_lowercase() != fragment)
+            && let Some(id) = self.title_ids.borrow().get(&fragment).cloned()
+        {
+            id
+        } else {
+            fragment
+        }
+    }
+
+    /// `icon_uri` of an inline icon.
+    fn inline_icon_uri(&self, target: &str) -> String {
+        let dir = self.doc_attr("iconsdir").map_or_else(
+            || match self.doc_attr("imagesdir").unwrap_or_default() {
+                "" => "./images/icons".to_owned(),
+                d => format!("{d}/icons"),
+            },
+            str::to_owned,
+        );
+        let ext = self.doc_attr("icontype").unwrap_or("png");
+        self.asset_uri(&format!("{target}.{ext}"), &dir)
     }
 
     /// A cross reference: its text, or that of its target (`xreftext`), or `[id]`.
@@ -3125,21 +3214,7 @@ impl Html5<'_> {
                     return format!("<a href=\"#\"{class}>{text}</a>");
                 }
             } else {
-                let suffix = if x.src2src {
-                    self.doc_attr("relfilesuffix")
-                        .or(self.doc_attr("outfilesuffix"))
-                        .unwrap_or(".html")
-                } else {
-                    ""
-                };
-                let file = format!(
-                    "{}{path}{suffix}",
-                    self.doc_attr("relfileprefix").unwrap_or_default()
-                );
-                let href = match &x.fragment {
-                    Some(f) => format!("{file}#{f}"),
-                    None => file.clone(),
-                };
+                let (href, file) = self.xref_file(x, path);
                 let text = if inlines.is_empty() {
                     file
                 } else {
@@ -3154,14 +3229,7 @@ impl Html5<'_> {
                 return format!("<a href=\"{href}\"{class}{constraints}>{text}</a>");
             }
         }
-        let fragment = if !self.refs.borrow().contains_key(&fragment)
-            && (fragment.contains(' ') || fragment.to_lowercase() != fragment)
-            && let Some(id) = self.title_ids.borrow().get(&fragment).cloned()
-        {
-            id
-        } else {
-            fragment
-        };
+        let fragment = self.resolve_fragment(fragment);
         let fragment = fragment.as_str();
         if fragment.is_empty() {
             // the top of the document: its reference text or title (`Document#xreftext`)
@@ -3176,16 +3244,6 @@ impl Html5<'_> {
         let text = if !inlines.is_empty() {
             self.inlines(inlines)
         } else {
-            let resolved;
-            let fragment = if !self.refs.borrow().contains_key(fragment)
-                && (fragment.contains(' ') || fragment.to_lowercase() != fragment)
-                && let Some(id) = self.title_ids.borrow().get(fragment).cloned()
-            {
-                resolved = id;
-                resolved.as_str()
-            } else {
-                fragment
-            };
             let reftext = self.refs.borrow().get(fragment).cloned();
             match reftext {
                 Some(Some(reftext)) if !self.resolving_xref.get() => {
@@ -3284,15 +3342,7 @@ impl Html5<'_> {
                     format!("<i class=\"{class}\"{title}></i>")
                 }
                 Some(_) => {
-                    let dir = self.doc_attr("iconsdir").map_or_else(
-                        || match self.doc_attr("imagesdir").unwrap_or_default() {
-                            "" => "./images/icons".to_owned(),
-                            d => format!("{d}/icons"),
-                        },
-                        str::to_owned,
-                    );
-                    let ext = self.doc_attr("icontype").unwrap_or("png");
-                    src = self.asset_uri(&format!("{target}.{ext}"), &dir);
+                    src = self.inline_icon_uri(target);
                     format!(
                         "<img src=\"{src}\" alt=\"{}\"{attrs}{slash}>",
                         encode_attribute_value(&alt)
@@ -3376,6 +3426,7 @@ impl Html5<'_> {
     }
 }
 
+pub mod docbook5;
 mod document;
 pub(crate) use document::DEFAULT_STYLESHEET;
 
@@ -3417,7 +3468,7 @@ fn collect_anchors(inlines: &[Inline], out: &mut Vec<(String, Option<String>)>) 
             | Inline::Ref { inlines, .. }
             | Inline::Pass { inlines, .. }
             | Inline::Footnote { inlines, .. }
-            | Inline::IndexTerm { inlines }
+            | Inline::IndexTerm { inlines, .. }
             | Inline::Button { inlines } => collect_anchors(inlines, out),
             _ => {}
         }

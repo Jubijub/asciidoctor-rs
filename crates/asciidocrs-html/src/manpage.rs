@@ -927,7 +927,7 @@ impl<'p> ManPage<'p> {
                     None => out.push_str(&format!("[{alt}]")),
                 }
             }
-            Inline::IndexTerm { inlines } => out.push_str(&self.inlines(inlines)),
+            Inline::IndexTerm { inlines, .. } => out.push_str(&self.inlines(inlines)),
             Inline::IndexTerms { .. } | Inline::Anchor { .. } => {}
             Inline::Kbd { keys, .. } => {
                 let keys = keys.join(&format!("{ESC_BS}0+{ESC_BS}0"));

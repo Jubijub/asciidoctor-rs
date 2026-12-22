@@ -75,8 +75,9 @@ struct Cli {
     #[arg(short = 'B', long = "base-dir", value_name = "DIR")]
     base_dir: Option<PathBuf>,
     /// html5 (the default), xhtml5 (void elements closed with />, boolean attributes with
-    /// values) or manpage (a man page, troff: the document's doctype must be manpage)
-    #[arg(short, long, value_name = "BACKEND", value_parser = ["html5", "html", "xhtml5", "xhtml", "manpage"])]
+    /// values), docbook5 or manpage (a man page, troff: the document's doctype must be
+    /// manpage)
+    #[arg(short, long, value_name = "BACKEND", value_parser = ["html5", "html", "xhtml5", "xhtml", "docbook5", "docbook", "manpage"])]
     backend: Option<String>,
     /// article (the default), book, manpage or inline
     #[arg(short, long, value_name = "DOCTYPE")]
@@ -128,8 +129,15 @@ struct Run {
     failure_level: Level,
     /// The name the program was run as (`asciidoctor` through a link), for its messages.
     program: String,
-    /// Whether to write a man page (`-b manpage`).
-    manpage: bool,
+    backend: Backend,
+}
+
+/// The converter `-b` names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Html,
+    Docbook,
+    Manpage,
 }
 
 fn main() -> ExitCode {
@@ -144,30 +152,13 @@ fn main() -> ExitCode {
         safe: cli.safe_mode.unwrap_or(asciidocrs_html::SafeMode::Unsafe),
         ..Default::default()
     };
-    let manpage = cli.backend.as_deref() == Some("manpage");
-    if manpage {
-        // `update_backend_attributes` for the manpage converter
-        for (name, value) in [
-            ("backend", Some("manpage")),
-            ("backend-manpage", Some("")),
-            ("backend-html5", None),
-            ("basebackend", Some("manpage")),
-            ("basebackend-manpage", Some("")),
-            ("basebackend-html", None),
-            ("filetype", Some("man")),
-            ("filetype-man", Some("")),
-            ("filetype-html", None),
-        ] {
-            options
-                .attributes
-                .push((name.to_owned(), value.map(str::to_owned)));
-        }
-    }
-    if matches!(cli.backend.as_deref(), Some("xhtml5" | "xhtml")) {
-        // `update_backend_attributes`: the html5 converter in XML syntax
-        options
-            .attributes
-            .push(("htmlsyntax".to_owned(), Some("xml".to_owned())));
+    let backend = match cli.backend.as_deref() {
+        Some("manpage") => Backend::Manpage,
+        Some("docbook5" | "docbook") => Backend::Docbook,
+        _ => Backend::Html,
+    };
+    if let Some(name) = &cli.backend {
+        options.set_backend(name);
     }
     if let Some(doctype) = cli.doctype {
         options
@@ -206,7 +197,7 @@ fn main() -> ExitCode {
         quiet: cli.quiet,
         failure_level: cli.failure_level.unwrap_or(Level::Fatal),
         program,
-        manpage,
+        backend,
     };
     let mut failed = false;
     for input in &cli.files {
@@ -280,22 +271,25 @@ fn run(input: &str, run_options: &Run, options: &Options) -> io::Result<Option<L
             run_options.program, d.line, d.message
         );
     }
-    let html = if run_options.manpage {
-        asciidocrs_html::manpage::convert(&parse, options.standalone)
-            .map_err(|e| io::Error::other(format!("ERROR: {e}")))?
-    } else {
-        asciidocrs_html::html5::convert(&parse, options.standalone)
+    let html = match run_options.backend {
+        Backend::Manpage => asciidocrs_html::manpage::convert(&parse, options.standalone)
+            .map_err(|e| io::Error::other(format!("ERROR: {e}")))?,
+        Backend::Docbook => asciidocrs_html::html5::docbook5::convert(&parse, options.standalone),
+        Backend::Html => asciidocrs_html::html5::convert(&parse, options.standalone),
     };
     let out = match out_file {
         Some(out) => out.to_owned(),
         None if input == "-" => "-".to_owned(),
         None => {
             // a man page goes to `name.volume`, in the input's directory
-            let name =
-                match asciidocrs_html::manpage::file_name(&parse).filter(|_| run_options.manpage) {
+            let name = match run_options.backend {
+                Backend::Manpage => match asciidocrs_html::manpage::file_name(&parse) {
                     Some(file) => Path::new(input).with_file_name(file),
                     None => Path::new(input).with_extension("html"),
-                };
+                },
+                Backend::Docbook => Path::new(input).with_extension("xml"),
+                Backend::Html => Path::new(input).with_extension("html"),
+            };
             match &run_options.destination_dir {
                 Some(dir) => dir
                     .join(name.file_name().unwrap_or_default())
@@ -318,7 +312,9 @@ fn run(input: &str, run_options: &Run, options: &Options) -> io::Result<Option<L
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        asciidocrs_html::copy_stylesheet(&parse, &options, outdir)?;
+        if run_options.backend == Backend::Html {
+            asciidocrs_html::copy_stylesheet(&parse, &options, outdir)?;
+        }
     }
     Ok(worst)
 }

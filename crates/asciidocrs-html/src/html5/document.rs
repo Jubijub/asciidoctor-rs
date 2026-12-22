@@ -374,7 +374,7 @@ fn doctitle(html: &Html5, doc: &model::Document) -> String {
 /// `docinfo2`), from `docinfodir` (else the document's directory), their lines stripped of
 /// trailing blanks and their attribute references substituted (`docinfosubs`: only
 /// `attributes` is applied, or none).
-fn docinfo(html: &Html5, location: &str) -> Option<String> {
+pub(super) fn docinfo(html: &Html5, location: &str) -> Option<String> {
     let attr = |name: &str| html.doc_attr(name);
     let level: u32 = attr("safe-mode-level")
         .and_then(|l| l.parse().ok())

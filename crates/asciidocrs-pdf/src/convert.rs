@@ -5481,7 +5481,7 @@ impl Layout<'_> {
                 s.color = self.color("codespan_font_color").or(s.color);
                 self.inlines(rich, inlines, &s, base);
             }
-            Inline::Pass { inlines, .. } | Inline::IndexTerm { inlines } => {
+            Inline::Pass { inlines, .. } | Inline::IndexTerm { inlines, .. } => {
                 self.inlines(rich, inlines, style, base)
             }
             // not drawn yet: its alt text, as asciidoctor-pdf shows an image it can't find

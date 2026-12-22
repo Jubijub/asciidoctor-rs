@@ -583,7 +583,7 @@ impl Targets {
                 Inline::Span { inlines, .. }
                 | Inline::Pass { inlines, .. }
                 | Inline::Footnote { inlines, .. }
-                | Inline::IndexTerm { inlines }
+                | Inline::IndexTerm { inlines, .. }
                 | Inline::Button { inlines } => self.inlines(inlines, nested),
                 Inline::Image { alt, .. } => self.inlines(alt, nested),
                 Inline::Menu { items, .. } => {

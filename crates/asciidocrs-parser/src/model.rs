@@ -310,8 +310,13 @@ pub enum Inline {
         alt: Vec<Inline>,
         location: Option<Loc>,
     },
-    /// A visible index term (`((term))`), shown as its text.
-    IndexTerm { inlines: Vec<Inline> },
+    /// A visible index term (`((term))`), shown as its text, with the term it refers to
+    /// (`see`, `>>`) or those it also refers to (`see-also`, `&>`).
+    IndexTerm {
+        inlines: Vec<Inline>,
+        see: Option<String>,
+        see_also: Vec<String>,
+    },
     /// A concealed index term (`(((primary,secondary)))`, `indexterm:[...]`), which shows
     /// nothing: its terms (up to three), and the term it refers to (`see`, `>>`) or those it
     /// also refers to (`see-also`, `&>`).
@@ -1309,14 +1314,15 @@ impl Lowering<'_> {
             AstBlock::DiscreteHeading(h) => h.inlines(),
             _ => None,
         }
-        .and_then(|i| title_anchor(&i));
+        .and_then(|i| title_anchor(&i))
+        .unzip();
         out.empty_id = meta.shorthand.id.as_deref() == Some("");
         out.id = meta
             .shorthand
             .id
             .clone()
             .filter(|id| !id.is_empty())
-            .or_else(|| title_anchor.map(|(id, _)| id));
+            .or(title_anchor.0);
         if !matches!(block, AstBlock::Section(_) | AstBlock::DiscreteHeading(_)) {
             if let Some(title) = &meta.title {
                 out.title = Some(self.inlines(&title.inlines()));
@@ -1361,7 +1367,16 @@ impl Lowering<'_> {
                     .filter_map(|n| token_of(&n, ATTRLIST))
                     .filter_map(|t| t.text().split_once(',').map(|(_, r)| r.trim().to_owned()))
                     .last()
-            });
+                    // with its attribute references substituted
+                    .map(|r| match self.attributes {
+                        Some(attributes) if r.contains('{') => {
+                            let offset = usize::from(block.syntax().text_range().start());
+                            attributes.at(offset).substitute(&r)
+                        }
+                        _ => r,
+                    })
+            })
+            .or(title_anchor.1.flatten());
         let first_line = match block {
             AstBlock::Delimited(d) => d.delimiter().map(|t| t.text_range().start()),
             AstBlock::Paragraph(p) => p.verbatim().map(|v| v.syntax().text_range().start()),
@@ -2495,9 +2510,14 @@ impl Lowering<'_> {
         };
         Some(match m.kind() {
             // `normalize_text`: the text is on one line
-            INDEXTERM => Inline::IndexTerm {
-                inlines: one_line(inlines()),
-            },
+            INDEXTERM => {
+                let (see, see_also) = related_terms(m);
+                Inline::IndexTerm {
+                    inlines: one_line(inlines()),
+                    see,
+                    see_also,
+                }
+            }
             BUTTON => Inline::Button {
                 inlines: one_line(inlines()),
             },
@@ -2895,7 +2915,7 @@ fn for_each_text(values: &mut [Inline], f: &mut dyn FnMut(&mut String, &mut bool
             | Inline::Ref { inlines, .. }
             | Inline::Pass { inlines, .. }
             | Inline::Footnote { inlines, .. }
-            | Inline::IndexTerm { inlines }
+            | Inline::IndexTerm { inlines, .. }
             | Inline::Button { inlines }
             | Inline::Image { alt: inlines, .. } => for_each_text(inlines, f),
             Inline::Kbd { .. }
@@ -2912,13 +2932,14 @@ fn for_each_text(values: &mut [Inline], f: &mut dyn FnMut(&mut String, &mut bool
 /// `indexterm:[terms]`, an attribute list when it has a `=` (its positional attributes the
 /// terms, `see`, `see-also` separated by commas).
 fn concealed_indexterm(m: &ast::InlineMacro) -> Inline {
-    let raw = m
+    // the text may be on several lines
+    let raw: String = m
         .syntax()
         .children_with_tokens()
         .filter_map(SyntaxElement::into_token)
-        .find(|t| t.kind() == ATTRLIST)
+        .filter(|t| matches!(t.kind(), ATTRLIST | NEWLINE))
         .map(|t| t.text().to_owned())
-        .unwrap_or_default();
+        .collect();
     // `normalize_text`: on one line, without the blanks around it, `\]` unescaped
     let text = raw
         .lines()
@@ -2983,6 +3004,28 @@ fn concealed_indexterm(m: &ast::InlineMacro) -> Inline {
     }
 }
 
+/// The terms a visible index term refers to: what follows it in `((term >> other))` or
+/// `((term &> other &> another))`, `see` and `see-also` in `indexterm2:[term,see=other]`.
+fn related_terms(m: &ast::InlineMacro) -> (Option<String>, Vec<String>) {
+    let Some(text) = token_of(m.syntax(), ATTRLIST) else {
+        return (None, Vec::new());
+    };
+    let text = text.text();
+    if let Some(see) = text.strip_prefix(" >> ") {
+        return (Some(see.to_owned()), Vec::new());
+    }
+    if let Some(also) = text.strip_prefix(" &> ") {
+        return (None, also.split(" &> ").map(str::to_owned).collect());
+    }
+    let list = crate::attrlist::AttrList::parse(text);
+    (
+        list.get("see").map(str::to_owned),
+        list.get("see-also").map_or_else(Vec::new, |also| {
+            also.split(',').map(|s| s.trim_start().to_owned()).collect()
+        }),
+    )
+}
+
 /// Takes the locations out of `values` (text that isn't in the source).
 fn strip_locations(values: &mut [Inline]) {
     for v in values {
@@ -3021,7 +3064,9 @@ fn strip_locations(values: &mut [Inline]) {
                 *location = None;
                 strip_locations(inlines);
             }
-            Inline::IndexTerm { inlines } | Inline::Button { inlines } => strip_locations(inlines),
+            Inline::IndexTerm { inlines, .. } | Inline::Button { inlines } => {
+                strip_locations(inlines)
+            }
         }
     }
 }
@@ -3074,7 +3119,7 @@ fn relocate(values: &mut [Inline], to: Loc) {
                 }
                 relocate(inlines, to);
             }
-            Inline::IndexTerm { inlines } | Inline::Button { inlines } => relocate(inlines, to),
+            Inline::IndexTerm { inlines, .. } | Inline::Button { inlines } => relocate(inlines, to),
         }
     }
 }
@@ -3117,7 +3162,7 @@ fn plain_text_of(values: &[Inline]) -> String {
             | Inline::Ref { inlines, .. }
             | Inline::Pass { inlines, .. }
             | Inline::Footnote { inlines, .. }
-            | Inline::IndexTerm { inlines }
+            | Inline::IndexTerm { inlines, .. }
             | Inline::Button { inlines }
             | Inline::Image { alt: inlines, .. } => out.push_str(&plain_text_of(inlines)),
             Inline::Kbd { keys, .. } => out.push_str(&keys.join("+")),
@@ -3428,7 +3473,7 @@ fn holds_drop_line(value: &Inline) -> bool {
         } => has(target) || any(inlines),
         Inline::Pass { inlines, .. }
         | Inline::Footnote { inlines, .. }
-        | Inline::IndexTerm { inlines }
+        | Inline::IndexTerm { inlines, .. }
         | Inline::Button { inlines } => any(inlines),
         Inline::Image {
             target,

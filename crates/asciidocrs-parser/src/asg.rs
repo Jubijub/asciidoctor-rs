@@ -382,7 +382,7 @@ impl Serializer<'_, '_> {
             }
             Inline::Pass { inlines, .. }
             | Inline::Footnote { inlines, .. }
-            | Inline::IndexTerm { inlines }
+            | Inline::IndexTerm { inlines, .. }
             | Inline::Button { inlines }
             | Inline::Image { alt: inlines, .. } => {
                 for value in inlines {

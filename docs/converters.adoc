@@ -231,7 +231,7 @@ callouts, lists and a table, with each option (`tests/cli.rs` runs them). What i
 
 * `-r`: no Ruby extension is loaded (asciidoctor-diagram, asciidoctor-html5s, custom ones):
   a warning, and the document converts without it, as Asciidoctor would without the library;
-* backends other than html5, xhtml5 and manpage (`html5s`, `docbook5`): an error;
+* backends other than html5, xhtml5, docbook5 and manpage (`html5s`, `docbook45`): an error;
 * `source-highlighter=rouge`, `coderay`, `pygments` (Ruby gems): the code isn't highlighted
   (`highlight.js` and `prettify` work in the browser as with Ruby; `shiki` highlights with
   giallo);
@@ -258,7 +258,7 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   per crate, fewer public internals), crate documentation and examples, user
   documentation of each tool, shell completions (bash, zsh, fish) for the command lines,
   man pages written in AsciiDoc (the `manpage` backend: done, section "Man pages"; DocBook 5
-  and EPUB 3 not started), crates.io metadata, a published VS Code extension.
+  done, section "DocBook 5"; EPUB 3 not started), crates.io metadata, a published VS Code extension.
 . The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): what it
   has that ours doesn't yet: scroll sync and a locked preview, preview style settings
   (stylesheet, editor style, font), export to PDF, HTML and DocBook, completion (attribute
@@ -305,6 +305,27 @@ Status (2026-12-21): `scripts/compare-manpage-with-ruby.py` converts the documen
 sibling clones that set `:doctype: manpage` and the inputs of `test/manpage_test.rb` with
 both: 209 of 209 identical (one more input, an empty table, makes Asciidoctor fail with a
 `NoMethodError`).
+
+== DocBook 5 (`crates/asciidocrs-html/src/html5/docbook5.rs`, `asciidocrs -b docbook5`)
+
+The `docbook5` backend follows Asciidoctor's `DocBook5Converter`
+(`lib/asciidoctor/converter/docbook5.rb`). It is the HTML converter with other elements: the
+`docbook` field of `Html5` sends blocks and inline nodes to the `db_*` methods, the first pass
+(ids, captions, references), the titles converted once and the attributes stay those of
+`html5.rs`. `Options::set_backend` gives the attributes of a backend
+(`update_backend_attributes`), with `toc` and `sectnums` on by default as in Asciidoctor.
+Output goes to `<name>.xml`.
+
+Where it differs on purpose: a role on marked text (`[.x]#text#` with a `mark`) is added to the
+element's own `role`, where Asciidoctor writes the attribute twice, which is not XML. AsciiMath
+goes in a `mathphrase` as it is written, as Asciidoctor does without the `asciimath` gem.
+
+Status (2026-12-22), `scripts/compare-html-with-ruby.py --docbook`: 904 of 915 documents of the
+clones identical, embedded and standalone; 1876 of 1889 inputs of Asciidoctor's tests embedded,
+1868 standalone. Those left are the ones that differ in HTML (overlapping spans, `author_1`),
+and in the header only: `{name}` in a title set by a later entry, the `separator` of a title,
+an attribute entry between the header and the first block (`:sectnums!:`) read as the
+document's, the column numbers of a first row with repeated cells (off by one in Ruby).
 
 == PDF (`crates/asciidocrs-pdf`, binary `asciidocrs-pdf`)
 

@@ -9,6 +9,7 @@ Both convert every .adoc of the sibling clones as files (`Asciidoctor.convert_fi
     scripts/compare-html-with-ruby.py --tests        # the AsciiDoc inputs of Asciidoctor's tests
     scripts/compare-html-with-ruby.py --only docs/modules/blocks   # paths containing this
     scripts/compare-html-with-ruby.py --xhtml        # the xhtml5 backend (htmlsyntax=xml)
+    scripts/compare-html-with-ruby.py --docbook      # the docbook5 backend
     scripts/compare-html-with-ruby.py ~/notes doc.adoc   # these files and folders instead
 
 Before comparing, numeric character references are decoded on both sides: Asciidoctor writes
@@ -73,7 +74,7 @@ end
 puts JSON.generate(out)
 """
 
-# html5, or xhtml5 with --xhtml
+# html5, or xhtml5 with --xhtml, docbook5 with --docbook
 BACKEND = "html5"
 
 CHAR_REF = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
@@ -183,9 +184,11 @@ def main():
     parser.add_argument("--tests", action="store_true",
                         help="the AsciiDoc inputs of Asciidoctor's test suite, not the corpus")
     parser.add_argument("--xhtml", action="store_true", help="the xhtml5 backend")
+    parser.add_argument("--docbook", action="store_true", help="the docbook5 backend")
     args = parser.parse_args()
     global BACKEND
-    BACKEND = "xhtml5" if args.xhtml else "html5"
+    BACKEND = "docbook5" if args.docbook else "xhtml5" if args.xhtml else "html5"
+    variant = {"html5": "", "xhtml5": "-xhtml", "docbook5": "-docbook"}[BACKEND]
     subprocess.run(["cargo", "build", "--release", "-q", "-p", "asciidocrs-html"], cwd=REPO, check=True)
     if args.tests:
         cases = [c for c in test_inputs() if not args.only or args.only in c[0]]
@@ -202,7 +205,7 @@ def main():
                               "ruby": ruby_line, "rs": rs_line})
         out_dir = REPO / "target/compare-html"
         out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / f"tests-{'standalone' if args.standalone else 'embedded'}{'-xhtml' if args.xhtml else ''}.json"
+        out = out_dir / f"tests-{'standalone' if args.standalone else 'embedded'}{variant}.json"
         out.write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
         print(f"{len(cases) - len(diffs)} of {len(cases)} identical"
               f" (differences in {out.relative_to(REPO)})")
@@ -228,7 +231,7 @@ def main():
                           "ruby": ruby_line, "rs": rs_line})
     out_dir = REPO / "target/compare-html"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out = out_dir / f"{'standalone' if args.standalone else 'embedded'}{'-xhtml' if args.xhtml else ''}.json"
+    out = out_dir / f"{'standalone' if args.standalone else 'embedded'}{variant}.json"
     out.write_text(json.dumps(diffs, indent=1, ensure_ascii=False))
     print(f"{len(paths) - len(diffs)} of {len(paths)} identical"
           f" (differences in {out.relative_to(REPO)})")

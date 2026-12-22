@@ -95,11 +95,15 @@ pub(super) fn collect(blocks: &[Block], out: &mut Vec<Occurrence>) {
 fn inlines(values: &[Inline], at: usize, out: &mut Vec<Occurrence>) {
     for value in values {
         match value {
-            Inline::IndexTerm { inlines: term } => {
+            Inline::IndexTerm {
+                inlines: term,
+                see,
+                see_also,
+            } => {
                 out.push(Occurrence {
                     names: vec![model::plain_text(term)],
-                    see: None,
-                    see_also: Vec::new(),
+                    see: see.clone(),
+                    see_also: see_also.clone(),
                     at,
                 });
                 inlines(term, at, out);

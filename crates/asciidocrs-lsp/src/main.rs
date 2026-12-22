@@ -533,7 +533,7 @@ impl Catalog {
                 Inline::Span { inlines, .. }
                 | Inline::Pass { inlines, .. }
                 | Inline::Footnote { inlines, .. }
-                | Inline::IndexTerm { inlines }
+                | Inline::IndexTerm { inlines, .. }
                 | Inline::Button { inlines } => self.inlines(inlines),
                 Inline::Image { alt, .. } => self.inlines(alt),
                 Inline::Menu { items, .. } => {

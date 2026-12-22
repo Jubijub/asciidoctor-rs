@@ -19,6 +19,7 @@ It sits in a workspace directory next to clones of the specification, the TCK, a
 ├── asciidoc-tck/       # the AsciiDoc TCK (test harness and tests)
 ├── asciidoctor/        # Asciidoctor, the Ruby reference implementation
 ├── asciidoctor-pdf/    # Asciidoctor PDF, the reference for the PDF converter
+├── asciidoctor-vscode/ # the official VS Code extension, the reference for editors/vscode
 ├── asciidoctor.js/     # Asciidoctor.js, the native JavaScript port
 └── asciidoctor.org/    # the asciidoctor.org site, a large corpus of .adoc files
 ----
@@ -33,6 +34,7 @@ git clone https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-lang.git
 git clone https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck.git
 git clone https://github.com/asciidoctor/asciidoctor.git
 git clone https://github.com/asciidoctor/asciidoctor-pdf.git
+git clone https://github.com/asciidoctor/asciidoctor-vscode.git
 git clone https://github.com/asciidoctor/asciidoctor.js.git
 git clone https://github.com/asciidoctor/asciidoctor.org.git
 ----
@@ -46,7 +48,7 @@ To update them all:
 
 [source,sh]
 ----
-for repo in asciidoc-lang asciidoc-tck asciidoctor asciidoctor-pdf asciidoctor.js asciidoctor.org; do
+for repo in asciidoc-lang asciidoc-tck asciidoctor asciidoctor-pdf asciidoctor.js asciidoctor.org asciidoctor-vscode; do
   git -C $repo pull --ff-only
 done
 ----

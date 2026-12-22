@@ -36,6 +36,50 @@ pub struct Options {
     pub safe: SafeMode,
 }
 
+impl Options {
+    /// `update_backend_attributes`: the attributes of a backend other than `html5`:
+    /// `xhtml5`, `docbook5` or `manpage` (or an alias).
+    pub fn set_backend(&mut self, backend: &str) {
+        let (backend, base, filetype) = match backend {
+            "xhtml5" | "xhtml" => {
+                // the html5 converter in XML syntax
+                self.attributes
+                    .push(("htmlsyntax".to_owned(), Some("xml".to_owned())));
+                return;
+            }
+            "docbook5" | "docbook" => ("docbook5", "docbook", "xml"),
+            "manpage" => ("manpage", "manpage", "man"),
+            _ => return,
+        };
+        let mut set = |name: String, value: Option<&str>| {
+            self.attributes.push((name, value.map(str::to_owned)));
+        };
+        set("backend-html5".into(), None);
+        set("backend-html5-doctype-article".into(), None);
+        set("basebackend-html".into(), None);
+        set("basebackend-html-doctype-article".into(), None);
+        set("filetype-html".into(), None);
+        set("htmlsyntax".into(), None);
+        set("backend".into(), Some(backend));
+        set(format!("backend-{backend}"), Some(""));
+        set("basebackend".into(), Some(base));
+        set(format!("basebackend-{base}"), Some(""));
+        set("filetype".into(), Some(filetype));
+        set(format!("filetype-{filetype}"), Some(""));
+        // of the doctype a document has by default (`doctype` updates them)
+        set(format!("backend-{backend}-doctype-article@"), Some(""));
+        set(format!("basebackend-{base}-doctype-article@"), Some(""));
+        if base == "docbook" {
+            // on by default (`save_attributes`)
+            set("toc@".into(), Some(""));
+            set("sectnums@".into(), Some(""));
+            set("outfilesuffix@".into(), Some(".xml"));
+            // `DEFAULT_PAGE_WIDTHS`
+            set("pagewidth@".into(), Some("425"));
+        }
+    }
+}
+
 /// Asciidoctor's safe modes (`Asciidoctor::SafeMode`), by level.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SafeMode {
@@ -259,6 +303,20 @@ pub fn parse(src: &str, options: &Options) -> asciidocrs_parser::Parse {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_deref())),
     );
+    // set before the document is read: its `imagesdir` doesn't change it
+    let images = options
+        .attributes
+        .iter()
+        .find(|(k, _)| k.trim_end_matches('@') == "imagesdir")
+        .and_then(|(_, v)| v.as_deref())
+        .unwrap_or("./images");
+    if !options
+        .attributes
+        .iter()
+        .any(|(k, _)| k.trim_end_matches(['@', '!']) == "iconsdir")
+    {
+        attributes.apply_api([("iconsdir@", Some(format!("{images}/icons").as_str()))]);
+    }
     let base_dir = options
         .base_dir
         .clone()
