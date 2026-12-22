@@ -1,4 +1,5 @@
-// Exports: HTML, DocBook, EPUB and PDF through the language server; PDF also with the engines of the
+// Exports: HTML, DocBook, EPUB and PDF through the language server, or HTML and DocBook through
+// Asciidoctor.js if it is the engine; PDF also with the engines of the
 // Asciidoctor extension (asciidoctor-pdf, wkhtmltopdf), if the settings choose one.
 
 import { spawn } from "child_process";
@@ -8,6 +9,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { LanguageClient } from "vscode-languageclient/node";
 
+import { Asciidoctor, usesAsciidoctor } from "./asciidoctor";
 import { conversion, expand, folderOf, setting } from "./settings";
 
 export type Format = "html" | "docbook5" | "epub" | "pdf";
@@ -50,6 +52,7 @@ function run(command: string, args: string[], cwd: string): Promise<void> {
 /// Converts a document to a file, then offers to open it. The path written.
 export async function exportDocument(
   client: LanguageClient | undefined,
+  asciidoctor: Asciidoctor,
   document: vscode.TextDocument,
   format: Format,
 ): Promise<string | undefined> {
@@ -80,7 +83,7 @@ export async function exportDocument(
   try {
     const written = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Window, title },
-      () => convert(client, document, format, output),
+      () => convert(client, asciidoctor, document, format, output),
     );
     const open = vscode.l10n.t("Open File");
     const done = vscode.l10n.t("Exported {0}", path.basename(written));
@@ -99,6 +102,7 @@ export async function exportDocument(
 
 async function convert(
   client: LanguageClient,
+  asciidoctor: Asciidoctor,
   document: vscode.TextDocument,
   format: Format,
   output: string | undefined,
@@ -106,6 +110,10 @@ async function convert(
   const uri = document.uri;
   const given = conversion(uri);
   const request = async (to: Format, out?: string, more = {}) => {
+    if ((to === "html" || to === "docbook5") && usesAsciidoctor(uri)) {
+      const attributes = { ...given.attributes, ...more };
+      return asciidoctor.export(client, document, to, out, attributes);
+    }
     const result = await client.sendRequest<{ path: string }>("asciidoc/export", {
       textDocument: { uri: uri.toString() },
       format: to,

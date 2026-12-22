@@ -1,4 +1,5 @@
-//! The conversions: `asciidoc/render` for previews, `asciidoc/export` to files.
+//! The conversions: `asciidoc/render` for previews, `asciidoc/export` to files; and what a client
+//! that converts by itself has to know: `asciidoc/context`, `asciidoc/resolve`.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::antora::Target;
 use crate::completion::relative;
-use crate::diagrams::{Diagrams, add_scripts};
+use crate::diagrams::{Diagrams, KROKI, MERMAID_SCRIPT, PLANTUML_SCRIPT, add_scripts};
 use crate::workspace::Context;
 
 /// Calls `on_block` on each block of a document, and `on_inline` on each inline node.
@@ -272,6 +273,48 @@ pub fn export(text: &str, context: &Context, params: &Value) -> Result<PathBuf, 
         }
     }
     Ok(out)
+}
+
+/// For a client that converts the document by itself (with Asciidoctor.js): the attributes
+/// given to it, whether it is Antora's, the kinds of diagrams Kroki draws, and the scripts that
+/// draw the others in an exported page.
+pub fn context(context: &Context) -> Value {
+    json!({
+        "attributes": context.attributes,
+        "antora": context.resource.is_some(),
+        "diagrams": KROKI,
+        "scripts": { "mermaid": MERMAID_SCRIPT, "plantuml": PLANTUML_SCRIPT },
+    })
+}
+
+/// What a resource id of Antora names in the document, as [`Context::rewrite`] writes it: the
+/// `target` of an image, the path of an include, or a page (`page`: without its extension;
+/// `title`); null if it names nothing.
+pub fn resolve(context: &Context, params: &Value) -> Value {
+    let id = params["id"].as_str().unwrap_or_default();
+    match params["family"].as_str() {
+        Some("image") => match context.image(id, params["imagesdir"] == true) {
+            Some(target) => json!({ "target": target }),
+            None => Value::Null,
+        },
+        Some("include") => match context.include(id) {
+            Some(file) => json!({ "target": file.display().to_string() }),
+            None => Value::Null,
+        },
+        _ => match context.antora(id, "page") {
+            Some(Target::File(file)) => {
+                let path = relative(context.dir().unwrap_or(Path::new("")), &file);
+                let stem = path.strip_suffix(".adoc");
+                json!({
+                    "target": stem.unwrap_or(&path),
+                    "page": stem.is_some(),
+                    "title": page_title(&file),
+                })
+            }
+            Some(Target::Url(url)) => json!({ "target": url }),
+            None => Value::Null,
+        },
+    }
 }
 
 /// The `imagesdir` at a place of the document, and the directory where its images are: that

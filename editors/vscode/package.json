@@ -33,6 +33,8 @@
         "asciidocrs.pdf.asciidoctorPdfCommandArgs",
         "asciidocrs.pdf.wkhtmltopdfCommandPath",
         "asciidocrs.pdf.wkhtmltopdfCommandArgs",
+        "asciidocrs.preview.templates",
+        "asciidocrs.extensions.registerWorkspaceExtensions",
         "asciidocrs.extensions.enableKroki",
         "asciidocrs.extensions.kroki.serverUrl"
       ]
@@ -93,6 +95,16 @@
       {
         "command": "asciidocrs.showPreviewSecuritySelector",
         "title": "%command.showPreviewSecuritySelector%",
+        "category": "AsciiDoc"
+      },
+      {
+        "command": "asciidocrs.trustExtensions",
+        "title": "%command.trustExtensions%",
+        "category": "AsciiDoc"
+      },
+      {
+        "command": "asciidocrs.trustTemplates",
+        "title": "%command.trustTemplates%",
         "category": "AsciiDoc"
       },
       {
@@ -244,6 +256,16 @@
             "default": "",
             "markdownDescription": "%setting.preview.style.desc%",
             "order": 5,
+            "scope": "resource"
+          },
+          "asciidocrs.preview.templates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "markdownDescription": "%setting.preview.templates.desc%",
+            "order": 7,
             "scope": "resource"
           },
           "asciidocrs.preview.defaultStyle": {
@@ -449,6 +471,13 @@
             "markdownDescription": "%setting.extensions.kroki.serverUrl.desc%",
             "order": 2,
             "scope": "resource"
+          },
+          "asciidocrs.extensions.registerWorkspaceExtensions": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%setting.extensions.registerWorkspaceExtensions.desc%",
+            "order": 3,
+            "scope": "resource"
           }
         }
       },
@@ -457,6 +486,21 @@
         "order": 24,
         "title": "%setting.common.title%",
         "properties": {
+          "asciidocrs.engine": {
+            "type": "string",
+            "enum": [
+              "asciidocrs",
+              "asciidoctor.js"
+            ],
+            "markdownEnumDescriptions": [
+              "%setting.engine.asciidocrs.desc%",
+              "%setting.engine.asciidoctor.desc%"
+            ],
+            "default": "asciidocrs",
+            "markdownDescription": "%setting.engine.desc%",
+            "order": 0,
+            "scope": "resource"
+          },
           "asciidocrs.useWorkspaceRootAsBaseDirectory": {
             "type": "boolean",
             "default": false,
@@ -731,6 +775,8 @@
     "test": "node ./out/test/run.js"
   },
   "dependencies": {
+    "@asciidoctor/core": "^4.4.0",
+    "asciidoctor-kroki": "^2.0.0",
     "vscode-languageclient": "^9.0.1"
   },
   "devDependencies": {

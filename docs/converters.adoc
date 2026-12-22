@@ -316,7 +316,7 @@ Where it differs on purpose: a role on marked text (`[.x]#text#` with a `mark`) 
 element's own `role`, where Asciidoctor writes the attribute twice, which is not XML. AsciiMath
 goes in a `mathphrase` as it is written, as Asciidoctor does without the `asciimath` gem.
 
-Status (2026-12-22), `scripts/compare-html-with-ruby.py --docbook`: 904 of 915 documents of the
+Status (2026-12-22), `scripts/compare-html-with-ruby.py --docbook`: 905 of 915 documents of the
 clones identical, embedded and standalone; 1876 of 1889 inputs of Asciidoctor's tests embedded,
 1868 standalone. Those left are the ones that differ in HTML (overlapping spans, `author_1`),
 and in the header only: `{name}` in a title set by a later entry, the `separator` of a title,
@@ -1008,6 +1008,9 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
   source, for a script to draw (`diagrams.rs`); with Kroki, images of its server.
   `asciidoc/export` writes HTML, PDF, DocBook 5 or a man page. `asciidoc/images`: where the
   images of a document go. All in the `unsafe` mode, as the command lines.
+* `asciidoc/context` and `asciidoc/resolve`: for a client that converts the documents itself
+  (the extension, with Asciidoctor.js), the attributes given to a document, and what a resource
+  id of Antora names.
 * `tests/lsp.rs` drives the binary as an editor does.
 
 ==== The extension
@@ -1033,10 +1036,19 @@ translations are from it (MIT, `THIRD-PARTY-NOTICES`).
   commands or a Kroki server.
 * PDF: asciidocrs-pdf through the server by default; `asciidoctor-pdf` and `wkhtmltopdf` as
   programs, run without a shell.
+* Asciidoctor.js (`asciidoctor.ts`; `asciidocrs.engine`) can take the place of the converter for
+  the previews and the HTML and DocBook exports: it runs what asciidoctor-rs can't, its
+  extensions and templates in JavaScript. It gives what `asciidoc/render` gives, so the page
+  is the same: `data-line` comes from a wrapper around the `convert` of the document's
+  converter (whichever it is), which also gives the images and the references of Antora their
+  files; includes by resource id are written again with their path. Its highlighter is
+  highlight.js, also when the document asks for another. It runs in the extension host, one
+  conversion at a time (the Asciidoctor extension has a worker thread). `trust.ts` asks before
+  the code of a workspace runs.
 * `npm test` runs `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`), and
   looks into the previews through its debugging port (`webview.ts`).
-* Not carried over: extensions of Asciidoctor.js and templates (they need Asciidoctor.js),
-  VS Code for the Web (it would need the server in WebAssembly), the installation of
+* Not carried over: VS Code for the Web (it would need the server in WebAssembly, or a part of
+  the extension that does without it, on Asciidoctor.js), the installation of
   asciidoctor-pdf with Bundler, the deprecated settings and *Paste Image* command.
 * Not yet: rename of ids, incremental synchronization, semantic highlighting from the
   parser, a published extension.

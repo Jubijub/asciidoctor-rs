@@ -223,6 +223,8 @@ impl Server {
                 | "asciidoc/render"
                 | "asciidoc/export"
                 | "asciidoc/images"
+                | "asciidoc/context"
+                | "asciidoc/resolve"
                 | "textDocument/completion"
                 | "textDocument/documentLink"
                 | "textDocument/foldingRange"
@@ -266,6 +268,8 @@ impl Server {
             }
             "textDocument/documentSymbol" => outline::symbols(&text, &index),
             "asciidoc/render" => convert::render(&text, &context, &request.params),
+            "asciidoc/context" => convert::context(&context),
+            "asciidoc/resolve" => convert::resolve(&context, &request.params),
             "asciidoc/images" => {
                 let offset = index.offset(&request.params["position"]);
                 convert::images(&text, &context, offset)

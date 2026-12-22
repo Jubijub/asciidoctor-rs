@@ -12,7 +12,7 @@ pub const MERMAID: &str = "data:text/vnd.mermaid;base64,";
 pub const PLANTUML: &str = "data:text/vnd.plantuml;base64,";
 
 /// The kinds of diagrams Kroki draws (asciidoctor-kroki's list).
-const KROKI: &[&str] = &[
+pub const KROKI: &[&str] = &[
     "actdiag",
     "blockdiag",
     "bpmn",
@@ -47,8 +47,8 @@ const KROKI: &[&str] = &[
 
 /// The scripts that draw the diagrams of an exported page, which an editor's preview has in
 /// itself (the versions are those `editors/vscode` bundles).
-const MERMAID_SCRIPT: &str = include_str!("../data/mermaid.html");
-const PLANTUML_SCRIPT: &str = include_str!("../data/plantuml.html");
+pub const MERMAID_SCRIPT: &str = include_str!("../data/mermaid.html");
+pub const PLANTUML_SCRIPT: &str = include_str!("../data/plantuml.html");
 
 /// How diagrams are drawn.
 pub struct Diagrams {

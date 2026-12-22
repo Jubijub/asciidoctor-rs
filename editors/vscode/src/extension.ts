@@ -6,6 +6,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { LanguageClient, LanguageClientOptions, ServerOptions } from "vscode-languageclient/node";
 
+import { Asciidoctor } from "./asciidoctor";
 import { Antora } from "./antora";
 import { Format, exportDocument } from "./export";
 import { toggleSpan } from "./format";
@@ -13,6 +14,7 @@ import { COPY, Images, LINK, PASTED } from "./images";
 import { Previews } from "./preview";
 import { Security } from "./security";
 import { changes, conversion, expand, setting } from "./settings";
+import { Trust } from "./trust";
 
 const OFFICIAL = "asciidoctor.asciidoctor-vscode";
 
@@ -112,7 +114,9 @@ function target(argument: unknown): vscode.Uri | undefined {
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const security = new Security(context.globalState, context.workspaceState);
   antora = new Antora(context.workspaceState, () => void configure());
-  previews = new Previews(() => client, context, security);
+  const trust = new Trust(context.workspaceState, () => previews.refresh());
+  const asciidoctor = new Asciidoctor(trust, () => previews.refresh());
+  previews = new Previews(() => client, context, security, asciidoctor);
   const cheatSheet = vscode.Uri.joinPath(context.extensionUri, "media", "cheatsheet.adoc");
   const images = new Images(() => client);
   const official = vscode.extensions.getExtension(OFFICIAL) !== undefined;
@@ -134,7 +138,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const convert = (format: Format) => async (argument?: unknown) => {
     const uri = target(argument);
     if (uri) {
-      return exportDocument(client, await vscode.workspace.openTextDocument(uri), format);
+      return exportDocument(
+        client,
+        asciidoctor,
+        await vscode.workspace.openTextDocument(uri),
+        format,
+      );
     }
   };
 
@@ -151,6 +160,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       previews.refresh();
     }
   });
+  command("trustExtensions", "showAsciidoctorExtensionsTrustModeSelector", () =>
+    trust.select("lib"),
+  );
+  command("trustTemplates", "showAsciidoctorTemplatesTrustModeSelector", () =>
+    trust.select("templates"),
+  );
   command("preview.refresh", "preview.refresh", () => previews.refresh());
   command("preview.toggleLock", "preview.toggleLock", () => previews.toggleLock());
   // the server reads the files of an Antora site and the `asciidoc.toml` again
@@ -175,6 +190,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const selector = { language: "asciidoc" };
   context.subscriptions.push(
     previews,
+    asciidoctor,
     vscode.languages.registerDocumentDropEditProvider(selector, images, {
       providedDropEditKinds: [LINK, COPY],
       dropMimeTypes: ["text/uri-list"],

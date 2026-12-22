@@ -1,0 +1,38 @@
+= Engine
+:source-highlighter: rouge
+:stem:
+
+First paragraph.
+
+[shout]
+hello there
+
+'''
+
+* one
+* two
+
+include::other.adoc[lines=3..4]
+
+[source,ruby]
+----
+def a; end
+----
+
+.D
+[mermaid]
+----
+graph TD
+  A --> B
+----
+
+[plantuml]
+----
+A -> B: hi
+----
+
+NOTE: stem:[x^2]
+
+|===
+a|cell *b*
+|===

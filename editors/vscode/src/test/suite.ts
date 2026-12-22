@@ -102,6 +102,7 @@ export async function run(): Promise<void> {
   await images(folder);
   await toggles();
   await exportAll(folder);
+  await asciidoctor(folder);
   console.log("extension test passed");
 }
 
@@ -381,4 +382,110 @@ async function typing() {
     assert.strictEqual(document.getText().replaceAll("\r\n", "\n"), expected);
     await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
   }
+}
+
+/// Asciidoctor.js as the engine: the preview, the extensions and the templates of the workspace
+/// once trusted, the exports, Antora.
+async function asciidoctor(folder: string): Promise<void> {
+  const settings = vscode.workspace.getConfiguration("asciidocrs");
+  const { Global } = vscode.ConfigurationTarget;
+  const trust = async (command: string) => {
+    const done = vscode.commands.executeCommand(`asciidocrs.${command}`);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await vscode.commands.executeCommand("workbench.action.quickOpenSelectNext");
+    await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+    await done;
+  };
+  await settings.update("engine", "asciidoctor.js", Global);
+  const written = ["engine.html", "engine.xml"].map((f) => path.join(folder, f));
+  const component = path.join(folder, "antora-component");
+  try {
+    const document = await vscode.workspace.openTextDocument(path.join(folder, "engine.adoc"));
+    await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+    await vscode.commands.executeCommand("asciidocrs.previewToSide");
+    const name = "engine.adoc";
+    await shows(name, `document.querySelector("h1")?.textContent === "Engine"`);
+    // nothing of the workspace runs before the answer
+    await shows(name, `document.body.textContent.includes("hello there")`);
+    await shows(name, `!document.querySelector("hr.from-template")`);
+    await trust("trustExtensions");
+    await shows(name, `document.body.textContent.includes("HELLO THERE")`);
+    await trust("trustTemplates");
+    await shows(name, `!!document.querySelector("hr.from-template")`);
+    await shows(name, `!!document.querySelector(".mermaid svg")`);
+    await shows(name, `!!document.querySelector(".plantuml svg")`);
+    await shows(name, `!!document.querySelector("pre code .hljs-keyword")`);
+    await shows(name, `document.querySelectorAll("#preview-root mjx-container").length === 1`);
+    // the lines: of the blocks and the items, not of what is included
+    const lines = await inPreview<string[]>(
+      name,
+      `[...document.querySelectorAll("[data-line]")].map((e) => e.tagName + e.dataset.line)`,
+    );
+    const at = (text: string) => document.getText().split("\n").indexOf(text);
+    for (const mark of [
+      `DIV${at("First paragraph.")}`,
+      `HR${at("'''")}`,
+      `LI${at("* one")}`,
+      `LI${at("* two")}`,
+    ]) {
+      assert.ok(lines!.includes(mark), `${mark}: ${lines}`);
+    }
+    const html = await inPreview<string>(name, "document.body.innerHTML");
+    assert.ok(!html!.includes("asciidocrs-line"), "the mark of the items");
+    await edit(document, "First paragraph.", "Changed paragraph.");
+    await shows(name, `document.body.textContent.includes("Changed paragraph.")`);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    if (process.env.SCREENSHOTS) {
+      fs.writeFileSync(path.join(process.env.SCREENSHOTS, "engine.png"), await screenshot());
+    }
+
+    await vscode.window.showTextDocument(document, vscode.ViewColumn.One);
+    assert.strictEqual(await vscode.commands.executeCommand("asciidocrs.exportHtml"), written[0]);
+    assert.strictEqual(
+      await vscode.commands.executeCommand("asciidocrs.exportDocbook"),
+      written[1],
+    );
+    const page = fs.readFileSync(written[0], "utf8");
+    assert.ok(page.includes("HELLO THERE") && page.includes("from-template"), page);
+    assert.ok(page.includes("mermaid.render") || page.includes("mermaid"), "the script");
+    assert.ok(!page.includes("data-line") && !page.includes("asciidocrs-line"), "no marks");
+    const docbook = fs.readFileSync(written[1], "utf8");
+    assert.ok(docbook.startsWith("<?xml") && docbook.includes("HELLO THERE"), docbook);
+
+    // Antora: an include, an image and a reference by their resource ids
+    const write = (file: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(component, file)), { recursive: true });
+      fs.writeFileSync(path.join(component, file), text);
+    };
+    write("antora.yml", "name: c\nversion: ~\nasciidoc:\n  attributes:\n    given: yes-given\n");
+    write("modules/ROOT/pages/index.adoc", "= Index\n\nHello.\n");
+    write("modules/ROOT/images/box.svg", fs.readFileSync(path.join(folder, "images/box.svg"), "utf8"));
+    write("modules/ROOT/partials/part.adoc", "// tag::a[]\nfrom the partial\n// end::a[]\nnot this\n");
+    write(
+      "modules/other/pages/page.adoc",
+      "= Page\n\n{given}\n\ninclude::ROOT:partial$part.adoc[tag=a]\n\nimage::ROOT:box.svg[]\n\nSee xref:ROOT:index.adoc[].\n",
+    );
+    await vscode.commands.executeCommand("asciidocrs.enableAntoraSupport");
+    const paged = await vscode.workspace.openTextDocument(
+      path.join(component, "modules/other/pages/page.adoc"),
+    );
+    await vscode.window.showTextDocument(paged, vscode.ViewColumn.One);
+    await vscode.commands.executeCommand("asciidocrs.clearCache");
+    const page2 = "page.adoc";
+    await shows(page2, `document.body.textContent.includes("yes-given")`);
+    await shows(page2, `document.body.textContent.includes("from the partial")`);
+    await shows(page2, `!document.body.textContent.includes("not this")`);
+    await shows(page2, `document.querySelector("img").naturalWidth > 0`);
+    await shows(page2, `document.querySelector("img").alt === "box"`);
+    await shows(
+      page2,
+      `document.querySelector("a[href$='ROOT/pages/index.adoc']")?.textContent === "Index"`,
+    );
+  } finally {
+    await vscode.commands.executeCommand("asciidocrs.disableAntoraSupport");
+    await settings.update("engine", undefined, Global);
+    written.forEach((file) => fs.rmSync(file, { force: true }));
+    fs.rmSync(component, { recursive: true, force: true });
+  }
+  await vscode.window.tabGroups.close(previewTabs());
 }

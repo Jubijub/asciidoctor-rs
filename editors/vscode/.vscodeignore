@@ -9,3 +9,9 @@ media/vendor/highlightjs/styles/**/*.css
 !media/vendor/highlightjs/styles/**/*.min.css
 l10n/bundle.l10n.json
 .gitignore
+node_modules/@asciidoctor/core/src/**
+node_modules/@asciidoctor/core/types/**
+node_modules/@asciidoctor/core/build/browser/**
+node_modules/asciidoctor-kroki/src/**
+node_modules/asciidoctor-kroki/types/**
+node_modules/asciidoctor-kroki/build/browser/**

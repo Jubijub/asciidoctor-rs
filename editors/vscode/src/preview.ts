@@ -6,9 +6,10 @@ import * as path from "path";
 import * as vscode from "vscode";
 import { LanguageClient } from "vscode-languageclient/node";
 
+import { Asciidoctor, usesAsciidoctor } from "./asciidoctor";
 import { Page, Rendered, contributed, page } from "./page";
 import { Security } from "./security";
-import { changes, conversion, expand, folderOf, previewStyle, setting } from "./settings";
+import { Attributes, changes, conversion, expand, folderOf, previewStyle, setting } from "./settings";
 
 export const VIEW = "asciidocrs.preview";
 
@@ -24,6 +25,7 @@ interface Shared {
   client: () => LanguageClient | undefined;
   extension: vscode.Uri;
   security: Security;
+  asciidoctor: Asciidoctor;
   rendered: (result: Rendered) => void;
   /// The top lines of the documents, where their editors or previews were last.
   lines: Map<string, number>;
@@ -43,6 +45,27 @@ type Message =
   | { type: "clickLink"; href: string }
   | { type: "security" }
   | { type: "styleErrors"; styles: string[] };
+
+/// The HTML of a document, from the engine of the settings.
+function rendering(
+  shared: Shared,
+  client: LanguageClient,
+  document: vscode.TextDocument,
+  attributes: Attributes,
+): Promise<Rendered> {
+  const { uri } = document;
+  if (usesAsciidoctor(uri)) {
+    const vendor = vscode.Uri.joinPath(shared.extension, "media", "vendor");
+    const languages = vscode.Uri.joinPath(vendor, "highlightjs", "languages").fsPath;
+    return shared.asciidoctor.render(client, document, attributes, languages);
+  }
+  return client.sendRequest<Rendered>("asciidoc/render", {
+    textDocument: { uri: uri.toString() },
+    ...conversion(uri),
+    attributes,
+    stylesheet: false,
+  });
+}
 
 class Preview {
   private readonly subscriptions: vscode.Disposable[] = [];
@@ -186,13 +209,9 @@ class Preview {
       // these stylesheets have the colours of the editor
       if (dark && (style === "vscode" || style === "github")) {
         attributes["shiki-theme@"] ??= "github-dark";
+        attributes["highlightjs-theme@"] ??= "github-dark";
       }
-      const result = await client.sendRequest<Rendered>("asciidoc/render", {
-        textDocument: { uri: resource.toString() },
-        ...given,
-        attributes,
-        stylesheet: false,
-      });
+      const result = await rendering(this.shared, client, document, attributes);
       if (this.disposed || !this.shows(resource)) {
         return;
       }
@@ -319,14 +338,13 @@ class Preview {
     if (!fragment) {
       return 0;
     }
-    const result = await this.shared
-      .client()
-      ?.sendRequest<Rendered>("asciidoc/render", {
-        textDocument: { uri: uri.toString() },
-        ...conversion(uri),
-        stylesheet: false,
-      })
-      .catch(() => undefined);
+    const client = this.shared.client();
+    const document = await vscode.workspace.openTextDocument(uri);
+    const result =
+      client &&
+      (await rendering(this.shared, client, document, conversion(uri).attributes).catch(
+        () => undefined,
+      ));
     const at = result?.html.indexOf(` id="${fragment}"`) ?? -1;
     if (result && at >= 0) {
       const tagEnd = result.html.indexOf(">", at);
@@ -406,12 +424,14 @@ export class Previews implements vscode.Disposable, vscode.WebviewPanelSerialize
     client: () => LanguageClient | undefined,
     context: vscode.ExtensionContext,
     readonly security: Security,
+    asciidoctor: Asciidoctor,
   ) {
     const hint = new KrokiHint(context.globalState);
     this.shared = {
       client,
       extension: context.extensionUri,
       security,
+      asciidoctor,
       rendered: (result) => hint.offer(result),
       lines: new Map(),
     };
@@ -445,7 +465,7 @@ export class Previews implements vscode.Disposable, vscode.WebviewPanelSerialize
       vscode.workspace.onDidChangeConfiguration((event) => {
         const editor = ["editor.scrollBeyondLastLine", "editor.wordWrap"];
         if (
-          ["preview", "extensions", "useWorkspaceRootAsBaseDirectory"].some((name) =>
+          ["engine", "preview", "extensions", "useWorkspaceRootAsBaseDirectory"].some((name) =>
             changes(event, name),
           ) ||
           editor.some((name) => event.affectsConfiguration(name))

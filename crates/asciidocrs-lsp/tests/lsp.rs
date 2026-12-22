@@ -394,6 +394,13 @@ fn diagrams() {
     assert!(html.contains("Figure 1. D"), "{html}");
     assert!(html.contains("a -&gt; b"), "{html}");
     assert_eq!(rendered["needsKroki"], true);
+    // a client that converts by itself
+    let context = client.request(
+        "asciidoc/context",
+        json!({ "textDocument": { "uri": URI }, "attributes": { "a": "b", "c@": null } }),
+    );
+    assert_eq!(context["attributes"], json!([["a", "b"], ["c@", null]]));
+    assert_eq!(context["antora"], false);
     let rendered = client.request(
         "asciidoc/render",
         json!({ "textDocument": { "uri": URI }, "kroki": true }),
@@ -457,6 +464,21 @@ fn antora() {
     ] {
         assert!(html.contains(expected), "{expected}: {html}");
     }
+    let mut resolve = |id: &str, family: &str| {
+        client.request(
+            "asciidoc/resolve",
+            json!({ "textDocument": { "uri": uri }, "id": id, "family": family }),
+        )
+    };
+    assert_eq!(
+        resolve("api:auth:two.adoc", "page"),
+        json!({ "target": "../../../../api/modules/auth/pages/two", "page": true, "title": "Page Two" })
+    );
+    assert_eq!(
+        resolve("api:auth:s.png", "image"),
+        json!({ "target": "../../../../api/modules/auth/images/s.png" })
+    );
+    assert_eq!(resolve("partial$none.adoc", "include"), Value::Null);
     let at = |line: u32, character: u32| json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
     let target = client.request("textDocument/definition", at(8, 8));
     assert!(
