@@ -143,6 +143,7 @@ impl Attributes {
             ("htmlsyntax", "html"),
             ("filetype-html", ""),
             ("outfilesuffix", ".html"),
+            ("stylesdir", "."),
             ("safe-mode-name", "safe"),
             ("safe-mode-safe", ""),
             ("safe-mode-level", "1"),

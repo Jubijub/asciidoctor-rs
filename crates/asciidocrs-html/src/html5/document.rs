@@ -89,7 +89,9 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
     }
     result.push(format!("<title>{}</title>", doctitle(html, doc)));
     match attr("stylesheet") {
-        None | Some("" | "asciidoctor.css") => {
+        // unset (`stylesheet!`): none, nor the web fonts it uses
+        None => {}
+        Some("" | "DEFAULT") => {
             if let Some(webfonts) = attr("webfonts") {
                 let family = if webfonts.is_empty() {
                     WEBFONTS

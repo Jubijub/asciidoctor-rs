@@ -200,7 +200,7 @@ pub fn copy_stylesheet(
         return Ok(());
     };
     let out = outdir.join(stylesdir);
-    if stylesheet.is_empty() || stylesheet == "asciidoctor.css" {
+    if matches!(stylesheet, "" | "DEFAULT") {
         std::fs::create_dir_all(&out)?;
         return std::fs::write(
             out.join("asciidoctor.css"),
