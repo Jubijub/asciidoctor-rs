@@ -2626,11 +2626,12 @@ impl Layout<'_> {
         let Some(lang) = self.hyphens else {
             return rich;
         };
-        // the letters a break leaves on each side, at least (text-hyphen's default is 2 too)
+        // the letters a break leaves on each side, at least: text-hyphen's
+        // default is 2, but it also clears the break after that many (`(0..@left)`), so 3
         let letters = |name: &str| {
             self.doc_attr(name)
                 .and_then(|v| v.trim().parse::<usize>().ok())
-                .map_or(2, |n| n.max(1))
+                .map_or(3, |n| n.max(1))
         };
         let (before, after) = (letters("hyphens-min-before"), letters("hyphens-min-after"));
         let bare = |at: usize| {

@@ -1,4 +1,4 @@
-// differs (accepted 2026-12-19): with hyphens, words break by hyph-utf8's patterns (hypher), not text-hyphen's, so a few lines break elsewhere.
+// works (2026-12-22): hyphenation; breaks leave three letters on each side, as in Ruby.
 = Hyphenation
 :hyphens:
 
