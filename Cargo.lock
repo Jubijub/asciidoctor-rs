@@ -134,7 +134,9 @@ dependencies = [
  "asciidocrs-pdf",
  "clap",
  "clap_complete",
+ "flate2",
  "lsp-server",
+ "saphyr",
  "serde_json",
 ]
 

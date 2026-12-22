@@ -1,0 +1,25 @@
+<script src="https://cdn.jsdelivr.net/npm/@plantuml/core@1.2026.7/viz-global.js"></script>
+<script type="module">
+import * as engine from 'https://cdn.jsdelivr.net/npm/@plantuml/core@1.2026.7/plantuml.js'
+const prefix = 'data:text/vnd.plantuml;base64,'
+for (const img of document.querySelectorAll(`img[src^="${prefix}"]`)) {
+  const bytes = Uint8Array.from(atob(img.getAttribute('src').slice(prefix.length)), (c) => c.charCodeAt(0))
+  const container = document.createElement('div')
+  container.className = 'plantuml'
+  try {
+    container.innerHTML = await new Promise((resolve, reject) => {
+      engine.renderToString(new TextDecoder().decode(bytes).split('\n'), resolve, (message) => reject(new Error(message)))
+    })
+    const svg = container.querySelector('svg')
+    if (svg) {
+      svg.style.maxWidth = '100%'
+      svg.style.height = 'auto'
+    }
+  } catch (e) {
+    const error = document.createElement('pre')
+    error.textContent = e.message
+    container.appendChild(error)
+  }
+  img.replaceWith(container)
+}
+</script>

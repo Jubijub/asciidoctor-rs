@@ -14,6 +14,11 @@ struct Client {
 
 impl Client {
     fn start(encodings: &[&str]) -> Client {
+        Client::start_in(encodings, None, Value::Null)
+    }
+
+    /// Starts the server on a workspace folder, with settings.
+    fn start_in(encodings: &[&str], folder: Option<&std::path::Path>, settings: Value) -> Client {
         let mut child = Command::new(env!("CARGO_BIN_EXE_asciidocrs-lsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -29,7 +34,9 @@ impl Client {
         };
         let result = client.request(
             "initialize",
-            json!({ "processId": null, "rootUri": null,
+            json!({ "processId": null,
+                    "rootUri": folder.map(|f| format!("file://{}", f.display())),
+                    "initializationOptions": settings,
                     "capabilities": { "general": { "positionEncodings": encodings } } }),
         );
         assert!(result["capabilities"]["documentFormattingProvider"] == true);
@@ -261,13 +268,201 @@ fn completion_links_folding_preview_and_export() {
         "{html}"
     );
 
-    for format in ["html", "pdf"] {
+    for format in ["html", "pdf", "docbook5"] {
         let out = client.request(
             "asciidoc/export",
             json!({ "textDocument": { "uri": uri }, "format": format }),
         );
         let path = out["path"].as_str().unwrap();
         assert!(std::path::Path::new(path).is_file(), "{out}");
+    }
+    client.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn labels(result: &Value) -> Vec<String> {
+    result
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["label"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A workspace of files, and the URI of one of them.
+fn workspace(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("lsp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn configuration_hover_and_the_other_documents() {
+    let text = "= Doc\n:imagesdir: {shared}/img\n:here: x\n\ninclude::{shared}/part.adoc[]\n\n\
+                {product} {here} {nope} {part}\n\nimage::cat.png[Cat]\n\nxref:\n\nciten\u{70}:[\n\n\
+                ----\n{here}\n----\n\n[subs=attributes]\n----\n{here}\n----\n";
+    let dir = workspace(
+        "config",
+        &[
+            (
+                ".asciidoctorconfig",
+                ":product: Rocket\n:shared: {asciidoctorconfigdir}/shared\n",
+            ),
+            ("docs/.asciidoctorconfig.adoc", ":product: Shuttle\n"),
+            ("docs/doc.adoc", text),
+            ("docs/other.adoc", "= Other One\n\n[#deep]\n== Deep Thing\n"),
+            ("shared/part.adoc", ":part: from the include\n"),
+            ("shared/img/cat.png", "png"),
+            ("refs.bib", "@book{knuth, title={T}}\n"),
+        ],
+    );
+    let mut client = Client::start_in(&["utf-8"], Some(&dir), json!({ "attributes": {} }));
+    let uri = format!("file://{}", dir.join("docs/doc.adoc").display());
+    let diagnostics = client.open(&uri, text);
+    let undefined: Vec<&Value> = diagnostics
+        .iter()
+        .filter(|d| d["code"] == "AD105")
+        .collect();
+    assert_eq!(undefined.len(), 1, "{undefined:?}");
+    let at = |line: u32, character: u32| json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+    let mut hover = |line, character| {
+        client.request("textDocument/hover", at(line, character))["contents"]["value"].clone()
+    };
+    assert_eq!(hover(6, 3), "```asciidoc\n{product} = Shuttle\n```");
+    assert_eq!(hover(6, 12), "```asciidoc\n{here} = x\n```");
+    assert_eq!(hover(6, 19), "`{nope}` is not set here.");
+    assert_eq!(hover(6, 26), "```asciidoc\n{part} = from the include\n```");
+    assert_eq!(hover(15, 2), Value::Null);
+    assert_eq!(hover(20, 2), "```asciidoc\n{here} = x\n```");
+
+    let links = client.request(
+        "textDocument/documentLink",
+        json!({ "textDocument": { "uri": uri } }),
+    );
+    assert!(links.to_string().contains("/shared/part.adoc"), "{links}");
+    assert!(links.to_string().contains("/shared/img/cat.png"), "{links}");
+
+    let ids = labels(&client.request("textDocument/completion", at(10, 5)));
+    assert!(ids.contains(&"other.adoc#deep".to_owned()), "{ids:?}");
+    let keys = client.request("textDocument/completion", at(12, 8));
+    assert_eq!(labels(&keys), ["knuth"]);
+
+    let symbols = client.request("workspace/symbol", json!({ "query": "deep" }));
+    assert_eq!(symbols[0]["name"], "Deep Thing", "{symbols}");
+    assert_eq!(symbols[0]["location"]["range"]["start"]["line"], 3);
+
+    // the attributes of the request, and where to write
+    let out = dir.join("out/x.html");
+    client.request(
+        "asciidoc/export",
+        json!({ "textDocument": { "uri": uri }, "format": "html", "output": out,
+                "attributes": { "here": "there" } }),
+    );
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        html.contains("<p>Shuttle there {nope} from the include</p>"),
+        "{html}"
+    );
+    client.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn diagrams() {
+    let text = "[mermaid]\n----\ngraph TD\n----\n\n.D\n[plantuml,x,svg]\n....\nA -> B\n....\n\n[d2]\n----\na -> b\n----\n";
+    let mut client = Client::start(&["utf-8"]);
+    client.open(URI, text);
+    let rendered = client.request("asciidoc/render", json!({ "textDocument": { "uri": URI } }));
+    let html = rendered["html"].as_str().unwrap();
+    assert!(
+        html.contains("src=\"data:text/vnd.mermaid;base64,"),
+        "{html}"
+    );
+    assert!(
+        html.contains("src=\"data:text/vnd.plantuml;base64,"),
+        "{html}"
+    );
+    assert!(html.contains("Figure 1. D"), "{html}");
+    assert!(html.contains("a -&gt; b"), "{html}");
+    assert_eq!(rendered["needsKroki"], true);
+    let rendered = client.request(
+        "asciidoc/render",
+        json!({ "textDocument": { "uri": URI }, "kroki": true }),
+    );
+    let html = rendered["html"].as_str().unwrap();
+    assert!(
+        html.contains("src=\"data:text/vnd.mermaid;base64,"),
+        "{html}"
+    );
+    assert!(
+        html.contains("src=\"https://kroki.io/plantuml/svg/eN"),
+        "{html}"
+    );
+    assert!(html.contains("src=\"https://kroki.io/d2/svg/eN"), "{html}");
+    assert_eq!(rendered["needsKroki"], false);
+    client.stop();
+}
+
+#[test]
+fn antora() {
+    let page = "= Page\n\n{edition}\n\ninclude::partial$p.adoc[]\n\nimage::api:auth:s.png[S]\n\n\
+                xref:api:auth:two.adoc#x[] xref:far::index.adoc[Far]\n\nimage::\n";
+    let dir = workspace(
+        "antora",
+        &[
+            (
+                "cli/antora.yml",
+                "name: cli\nversion: 2.0\nasciidoc:\n  attributes:\n    edition: Pro\n",
+            ),
+            ("cli/modules/ROOT/pages/page.adoc", page),
+            ("cli/modules/ROOT/partials/p.adoc", "Partial text.\n"),
+            ("cli/modules/cmd/images/i.png", "png"),
+            ("api/antora.yml", "name: api\nversion: '1.0'\n"),
+            ("api/modules/auth/images/s.png", "png"),
+            (
+                "api/modules/auth/pages/two.adoc",
+                "= Page Two\n\n[#x]\n== X\n",
+            ),
+            (
+                "site-manifest.json",
+                r#"{"url":"https://docs.example.org","components":{"far":{"latest":"3","versions":{"3":{"url":"/far","pages":[{"path":"index.adoc","url":"/far/3/index.html","module":"ROOT"}]}}}}}"#,
+            ),
+        ],
+    );
+    let settings = json!({ "antora": { "enabled": true, "siteManifest": "site-manifest.json" } });
+    let mut client = Client::start_in(&["utf-8"], Some(&dir), settings);
+    let uri = format!(
+        "file://{}",
+        dir.join("cli/modules/ROOT/pages/page.adoc").display()
+    );
+    client.open(&uri, page);
+    let rendered = client.request("asciidoc/render", json!({ "textDocument": { "uri": uri } }));
+    assert_eq!(rendered["antora"], true);
+    let html = rendered["html"].as_str().unwrap();
+    for expected in [
+        "<p>Pro</p>",
+        "Partial text.",
+        "src=\"../../../../api/modules/auth/images/s.png\"",
+        "/api/modules/auth/pages/two.html#x\">Page Two</a>",
+        "href=\"https://docs.example.org/far/3/index.html\">Far</a>",
+    ] {
+        assert!(html.contains(expected), "{expected}: {html}");
+    }
+    let at = |line: u32, character: u32| json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+    let target = client.request("textDocument/definition", at(8, 8));
+    assert!(
+        target["uri"].as_str().unwrap().ends_with("/two.adoc"),
+        "{target}"
+    );
+    assert_eq!(target["range"]["start"]["line"], 3, "{target}");
+    let images = labels(&client.request("textDocument/completion", at(10, 7)));
+    for id in ["cmd:i.png", "2.0@cli:cmd:i.png", "api:auth:s.png"] {
+        assert!(images.contains(&id.to_owned()), "{images:?}");
     }
     client.stop();
     let _ = std::fs::remove_dir_all(&dir);

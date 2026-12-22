@@ -1,0 +1,19 @@
+<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11.16.0/dist/mermaid.esm.min.mjs'
+mermaid.initialize({ startOnLoad: false })
+const prefix = 'data:text/vnd.mermaid;base64,'
+let count = 0
+for (const img of document.querySelectorAll(`img[src^="${prefix}"]`)) {
+  try {
+    const bytes = Uint8Array.from(atob(img.getAttribute('src').slice(prefix.length)), (c) => c.charCodeAt(0))
+    const { svg, bindFunctions } = await mermaid.render(`mermaid-diagram-${count++}`, new TextDecoder().decode(bytes))
+    const container = document.createElement('div')
+    container.className = 'mermaid'
+    container.innerHTML = svg
+    img.replaceWith(container)
+    bindFunctions?.(container)
+  } catch (e) {
+    console.error('Mermaid rendering failed', e)
+  }
+}
+</script>

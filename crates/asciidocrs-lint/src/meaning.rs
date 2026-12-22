@@ -11,7 +11,7 @@ use asciidocrs_parser::model::{self, Block, CellContent, Content, Inline, RefVar
 use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
 use asciidocrs_parser::{Parse, SyntaxNode};
 
-use crate::{Finding, LineIndex, Settings};
+use crate::{Context, Finding, LineIndex, Settings};
 
 /// Attributes Asciidoctor (or its CLI) sets that the parse may not know of, and the
 /// intrinsic ones (`INTRINSIC_ATTRIBUTES`), which a reference gives even when they're not set.
@@ -75,13 +75,20 @@ const RUNTIME: &[&str] = &[
     "user-home",
 ];
 
-pub(crate) fn check(src: &str, path: Option<&Path>, settings: &Settings, found: &mut Vec<Finding>) {
+pub(crate) fn check(
+    src: &str,
+    path: Option<&Path>,
+    settings: &Settings,
+    context: &Context,
+    found: &mut Vec<Finding>,
+) {
     let options = asciidocrs_html::Options {
         standalone: true,
         attributes: settings
             .attributes
             .iter()
             .map(|name| (name.clone(), Some(String::new())))
+            .chain(context.attributes.iter().cloned())
             .collect(),
         base_dir: path
             .and_then(Path::parent)
@@ -89,7 +96,9 @@ pub(crate) fn check(src: &str, path: Option<&Path>, settings: &Settings, found: 
         path: path.map(|p| p.display().to_string()),
         safe: asciidocrs_html::SafeMode::Unsafe,
     };
-    let parse = asciidocrs_html::parse(src, &options);
+    let parse = asciidocrs_html::parse_with(src, &options, &|target| {
+        context.resolve.and_then(|f| f(target))
+    });
     let lint = Lint {
         src,
         parse: &parse,

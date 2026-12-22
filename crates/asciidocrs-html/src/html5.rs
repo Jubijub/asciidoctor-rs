@@ -19,28 +19,35 @@ use asciidocrs_parser::model::{self, Block, Content, Inline, ListItem, RefVarian
 
 /// Converts a parsed document; `standalone` for a whole HTML document.
 pub fn convert(parse: &Parse, standalone: bool) -> String {
-    let mut doc = model::document(parse);
-    let mut html = Html5::new(parse);
-    html.prepare(&mut doc);
-    if standalone && html.doc_attr("doctype") != Some("inline") {
-        html.document(&doc)
-    } else {
-        html.embedded(&doc)
-    }
+    convert_with(parse, standalone, false, |_| {})
 }
 
 /// [`convert`] for a preview: each block's first element gets the 0-based line of the
 /// document's own source it starts at (`data-line`), for the preview to scroll with an
 /// editor (the blocks of included files get none).
 pub fn convert_for_preview(parse: &Parse, standalone: bool) -> String {
+    convert_with(parse, standalone, true, |_| {})
+}
+
+/// [`convert`], or [`convert_for_preview`] with `preview`, once `rewrite` has changed the
+/// model of the document (an editor renders diagrams and resolves Antora's resource ids so).
+pub fn convert_with(
+    parse: &Parse,
+    standalone: bool,
+    preview: bool,
+    rewrite: impl FnOnce(&mut model::Document),
+) -> String {
     let mut doc = model::document(parse);
+    rewrite(&mut doc);
     let mut html = Html5::new(parse);
-    let original = parse.source_map.original(&parse.source);
-    let mut starts = vec![0];
-    starts.extend(original.match_indices('\n').map(|(i, _)| i + 1));
-    html.source_lines = Some(starts);
+    if preview {
+        let original = parse.source_map.original(&parse.source);
+        let mut starts = vec![0];
+        starts.extend(original.match_indices('\n').map(|(i, _)| i + 1));
+        html.source_lines = Some(starts);
+    }
     html.prepare(&mut doc);
-    if standalone {
+    if standalone && (preview || html.doc_attr("doctype") != Some("inline")) {
         html.document(&doc)
     } else {
         html.embedded(&doc)
@@ -3801,7 +3808,7 @@ fn strip_blank_end_lines(text: String) -> String {
 }
 
 /// Base 64 (`Base64.strict_encode64`).
-fn base64_encode(bytes: &[u8]) -> String {
+pub fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

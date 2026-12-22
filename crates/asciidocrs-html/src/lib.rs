@@ -245,6 +245,43 @@ pub fn copy_stylesheet(
 /// Parses a document with the attributes the options give (the API's, the document's file,
 /// dates), its includes resolved: what a converter converts.
 pub fn parse(src: &str, options: &Options) -> asciidocrs_parser::Parse {
+    parse_with(src, options, &|_| None)
+}
+
+/// The includes `resolve` finds a file for (whatever the safe mode: Antora's resource ids),
+/// the others as the file system has them.
+struct Resolving<'a> {
+    fs: FsLoader,
+    resolve: &'a dyn Fn(&str) -> Option<PathBuf>,
+}
+
+impl asciidocrs_parser::include::Loader for Resolving<'_> {
+    fn fs(&self) -> Option<&FsLoader> {
+        Some(&self.fs)
+    }
+
+    fn load(
+        &self,
+        dir: &str,
+        target: &str,
+    ) -> Result<asciidocrs_parser::include::Loaded, asciidocrs_parser::include::LoadError> {
+        match (self.resolve)(target) {
+            Some(file) => FsLoader {
+                base_dir: self.fs.base_dir.clone(),
+                jail: false,
+            }
+            .load(".", &file.to_string_lossy()),
+            None => self.fs.load(dir, target),
+        }
+    }
+}
+
+/// [`parse`], with `resolve` giving the file of the include targets it knows.
+pub fn parse_with(
+    src: &str,
+    options: &Options,
+    resolve: &dyn Fn(&str) -> Option<PathBuf>,
+) -> asciidocrs_parser::Parse {
     let mut attributes = Attributes::with_defaults();
     // what `Document#initialize` sets for the API's `standalone` option
     let mode: Vec<(&str, Option<&str>)> = if options.standalone {
@@ -337,9 +374,12 @@ pub fn parse(src: &str, options: &Options) -> asciidocrs_parser::Parse {
             ("safe-mode-level", Some(level.as_str())),
         ]);
     }
-    let loader = FsLoader {
-        base_dir,
-        jail: options.safe >= SafeMode::Safe,
+    let loader = Resolving {
+        fs: FsLoader {
+            base_dir,
+            jail: options.safe >= SafeMode::Safe,
+        },
+        resolve,
     };
     let includes = Includes {
         loader: &loader,

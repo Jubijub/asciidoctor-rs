@@ -21,3 +21,5 @@ asciidocrs-html = { path = "../asciidocrs-html" }
 asciidocrs-pdf = { path = "../asciidocrs-pdf" }
 lsp-server = "0.10"
 serde_json.workspace = true
+saphyr = "0.0"
+flate2 = "1"

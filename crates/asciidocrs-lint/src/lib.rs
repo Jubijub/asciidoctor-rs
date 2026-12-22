@@ -84,6 +84,29 @@ impl Settings {
 /// Lints `src`, the document at `path` (which its includes resolve against; `None` for a
 /// document without a file).
 pub fn lint(src: &str, path: Option<&Path>, settings: &Settings) -> Vec<Diagnostic> {
+    lint_with(src, path, settings, &Context::default())
+}
+
+/// How the document is converted, beyond its settings: what an editor knows of it
+/// (`.asciidoctorconfig`, Antora).
+#[derive(Default)]
+pub struct Context<'a> {
+    /// The attributes the document is converted with (as `asciidocrs_html::Options`').
+    pub attributes: Vec<(String, Option<String>)>,
+    /// The file of the include targets that aren't paths.
+    pub resolve: Option<&'a Resolve<'a>>,
+}
+
+/// Gives the file of a target.
+pub type Resolve<'a> = dyn Fn(&str) -> Option<std::path::PathBuf> + 'a;
+
+/// [`lint`], for a document converted in a context.
+pub fn lint_with(
+    src: &str,
+    path: Option<&Path>,
+    settings: &Settings,
+    context: &Context,
+) -> Vec<Diagnostic> {
     let index = LineIndex::new(src);
     let mut found = Vec::new();
     // the style rules leave front matter (`---` or `+++` lines at the top) alone
@@ -96,7 +119,7 @@ pub fn lint(src: &str, path: Option<&Path>, settings: &Settings) -> Vec<Diagnost
         f.end += front;
         f
     }));
-    meaning::check(src, path, settings, &mut found);
+    meaning::check(src, path, settings, context, &mut found);
     let comments = Comments::read(src);
     let mut diagnostics: Vec<Diagnostic> = found
         .into_iter()
