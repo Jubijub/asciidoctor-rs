@@ -177,6 +177,29 @@ fn experimental_macros() {
 }
 
 #[test]
+fn overlapping_markup() {
+    assert_eq!(found("*a _b* c_\n"), [("AD119", 1)]);
+    // tildes in code spans that touch
+    assert_eq!(found("x\n`~/.a`/`~/.b`\n"), [("AD119", 2)]);
+    assert_eq!(
+        found("|===\n|a |`~/.a`/`~/.b`\n|===\n"),
+        [("AD011", 2), ("AD119", 2)]
+    );
+    // nested, in passthroughs, or not markup there
+    assert_eq!(found("*a _b_ c* `+~/.a+`/`+~/.b+`.\n"), []);
+    assert_eq!(found("[subs=attributes]\n*a _b* c_\n"), []);
+    assert_eq!(found("----\n*a _b* c_\n----\n"), []);
+    assert_eq!(found("|===\nl|*a _b* c_\n|===\n"), []);
+}
+
+#[test]
+fn long_code_fences() {
+    assert_eq!(found("````ruby\nputs 1\n\nputs 2\n````\n"), [("AD120", 1)]);
+    assert_eq!(found("```ruby\nputs 1\n```\n"), []);
+    assert_eq!(found("----\n````\n----\n"), []);
+}
+
+#[test]
 fn delimiters_out_of_step() {
     let section = |k: usize| format!("== S{k}\n\nText.\n\n[source,ruby]\n----\nputs {k}\n----\n\n");
     let head = "= T\n\n";

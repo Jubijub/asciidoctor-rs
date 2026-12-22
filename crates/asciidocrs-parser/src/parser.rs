@@ -81,6 +81,8 @@ pub struct Parse {
     /// The substitutions of the values set by `pass:subs[content]`, by the offset of the
     /// references to them: in [`Self::reference_values`] their content is as written.
     pub reference_markup: HashMap<usize, inline::ValueMarkup>,
+    /// The offsets of the inline text whose `subs` leave out the quotes.
+    pub without_quotes: std::collections::HashSet<usize>,
     /// The value each attribute entry sets, by the offset of the entry, as Asciidoctor stores
     /// it: special characters escaped and attribute references substituted, or the content of
     /// `pass:[...]` (`None`: it unsets).
@@ -208,6 +210,7 @@ fn parse_expanded(
         section_levels: HashMap::new(),
         reference_values: HashMap::new(),
         reference_markup: HashMap::new(),
+        without_quotes: Default::default(),
         entry_values: HashMap::new(),
         stored_values: HashMap::new(),
         tables: HashMap::new(),
@@ -238,6 +241,7 @@ fn parse_expanded(
     let section_levels = p.section_levels;
     let reference_values = p.reference_values;
     let reference_markup = p.reference_markup;
+    let without_quotes = p.without_quotes;
     let entry_values = p.entry_values;
     Parse {
         green,
@@ -246,6 +250,7 @@ fn parse_expanded(
         section_levels,
         reference_values,
         reference_markup,
+        without_quotes,
         entry_values,
         authors,
         tables: p.tables,
@@ -310,6 +315,7 @@ pub(crate) fn parse_inline_on(
         section_levels: HashMap::new(),
         reference_values,
         reference_markup,
+        without_quotes: Default::default(),
         entry_values: HashMap::new(),
         authors: Vec::new(),
         tables: HashMap::new(),
@@ -410,6 +416,8 @@ struct Parser<'s> {
     reference_values: HashMap<usize, String>,
     /// See [`Parse::reference_markup`].
     reference_markup: HashMap<usize, inline::ValueMarkup>,
+    /// See [`Parse::without_quotes`].
+    without_quotes: std::collections::HashSet<usize>,
     /// See [`Parse::entry_values`].
     entry_values: HashMap<usize, Option<String>>,
     /// The values attribute entries set, as Asciidoctor stores them (special characters
@@ -744,6 +752,11 @@ impl<'s> Parser<'s> {
         // `:hardbreaks:` is `hardbreaks-option` (`Parser.store_attribute`)
         context.hardbreaks |= self.attributes.get("hardbreaks-option").is_some()
             || self.attributes.get("hardbreaks").is_some();
+        if !context.subs.quotes
+            && let Some((offset, _)) = segments.first()
+        {
+            self.without_quotes.insert(*offset);
+        }
         let attributes = &mut self.attributes;
         emit_inline_content(
             &mut self.sink,
@@ -1188,6 +1201,7 @@ impl<'s> Parser<'s> {
             }
             if let Some(inner) = lines::block_anchor(text) {
                 self.sink.start(BLOCK_ANCHOR, l.offset);
+                self.record_substituted(l, inner.clone());
                 self.tok(L_BRACKET, l, 0..2);
                 self.tok(ATTRLIST, l, inner.clone());
                 self.tok(R_BRACKET, l, inner.end..text.len());

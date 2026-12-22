@@ -235,6 +235,8 @@ pub(crate) fn run<'s>(
     };
     let mut stack: Vec<Frame> = Vec::new();
     let mut blocks = Blocks::default();
+    // the attribute entry whose value goes on in the next line
+    let mut open: Option<OpenEntry> = None;
     let mut pos = 0;
     let mut lineno = 0;
     // The inclusions the current line is in, innermost last, with the line number to go
@@ -431,24 +433,28 @@ pub(crate) fn run<'s>(
                 kind: SyntaxKind::SKIPPED_LINE,
             });
         } else {
-            if let Some(entry) = lines::attribute_entry(text) {
-                let name = &text[entry.name.clone()];
-                let value = entry.value.map(|v| &text[v]).unwrap_or("");
-                let mut value = (entry.bang.is_none()).then(|| out.attributes.substitute(value));
-                // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
-                if name == "leveloffset"
-                    && let Some(v) = value.as_mut()
-                    && v.starts_with(['+', '-'])
-                {
-                    let current = out.attributes.get("leveloffset").map_or(0, leading_int);
-                    *v = (current + leading_int(v)).to_string();
+            if let Some(mut entry) = open.take() {
+                // a continuation line of an attribute entry; a blank line ends the entry
+                if !text.is_empty() && entry.push(text) {
+                    open = Some(entry);
+                } else {
+                    entry.store(&mut out.attributes);
                 }
-                out.attributes.set_from_document(name, value.as_deref());
+            } else if let Some(line) = lines::attribute_entry(text) {
+                let (entry, more) = OpenEntry::new(text, line);
+                if more {
+                    open = Some(entry);
+                } else {
+                    entry.store(&mut out.attributes);
+                }
             }
             blocks.line(text);
             push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
         }
         pos = term_end;
+    }
+    if let Some(entry) = open {
+        entry.store(&mut out.attributes);
     }
     for frame in &stack {
         out.diagnostics.push(Diagnostic {
@@ -462,6 +468,61 @@ pub(crate) fn run<'s>(
         });
     }
     (out, None)
+}
+
+/// An attribute entry, its value read up to the current line (`Parser.process_attribute_entry`:
+/// the lines of a continued value are joined with a space, or a line break after a ` +`).
+struct OpenEntry {
+    name: String,
+    /// `None` when the entry unsets the attribute.
+    value: Option<String>,
+    /// The character that ends the first line, which continues the next ones too.
+    con: Option<char>,
+}
+
+impl OpenEntry {
+    /// The entry on the line `text`, and whether its value goes on in the next one.
+    fn new(text: &str, line: lines::AttributeEntryLine) -> (Self, bool) {
+        let value = line.value.map_or("", |v| &text[v]);
+        let continued = lines::value_continuation(value, None);
+        let con = continued.as_ref().and(value.chars().last());
+        let entry = OpenEntry {
+            name: text[line.name].to_owned(),
+            value: line.bang.is_none().then(|| match &continued {
+                Some(c) => value[..c.start].trim_end().to_owned(),
+                None => value.to_owned(),
+            }),
+            con,
+        };
+        (entry, continued.is_some())
+    }
+
+    /// Adds a line of the value; whether the value goes on in the next one.
+    fn push(&mut self, text: &str) -> bool {
+        let mut piece = text.trim_start();
+        let continued = lines::value_continuation(piece, self.con);
+        if let Some(c) = &continued {
+            piece = piece[..c.start].trim_end();
+        }
+        if let Some(value) = &mut self.value {
+            value.push(if value.ends_with(" +") { '\n' } else { ' ' });
+            value.push_str(piece);
+        }
+        continued.is_some()
+    }
+
+    fn store(self, attributes: &mut Attributes) {
+        let mut value = self.value.map(|value| attributes.substitute(&value));
+        // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
+        if self.name == "leveloffset"
+            && let Some(v) = value.as_mut()
+            && v.starts_with(['+', '-'])
+        {
+            let current = attributes.get("leveloffset").map_or(0, leading_int);
+            *v = (current + leading_int(v)).to_string();
+        }
+        attributes.set_from_document(&self.name, value.as_deref());
+    }
 }
 
 fn push_line<'s>(
@@ -794,6 +855,17 @@ mod tests {
             assert!(messages[0].starts_with("malformed"), "{messages:?}");
             assert!(messages[1].starts_with("unmatched"), "{messages:?}");
         }
+    }
+
+    #[test]
+    fn continued_attribute_values_affect_conditionals() {
+        let src = ":x: a \\\n  b \\\nc\n\nifeval::[\"{x}\" == \"a b c\"]\nyes\nendif::[]\n:y: d \\\n\nifeval::[\"{y}\" == \"d\"]\ntoo\nendif::[]";
+        let p = preprocess(src, Attributes::default());
+        let lines: Vec<&str> = p.lines.iter().map(|l| l.text).collect();
+        assert!(
+            lines.contains(&"yes") && lines.contains(&"too"),
+            "{lines:?}"
+        );
     }
 
     #[test]

@@ -2275,7 +2275,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
         let dir = get("imagesdir")
             .or_else(|| self.doc_attr("imagesdir"))
             .unwrap_or_default();
-        let target = self.ep_register(&self.asset_uri(target, dir), "image");
+        let target = self.ep_register(&self.asset_uri(target, dir, get("format")), "image");
         let mut result = Self::ep_image_attributes(attributes, &self.inlines(alt));
         result.push(format!(
             "class=\"inline{}{}\"",

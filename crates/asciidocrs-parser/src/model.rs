@@ -1372,16 +1372,12 @@ impl Lowering<'_> {
                     .children()
                     .filter(|n| n.kind() == BLOCK_ANCHOR)
                     .filter_map(|n| token_of(&n, ATTRLIST))
-                    .filter_map(|t| t.text().split_once(',').map(|(_, r)| r.trim().to_owned()))
-                    .last()
                     // with its attribute references substituted
-                    .map(|r| match self.attributes {
-                        Some(attributes) if r.contains('{') => {
-                            let offset = usize::from(block.syntax().text_range().start());
-                            attributes.at(offset).substitute(&r)
-                        }
-                        _ => r,
+                    .filter_map(|t| {
+                        let text = self.token_text(&t);
+                        text.split_once(',').map(|(_, r)| r.trim().to_owned())
                     })
+                    .last()
             })
             .or(title_anchor.1.flatten());
         let first_line = match block {
@@ -1456,16 +1452,22 @@ impl Lowering<'_> {
         }
         if let AstBlock::List(l) = block
             && l.variant() == Some(ast::ListVariant::Ordered)
-            && let Some(marker) = l.items().next().and_then(|i| i.marker())
-            && let start = ordered_list_start(marker.text())
-            && start != 1
         {
-            // `start`, from the marker of the first item (`resolve_ordered_list_start`),
-            // unless an attribute line sets it
-            metadata
+            // `start`: the integer an attribute line sets unless it is 1 (`parse_list`), else
+            // from the marker of the first item (`resolve_ordered_list_start`)
+            let start = metadata
                 .attributes
-                .entry("start".into())
-                .or_insert_with(|| start.to_string());
+                .remove("start")
+                .map(|start| crate::table::ruby_to_i(&start).to_string())
+                .filter(|start| start != "1")
+                .or_else(|| {
+                    let marker = l.items().next().and_then(|i| i.marker())?;
+                    let start = ordered_list_start(marker.text());
+                    (start != 1).then(|| start.to_string())
+                });
+            if let Some(start) = start {
+                metadata.attributes.insert("start".into(), start);
+            }
         }
         if let AstBlock::List(l) = block
             && l.items().any(|item| item.checkbox().is_some())
@@ -1967,7 +1969,7 @@ impl Lowering<'_> {
             // as a mark; a concealed index term shows nothing.
             let node = match inline {
                 AstInline::Macro(m) if m.is_anchor() => {
-                    let (id, reftext) = m.anchor();
+                    let (id, reftext) = m.anchor_with(&|t| self.resolved_text(t));
                     Some(Inline::Anchor {
                         id,
                         reftext,
@@ -2115,6 +2117,33 @@ impl Lowering<'_> {
             .unwrap_or_else(|| token.text().to_owned())
     }
 
+    /// The text of a token of inline markup with attribute references in it (an attribute
+    /// list, the text of an anchor), these replaced by the values the parser gave them.
+    fn resolved_text(&self, token: &SyntaxToken) -> String {
+        let text = token.text();
+        if !text.contains('{') {
+            return text.to_owned();
+        }
+        let mut out = String::new();
+        let mut rest = 0;
+        for (at, _) in text.match_indices('{') {
+            if at >= rest
+                && let Some(value) = self.reference_values.get(&(start_of(token) + at))
+                && let Some(len) = text[at..].find('}')
+            {
+                out.push_str(&text[rest..at]);
+                out.push_str(value);
+                rest = at + len + 1;
+            }
+        }
+        out.push_str(&text[rest..]);
+        // those the parser has no value for: an inline text parsed on its own
+        match self.attributes {
+            Some(timeline) if out.contains('{') => timeline.at(start_of(token)).substitute(&out),
+            _ => out,
+        }
+    }
+
     /// The target of a macro, attribute references resolved, as the macro sees it.
     fn macro_target(&self, m: &ast::InlineMacro) -> String {
         // the content of a passthrough comes back after the replacements
@@ -2174,12 +2203,9 @@ impl Lowering<'_> {
                     Some(v) => out.push_str(v),
                     None => out.push_str(t.text()),
                 }
-            } else if t.kind() == ATTRLIST
-                && t.text().contains('{')
-                && let Some(timeline) = self.attributes
-            {
+            } else if t.kind() == ATTRLIST {
                 // the attribute list is one token: its references substituted here
-                out.push_str(&timeline.at(start_of(t)).substitute(t.text()));
+                out.push_str(&self.resolved_text(t));
             } else {
                 out.push_str(t.text());
             }
@@ -2839,11 +2865,31 @@ impl Lowering<'_> {
                 *value = value[1..value.len() - 1].to_owned();
             }
         }
-        Inline::Pass {
+        let monospace = m.is_monospace_pass();
+        let location = content_range(m.syntax());
+        // the attributes of `[role]+text+` go on a span around it, or on the monospace one of
+        // `[role x-]+text+`
+        let attrlist = m.pass_attrlist();
+        let pass = Inline::Pass {
             name,
-            monospace: m.is_monospace_pass(),
+            monospace: monospace && attrlist.is_none(),
             inlines: values,
-            location: content_range(m.syntax()),
+            location,
+        };
+        let Some(attrlist) = attrlist else {
+            return pass;
+        };
+        Inline::Span {
+            variant: if monospace {
+                ast::SpanVariant::Code
+            } else {
+                ast::SpanVariant::Mark
+            },
+            constrained: true,
+            attrlist: Some(attrlist),
+            inlines: vec![pass],
+            marks: None,
+            location,
         }
     }
 

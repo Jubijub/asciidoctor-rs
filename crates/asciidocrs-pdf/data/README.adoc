@@ -5,8 +5,8 @@ crate, and embedded in the binary:
 
 * `themes/*.yml`: the bundled themes (MIT License, Copyright (C) 2014-present OpenDevise Inc. and
   the Asciidoctor Project).
-* `fonts/*.ttf`: the default fonts, subsets of Noto Serif, Noto Sans, Noto Emoji and M+ 1mn made
-  by asciidoctor-pdf (see the `ABOUT-*` files), under the SIL Open Font License
+* `+fonts/*.ttf+`: the default fonts, subsets of Noto Serif, Noto Sans, Noto Emoji and M+ 1mn made
+  by asciidoctor-pdf (see the `+ABOUT-*+` files), under the SIL Open Font License
   (`LICENSE-noto`) and the M+ fonts license (`LICENSE-mplus`).
 * `fonts/fa/`: the Font Awesome Free 6 icon fonts (solid, regular, brands) and the maps from
   icon names to characters (`fas.yml`, `far.yml`, `fab.yml`, and `shims.yml` for the names of

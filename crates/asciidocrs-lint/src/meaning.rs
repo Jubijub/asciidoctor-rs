@@ -116,6 +116,8 @@ pub(crate) fn check(
     lint.unused_attributes(&root, found);
     lint.empty_links(&root, found);
     lint.experimental_macros(&root, found);
+    lint.overlapping_markup(&root, found);
+    lint.long_fences(&root, found);
     lint.attribute_references(&root, settings, found);
     lint.unterminated(&root, found);
     lint.preprocessor(found);
@@ -1141,4 +1143,136 @@ fn unterminated_blocks(root: &SyntaxNode) -> Vec<(usize, usize, String)> {
         ));
     }
     found
+}
+
+impl Lint<'_> {
+    /// AD119: spans that overlap in Asciidoctor's output ([`asciidocrs_parser::overlaps`]), in
+    /// inline text and in the cells of tables.
+    fn overlapping_markup(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        for node in root.descendants().filter(|n| n.kind() == INLINES) {
+            if self.parse.without_quotes.contains(&start(&node)) {
+                continue;
+            }
+            // the text without what isn't part of it, and where each piece of it is
+            let mut text = String::new();
+            let mut pieces = Vec::new();
+            for token in node
+                .descendants_with_tokens()
+                .filter_map(SyntaxElement::into_token)
+                .filter(|t| {
+                    !matches!(
+                        t.kind(),
+                        COMMENT | DROPPED_METADATA | DIRECTIVE | SKIPPED_LINE
+                    )
+                })
+            {
+                pieces.push((text.len(), usize::from(token.text_range().start())));
+                text.push_str(token.text());
+            }
+            let at = |offset: usize| {
+                let k = pieces.partition_point(|(o, _)| *o <= offset) - 1;
+                pieces[k].1 + offset - pieces[k].0
+            };
+            self.overlaps_in(&text, &at, found);
+        }
+        for table in self.parse.tables.values() {
+            for row in &table.rows {
+                let mut column = 0;
+                for &k in row {
+                    let cell = &table.cells[k];
+                    let style = cell
+                        .spec
+                        .style
+                        .or_else(|| table.columns.get(column).and_then(|c| c.style));
+                    column += cell.spec.colspan.unwrap_or(1);
+                    if matches!(style, Some('a' | 'l')) {
+                        continue;
+                    }
+                    let source = &self.parse.source[cell.start..];
+                    let place = source.find(cell.text.as_str());
+                    self.overlaps_in(
+                        &cell.text,
+                        &|offset| cell.start + place.map_or(0, |p| p + offset),
+                        found,
+                    );
+                }
+            }
+        }
+    }
+
+    fn overlaps_in(&self, text: &str, at: &dyn Fn(usize) -> usize, found: &mut Vec<Finding>) {
+        if text.is_empty() {
+            return;
+        }
+        let compat = self.parse.attributes.get("compat-mode", at(0)).is_some();
+        // one report for the pairs of marks that go together
+        let mut reported = HashSet::new();
+        for overlap in asciidocrs_parser::overlaps(text, compat) {
+            let (open, close) = &overlap.later;
+            let line = text[..open.start].rfind('\n').map_or(0, |n| n + 1);
+            let again =
+                reported.contains(&open.start) || reported.contains(&overlap.earlier.0.start);
+            reported.extend([open.start, overlap.earlier.0.start]);
+            // AD120
+            if again || text[line..].starts_with("````") {
+                continue;
+            }
+            let quoted = |mark: &str| match mark.contains('`') {
+                true => format!("`` {mark} ``"),
+                false => format!("`{mark}`"),
+            };
+            let (these, other) = (
+                quoted(&text[open.clone()]),
+                quoted(&text[overlap.earlier.0.clone()]),
+            );
+            found.extend(self.at(
+                "AD119",
+                at(open.start),
+                at(close.end - 1) + 1,
+                format!(
+                    "Overlapping markup: the text between these two {these} and the one between \
+                     two {other} overlap, and Asciidoctor writes badly nested HTML. Put a mark \
+                     meant as text in a passthrough (`+...+`), or close each pair inside the \
+                     other"
+                ),
+            ));
+        }
+    }
+
+    /// AD120: a line of four backticks or more, with a language or nothing after them, in
+    /// text: a fence in Markdown, but AsciiDoc only knows the one of three.
+    fn long_fences(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
+        let mut open: Option<usize> = None;
+        for node in root.descendants().filter(|n| n.kind() == INLINES) {
+            if node.ancestors().any(|n| n.kind() == VERBATIM_CONTENT) {
+                continue;
+            }
+            let mut offset = start(&node);
+            let text = node.text().to_string();
+            for line in text.split_inclusive('\n') {
+                let content = line.trim_end();
+                let marks = content.len() - content.trim_start_matches('`').len();
+                let language = &content[marks..];
+                let fence = marks > 3
+                    && language
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "+-_#.,".contains(c));
+                if fence {
+                    if language.is_empty() && open.is_some_and(|n| marks >= n) {
+                        open = None;
+                    } else if open.is_none() {
+                        open = Some(marks);
+                        found.extend(self.at(
+                            "AD120",
+                            offset,
+                            offset + content.len(),
+                            "Not a code block: a fence has exactly three backticks in AsciiDoc. \
+                             Use three, or a listing block (`[source,language]` and `----`)",
+                        ));
+                    }
+                }
+                offset += line.len();
+            }
+        }
+    }
 }

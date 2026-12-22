@@ -769,6 +769,20 @@ impl InlineMacro {
             || (self.is_pass() && token(&self.0, PASS_MARK).is_some_and(|t| t.text() == "`"))
     }
 
+    /// For a passthrough: the attribute list before its marks (`[role]+text+`), without the
+    /// `x-` of the old monospace; `None` when nothing is left.
+    pub fn pass_attrlist(&self) -> Option<String> {
+        if !self.is_pass() || self.name().is_some() {
+            return None;
+        }
+        let list = token(&self.0, ATTRLIST)?.text().to_owned();
+        let list = match list.strip_suffix("x-") {
+            Some(rest) if self.is_legacy_pass() => rest.trim_end().to_owned(),
+            _ => list,
+        };
+        (!list.is_empty()).then_some(list)
+    }
+
     /// For a passthrough: the substitutions its content gets (`extract_passthroughs`).
     pub fn pass_subs(&self) -> crate::inline::Subs {
         use crate::inline::Subs;
@@ -803,12 +817,19 @@ impl InlineMacro {
 
     /// For an anchor: its id and reference text.
     pub fn anchor(&self) -> (String, Option<String>) {
+        self.anchor_with(&raw_text)
+    }
+
+    /// [`Self::anchor`], with `text` giving the text of the attribute list.
+    pub fn anchor_with(&self, text: TokenText<'_>) -> (String, Option<String>) {
         if let Some(target) = token(&self.0, MACRO_TARGET) {
             // `anchor:id[reftext]`, its escaped brackets unescaped
-            let reftext = token(&self.0, ATTRLIST).map(|t| t.text().replace("\\]", "]"));
+            let reftext = token(&self.0, ATTRLIST).map(|t| text(&t).replace("\\]", "]"));
             return (target.text().to_owned(), reftext.filter(|r| !r.is_empty()));
         }
-        let list = token(&self.0, ATTRLIST).map_or(String::new(), |t| t.text().to_owned());
+        let list = token(&self.0, ATTRLIST)
+            .as_ref()
+            .map_or(String::new(), text);
         match list.split_once(',') {
             Some((id, reftext)) => (
                 id.to_owned(),

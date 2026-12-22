@@ -135,3 +135,35 @@ fn html_syntax() {
     assert_eq!(rule(":htmlsyntax: xml\n:backend: html5"), "<hr/>");
     assert_eq!(rule(":backend: xhtml5"), "<hr/>");
 }
+
+#[test]
+fn passthrough_with_attributes() {
+    assert_eq!(
+        line("[.path]+a*b*+ and [x-]+c+"),
+        "<span class=\"path\">a*b*</span> and <code>c</code>"
+    );
+}
+
+#[test]
+fn start_of_an_ordered_list() {
+    let start = |src: &str| {
+        let html = convert(src, &Options::default());
+        let at = html.find(" start=\"").map(|i| i + 8);
+        at.map(|i| html[i..].split('"').next().unwrap().to_owned())
+    };
+    assert_eq!(start("[start=J]\n. a").as_deref(), Some("0"));
+    assert_eq!(start("[start=007]\n. a").as_deref(), Some("7"));
+    // 1 is as if it weren't there: the marker gives it
+    assert_eq!(start("[start=1]\nc. a").as_deref(), Some("3"));
+    assert_eq!(start("[start=1]\n. a"), None);
+}
+
+#[test]
+fn deep_nesting() {
+    // Asciidoctor fails there ("stack level too deep")
+    let src: String = (1..=500)
+        .map(|n| format!("{} x\n", "*".repeat(n)))
+        .collect();
+    let html = asciidocrs_parser::with_large_stack(|| convert(&src, &Options::default()));
+    assert_eq!(html.matches("<ul>").count(), 500);
+}

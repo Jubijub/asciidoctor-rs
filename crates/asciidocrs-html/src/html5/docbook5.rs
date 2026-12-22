@@ -504,7 +504,7 @@ impl Html5<'_> {
                 }
                 let dir = self.doc_attr("imagesdir").unwrap_or_default();
                 (
-                    self.asset_uri(target, dir),
+                    self.asset_uri(target, dir, list.get("format")),
                     image_size_attributes(&attributes),
                 )
             }
@@ -1483,7 +1483,7 @@ impl Html5<'_> {
             let dir = get("imagesdir")
                 .or_else(|| self.doc_attr("imagesdir"))
                 .unwrap_or_default();
-            self.asset_uri(target, dir)
+            self.asset_uri(target, dir, get("format"))
         };
         let img = format!(
             "<inlinemediaobject{}>\n<imageobject>\n<imagedata fileref=\"{file}\"{}/>\n</imageobject>\n<textobject><phrase>{}</phrase></textobject>\n</inlinemediaobject>",

@@ -137,6 +137,17 @@ enum Atom {
     Macro(Box<MacroAtom>),
     /// A hard line break: the ` +` at the end of a line, at this offset.
     Break(usize),
+    /// The start or end tag of a span, for [`overlaps`] only.
+    Tag(Tag),
+}
+
+/// The start or end tag of a span in Asciidoctor's output, at the range of its mark.
+#[derive(Debug, Clone)]
+struct Tag {
+    span: usize,
+    opens: bool,
+    mark: Range<usize>,
+    entities: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -175,7 +186,7 @@ impl Atom {
     fn ch(&self) -> Option<char> {
         match self {
             Atom::Ch(_, c) | Atom::Edge(c) => Some(*c),
-            Atom::Span(_) | Atom::Ref(_) | Atom::Macro(_) | Atom::Break(_) => None,
+            Atom::Span(_) | Atom::Ref(_) | Atom::Macro(_) | Atom::Break(_) | Atom::Tag(_) => None,
         }
     }
 
@@ -186,10 +197,11 @@ impl Atom {
             Atom::Ch(_, '&' | '<' | '>') => ';',
             Atom::Ch(_, c) | Atom::Edge(c) => *c,
             Atom::Span(s) if s.pass.entities => ';',
+            Atom::Tag(t) if t.entities => ';',
             // `PASS_END`, the end of the placeholder of a passthrough
             Atom::Macro(m) if m.kind == PASS => '\u{97}',
             // `<br>`
-            Atom::Span(_) | Atom::Macro(_) | Atom::Break(_) => '>',
+            Atom::Span(_) | Atom::Macro(_) | Atom::Break(_) | Atom::Tag(_) => '>',
             Atom::Ref(_) => '}',
         }
     }
@@ -205,6 +217,7 @@ impl Atom {
             Atom::Ref(r) => r.start,
             Atom::Macro(m) => m.parts[0].range().start,
             Atom::Break(o) => *o,
+            Atom::Tag(t) => t.mark.start,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -216,6 +229,7 @@ impl Atom {
             Atom::Ref(r) => r.end,
             Atom::Macro(m) => m.parts[m.parts.len() - 1].range().end,
             Atom::Break(o) => o + 2,
+            Atom::Tag(t) => t.mark.end,
             Atom::Edge(_) => unreachable!("an edge is never part of a span"),
         }
     }
@@ -962,22 +976,7 @@ fn apply(atoms: Vec<Atom>, pass: &'static Pass, escapes: &mut Vec<usize>) -> Vec
         })
         .collect();
 
-    let mut matches = Vec::new();
-    let mut s = 0;
-    while s < atoms.len() {
-        let found = if pass.content == Content::Constrained {
-            constrained_at(&atoms, s, pass)
-        } else {
-            unconstrained_at(&atoms, s, pass)
-        };
-        match found {
-            Some(m) => {
-                s = m.end;
-                matches.push(m);
-            }
-            None => s += 1,
-        }
-    }
+    let matches = find_matches(&atoms, pass);
     if matches.is_empty() {
         return atoms;
     }
@@ -1031,6 +1030,120 @@ fn apply(atoms: Vec<Atom>, pass: &'static Pass, escapes: &mut Vec<usize>) -> Vec
     }
     out.extend(iter.map(|(_, atom)| atom));
     out
+}
+
+/// The matches of a pass's regular expression, from left to right.
+fn find_matches(atoms: &[Atom], pass: &Pass) -> Vec<Match> {
+    let mut matches = Vec::new();
+    let mut s = 0;
+    while s < atoms.len() {
+        let found = if pass.content == Content::Constrained {
+            constrained_at(atoms, s, pass)
+        } else {
+            unconstrained_at(atoms, s, pass)
+        };
+        match found {
+            Some(m) => {
+                s = m.end;
+                matches.push(m);
+            }
+            None => s += 1,
+        }
+    }
+    matches
+}
+
+/// Two spans that overlap in Asciidoctor's output: each has one of the other's marks inside.
+/// The offsets of their opening and closing marks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overlap {
+    /// The marks of the span made last, by the pass that didn't see the other one.
+    pub later: (Range<usize>, Range<usize>),
+    /// The marks of the span it overlaps.
+    pub earlier: (Range<usize>, Range<usize>),
+}
+
+/// The spans of `text` that overlap in Asciidoctor's output, whose HTML is then badly nested
+/// (`*a _b* c_` gives `<strong>a <em>b</strong> c</em>`). [`parse`] never makes such spans:
+/// this runs the passes as Asciidoctor does, over the tags of the earlier ones.
+pub fn overlaps(text: &str, compat: bool) -> Vec<Overlap> {
+    let atoms: Vec<Atom> = text.char_indices().map(|(i, c)| Atom::Ch(i, c)).collect();
+    let mut atoms = macros::passthroughs(atoms, text, compat, &mut Vec::new());
+    let mut spans: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let passes: &'static [Pass] = if compat { &COMPAT_PASSES } else { &PASSES };
+    for pass in passes {
+        let matches = find_matches(&atoms, pass);
+        if matches.is_empty() {
+            continue;
+        }
+        let mut out = Vec::with_capacity(atoms.len());
+        let mut next = 0;
+        for m in matches {
+            let end = m.end;
+            match m.action {
+                Action::Escape { backslash } => {
+                    out.extend_from_slice(&atoms[next..backslash]);
+                    out.extend_from_slice(&atoms[backslash + 1..end]);
+                }
+                Action::Span {
+                    drop,
+                    attrlist_idx,
+                    open_idx,
+                    close_idx,
+                    open,
+                    close,
+                    ..
+                } => {
+                    let first = attrlist_idx.map_or(open_idx.start, |r| r.start);
+                    out.extend(
+                        (next..first)
+                            .filter(|i| Some(*i) != drop)
+                            .map(|i| atoms[i].clone()),
+                    );
+                    let tag = |opens, mark: &Range<usize>| {
+                        Atom::Tag(Tag {
+                            span: spans.len(),
+                            opens,
+                            mark: mark.clone(),
+                            entities: pass.entities,
+                        })
+                    };
+                    out.push(tag(true, &open));
+                    out.extend_from_slice(&atoms[open_idx.end..close_idx.start]);
+                    out.push(tag(false, &close));
+                    spans.push((open, close));
+                }
+            }
+            next = end;
+        }
+        out.extend_from_slice(&atoms[next..]);
+        atoms = out;
+    }
+    let mut found = Vec::new();
+    let mut open: Vec<&Tag> = Vec::new();
+    for atom in &atoms {
+        let Atom::Tag(tag) = atom else { continue };
+        if tag.opens {
+            open.push(tag);
+            continue;
+        }
+        let Some(at) = open.iter().rposition(|t| t.span == tag.span) else {
+            continue;
+        };
+        for other in &open[at + 1..] {
+            // curved quotes aren't elements: nothing is badly nested
+            if tag.entities || other.entities {
+                continue;
+            }
+            let (a, b) = (tag.span.min(other.span), tag.span.max(other.span));
+            found.push(Overlap {
+                later: spans[b].clone(),
+                earlier: spans[a].clone(),
+            });
+        }
+        open.remove(at);
+    }
+    found
 }
 
 /// Tries the constrained regex at scan position `s`:
@@ -1354,6 +1467,7 @@ fn to_inlines(atoms: Vec<Atom>) -> Vec<Inline> {
                     .collect(),
             })),
             Atom::Break(o) => out.push(Inline::Break(o..o + 2)),
+            Atom::Tag(_) => unreachable!("only `overlaps` makes tags"),
             Atom::Edge(_) => {}
         }
     }

@@ -11,7 +11,9 @@
 # (default: ../../../../asciidoctor relative to this file), so no gem install
 # is required.
 
+require 'fileutils'
 require 'json'
+require 'tmpdir'
 
 asciidoctor_dir = File.expand_path ENV.fetch('ASCIIDOCTOR_DIR', File.join(__dir__, '../../../../asciidoctor'))
 $LOAD_PATH.unshift File.join(asciidoctor_dir, 'lib')
@@ -418,15 +420,32 @@ module AsciidocTck
       # section ids are only part of the ASG when given explicitly
       attributes: { 'sectids' => nil }.merge(request_attributes),
     }
-    asg = if request['type'] == 'preprocessor'
-      preprocess request, options
-    elsif request['type'] == 'inline'
-      doc = Asciidoctor.load '', options
-      parse_inlines (doc.apply_subs request['contents']), doc.converter.nodes
-    else
-      AsgBuilder.new(Asciidoctor.load request['contents'], options).document
+    asg = with_additional_files request, options do |options|
+      if request['type'] == 'preprocessor'
+        preprocess request, options
+      elsif request['type'] == 'inline'
+        doc = Asciidoctor.load '', options
+        parse_inlines (doc.apply_subs request['contents']), doc.converter.nodes
+      else
+        AsgBuilder.new(Asciidoctor.load request['contents'], options).document
+      end
     end
     $stdout.write JSON.generate asg
+  end
+
+  # Yields the options with the supplemental files of the test, if it has some, in the
+  # directory includes resolve against.
+  def with_additional_files request, options
+    return yield options if (files = request['additionalFiles'] || []).empty?
+    Dir.mktmpdir 'asciidoc-tck' do |dir|
+      files.each do |file|
+        path = File.expand_path file['path'], dir
+        raise %(path outside of the root of the test: #{file['path']}) unless path.start_with? dir + '/'
+        FileUtils.mkdir_p File.dirname path
+        File.write path, file['contents']
+      end
+      yield options.merge base_dir: dir
+    end
   end
 end
 

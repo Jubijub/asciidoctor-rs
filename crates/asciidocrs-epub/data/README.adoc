@@ -6,7 +6,7 @@ crate, and embedded in the binary:
 * `styles/*.scss`: the stylesheets (MIT License, Copyright (c) 2014-2021 OpenDevise Inc. and the
   Asciidoctor Project; with parts of normalize.css, MIT License).
 * `images/*.jpg`: the default avatar and headshot of an article (MIT License).
-* `fonts/notoserif-*.ttf`, `fonts/mplus1*.ttf`: subsets of Noto Serif (its NOTICE says Apache
+* `+fonts/notoserif-*.ttf+`, `+fonts/mplus1*.ttf+`: subsets of Noto Serif (its NOTICE says Apache
   License 2.0; Noto fonts are now under the SIL Open Font License, `LICENSE-noto`) and of the
   M+ outline fonts (`LICENSE-mplus`), made by asciidoctor-epub3.
 * `fonts/assorted-icons.ttf`: the icons of the admonitions.

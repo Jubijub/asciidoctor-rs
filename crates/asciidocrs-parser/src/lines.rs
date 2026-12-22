@@ -10,10 +10,32 @@ use std::ops::Range;
 /// (letters, marks, decimal numbers, connector punctuation).
 ///
 /// NOTE: Rust has no general category lookup in `std`, so this uses `is_alphanumeric`
-/// (Alphabetic + Numeric). It differs from `\p{Word}` on combining marks that are not
-/// Alphabetic, on non-decimal numbers (e.g. `½`), and on connector punctuation other than `_`.
+/// (Alphabetic + Numeric) without the numbers that aren't digits (`½`, `₂`). It differs from
+/// `\p{Word}` on combining marks that are not Alphabetic, and on connector punctuation other
+/// than `_`.
 pub fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '\u{203F}' || c == '\u{2040}'
+    c.is_alphabetic()
+        || c.is_ascii_digit()
+        || c == '_'
+        || c == '\u{203F}'
+        || c == '\u{2040}'
+        || (!c.is_ascii() && c.is_numeric() && is_decimal_digit(c))
+}
+
+/// Whether a numeric character is a decimal digit (`Nd`), as those of Arabic or Devanagari:
+/// they come in runs of ten. The others are superscripts and subscripts, fractions, circled
+/// and ideographic numbers (`No`; those of `Nl` are Alphabetic).
+fn is_decimal_digit(c: char) -> bool {
+    !matches!(u32::from(c),
+        0xB2..=0xB3 | 0xB9 | 0xBC..=0xBE
+        | 0x09F4..=0x09F9 | 0x0B72..=0x0B77 | 0x0BF0..=0x0BF2 | 0x0C78..=0x0C7E
+        | 0x0D58..=0x0D5E | 0x0D70..=0x0D78 | 0x0F2A..=0x0F33
+        | 0x1369..=0x137C | 0x17F0..=0x17F9 | 0x19DA
+        | 0x2070..=0x2189 | 0x2460..=0x249B | 0x24EA..=0x24FF | 0x2776..=0x2793 | 0x2CFD
+        | 0x3192..=0x3195 | 0x3220..=0x3229 | 0x3248..=0x324F | 0x3251..=0x325F
+        | 0x3280..=0x3289 | 0x32B1..=0x32BF | 0xA830..=0xA835)
+        && !(0x10107..=0x10133).contains(&u32::from(c))
+        && !(0x1F100..=0x1F10C).contains(&u32::from(c))
 }
 
 /// Ruby's `String#rstrip` set: whitespace and NUL.

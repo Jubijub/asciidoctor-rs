@@ -10,6 +10,8 @@
 
 import process from 'node:process'
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import os from 'node:os'
 import ospath from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { text as readStream } from 'node:stream/consumers'
@@ -459,6 +461,8 @@ async function main () {
     // section ids are only part of the ASG when given explicitly
     attributes: { sectids: null, ...requestAttributes },
   }
+  const root = await writeAdditionalFiles(request.additionalFiles ?? [])
+  if (root) options.base_dir = root
   let asg
   if (request.type === 'preprocessor') {
     asg = await preprocess(request, options)
@@ -469,7 +473,22 @@ async function main () {
     const doc = await load(request.contents, options)
     asg = await new AsgBuilder(doc).document()
   }
+  if (root) await fsp.rm(root, { recursive: true })
   process.stdout.write(JSON.stringify(asg))
+}
+
+// Writes the supplemental files of the test to a directory of their own, which includes
+// resolve against; returns undefined when it has none.
+async function writeAdditionalFiles (files) {
+  if (!files.length) return undefined
+  const root = await fsp.mkdtemp(ospath.join(os.tmpdir(), 'asciidoc-tck-'))
+  for (const { path, contents } of files) {
+    const file = ospath.resolve(root, path)
+    if (!file.startsWith(root + ospath.sep)) throw new Error(`path outside of the root of the test: ${path}`)
+    await fsp.mkdir(ospath.dirname(file), { recursive: true })
+    await fsp.writeFile(file, contents)
+  }
+  return root
 }
 
 await main()

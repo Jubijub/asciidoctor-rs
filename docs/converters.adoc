@@ -144,7 +144,7 @@ Not yet:
 * docinfo processor extensions (Asciidoctor's extension API is out of scope);
 * the remaining differences (`target/compare-html/{embedded,standalone}.json`), as of
   2026-12-19, none worth matching:
-** spans that overlap in Asciidoctor (a strong span across two code spans: `` `a-*`, `b-*` ``),
+** spans that overlap in Asciidoctor (a strong span across two code spans: a `+*+` at the end of two),
    which gives mis-nested HTML and which a tree can't hold (6 documents);
 ** `doctime-localtime.adoc` when the two conversions run in different seconds;
 * from Asciidoctor's test suite (`--tests`, `target/compare-html/tests-embedded.json`):
@@ -593,9 +593,9 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
    is, with the markup of its other text: not done.) Numeric attributes (`sectnumlevels`,
    `toclevels`, `start`...) are read as Ruby's `to_i`.
 ** Table borders as prawn-table draws them (`Cell#draw_borders`, each cell its four, the
-   left and right half a border beyond the corners): the grid inside (`table_grid_color`,
-   `_width`, for rows and columns, else the frame's top and left), the frame on the edges
-   (`table_border_color`, `_width`, per side), the line under the header
+   left and right half a border beyond the corners): the grid inside (`+table_grid_color+`,
+   `+_width+`, for rows and columns, else the frame's top and left), the frame on the edges
+   (`+table_border_color+`, `+_width+`, per side), the line under the header
    (`table_head_border_bottom_*`, else 2.5 times the grid's rows), as `grid` and `frame` (or
    `table-grid`, `table-frame`) keep them; solid, `dashed` or `dotted`
    (`table_border_style`, `table_grid_style`, `table_head_border_bottom_style`: a dash and a
@@ -609,7 +609,7 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
    verse: `double` as two rectangles, the inner one two thirds of the width inside). Where
    a block box breaks across pages, a dashed line 1.2 times the border wide covers its edge
    in the colour of the page or of the block (`theme_fill_and_stroke_block`). Admonitions,
-   quotes and verses take `<category>_background_color` and `_border_width`; a verse reads
+   quotes and verses take `+<category>_background_color+` and `+_border_width+`; a verse reads
    the `verse_*` keys. `crates/asciidocrs-pdf/fixtures/styles` exercises them, identical to
    Ruby's in text, positions and, rendered, looks.
 ** Tables: the columns of an `autowidth` table are as Prawn's `ColumnWidthCalculator` makes
@@ -845,7 +845,7 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
   `// asciidocrs-format off` ... `// asciidocrs-format on` lines, between which nothing changes
   (to the end of the document without `on`).
 * The linter: `[lint] select`, `extend-select`, `ignore`, `[lint.per-file-ignores]` (globs,
-  relative to the configuration file: `*`, `?` in a path component, `**` across them);
+  relative to the configuration file: `+*+`, `?` in a path component, `+**+` across them);
   comments `// asciidocrs-lint-disable [RULES]` ... `// asciidocrs-lint-enable [RULES]`,
   `// asciidocrs-lint-disable-next-line [RULES]`, `// asciidocrs-lint-disable-file [RULES]`
   (no rules: all of them). Between `asciidocrs-format off` and `on`, the linter doesn't report
@@ -878,7 +878,7 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
    at the first line equal to its opening delimiter, whatever is nested): so the outer of
    two nested examples is `=====`, the inner `====`. Worked out innermost first. The open
    block's `--` and Markdown fences stay;
-** AD010: list markers: `*`, `**`, `***`... for unordered lists by how deep they are among
+** AD010: list markers: `+*+`, `+**+`, `+***+`... for unordered lists by how deep they are among
    the unordered lists they are in (`-` and `•` too); `.` for an ordered list numbered 1, 2,
    3... with no `start`, not nested in another ordered list (it stays arabic). Other
    ordered markers stay: the number of dots gives a list its style (`..` is loweralpha),
@@ -922,7 +922,7 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
 * `asciidocrs-lint [--select RULES] [--extend-select RULES] [--ignore RULES] [--line-width N]
   [-a NAME] [--fix] [--output-format text|json] [--config FILE] [--list-rules] [PATH]...`
   (`--fix`: formats the files first, with their configuration) prints
-  `file:line:column: CODE [*] message` (`[*]`: `asciidocrs-format` fixes it) and exits with 1
+  `+file:line:column: CODE [*] message+` (`+[*]+`: `asciidocrs-format` fixes it) and exits with 1
   when it finds something. Rules are named by code or name (`AD001`, `trailing-whitespace`,
   `ALL`), in `[lint]` of `asciidoc.toml` too, where `attributes` lists the attributes the
   documents are converted with (`-a`).
@@ -957,7 +957,11 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
   not read by Asciidoctor, asciidoctor-pdf or Antora: `src/builtin.rs`, from the attributes
   reference of asciidoc-lang), AD117 `empty-link-text`. AD118 `experimental-macro` (on): a
   `kbd:`, `btn:` or `menu:` macro where `experimental` isn't set, which Asciidoctor shows as
-  written.
+  written. AD119 `overlapping-markup` (on): spans that overlap in Asciidoctor's output
+  (`+*a _b* c_+`), whose HTML is badly nested; the parser never makes them, so
+  `asciidocrs_parser::overlaps` runs the quote passes a second time, over the tags of the
+  earlier ones as Asciidoctor does. AD120 `long-code-fence` (on): a fence of four backticks or
+  more, a paragraph in AsciiDoc.
 * A delimiter too many, or one missing, in a page with many blocks: Asciidoctor only sees the
   last block without its end, at the bottom. `asciidocrs_format::fences` looks for the place:
   the delimiters of a kind, in the same parent block, for which doing without one makes the
@@ -1026,8 +1030,8 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
 ==== The extension
 
 It stands in for the Asciidoctor extension (`../asciidoctor-vscode`, 4.3), whose settings,
-commands, menus and keys it has under `asciidocrs.*`; a setting that isn't set takes the value
-of its `asciidoc.*` namesake (`settings.ts`), and the `asciidoc.*` commands are aliases when
+commands, menus and keys it has under `+asciidocrs.*+`; a setting that isn't set takes the value
+of its `+asciidoc.*+` namesake (`settings.ts`), and the `+asciidoc.*+` commands are aliases when
 that extension isn't installed. The grammar, the stylesheets, the cheat sheet and most
 translations are from it (MIT, `THIRD-PARTY-NOTICES`).
 

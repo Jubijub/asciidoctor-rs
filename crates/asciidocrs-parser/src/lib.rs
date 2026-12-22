@@ -31,6 +31,7 @@ mod parser;
 pub mod preprocessor;
 mod sink;
 pub mod source;
+mod stack;
 pub mod subs;
 pub mod syntax;
 pub mod table;
@@ -38,9 +39,11 @@ pub mod table;
 pub use attributes::Attributes;
 pub use header::Author;
 pub use include::{FsLoader, Includes, Loader};
+pub use inline::{Overlap, overlaps};
 pub use parser::{
     Parse, SourceAttributes, VerbatimLayout, parse_document, parse_document_with_includes,
     parse_inline,
 };
 pub use preprocessor::{Diagnostic, Severity, preprocess};
+pub use stack::with_large_stack;
 pub use syntax::{SyntaxKind, SyntaxNode, SyntaxToken};

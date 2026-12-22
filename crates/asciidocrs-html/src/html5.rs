@@ -1456,7 +1456,7 @@ impl Html5<'_> {
             Some(icon) => format!("{icon}.{ext}"),
             None => format!("{name}.{ext}"),
         };
-        self.asset_uri(&icon, &dir)
+        self.asset_uri(&icon, &dir, None)
     }
 
     /// Whether a listing is a source block: `[source]`, fenced code, or a `----` block with
@@ -2121,7 +2121,7 @@ impl Html5<'_> {
             .attr("imagesdir")
             .or_else(|| self.attr(block, "imagesdir"))
             .unwrap_or_default();
-        self.asset_uri(target, dir)
+        self.asset_uri(target, dir, block.metadata.attr("format"))
     }
 
     /// `media_uri`: the target of a video or audio, in `imagesdir` (never a data URI).
@@ -2137,15 +2137,15 @@ impl Html5<'_> {
     /// `AbstractNode#image_uri` for a target in `dir`: below the `secure` mode and with
     /// `data-uri`, the image read from its file as a data URI (`generate_data_uri`), unless
     /// the target or the directory is a URL (no `allow-uri-read`); else its web path.
-    fn asset_uri(&self, target: &str, dir: &str) -> String {
+    fn asset_uri(&self, target: &str, dir: &str, format: Option<&str>) -> String {
         let level = self.doc_attr("safe-mode-level").map_or(1, ruby_to_i);
         if level >= 20 || self.doc_attr("data-uri").is_none() || is_uriish(target) || is_uriish(dir)
         {
             return web_path(target, dir);
         }
-        let mimetype = match extname(target) {
+        let mimetype = match image_format(format, target).as_deref() {
             Some("svg") => "image/svg+xml".to_owned(),
-            Some(ext) => format!("image/{ext}"),
+            Some(format) => format!("image/{format}"),
             None => "application/octet-stream".to_owned(),
         };
         let base = self.doc_attr("docdir").unwrap_or(".");
@@ -3224,7 +3224,7 @@ impl Html5<'_> {
             str::to_owned,
         );
         let ext = self.doc_attr("icontype").unwrap_or("png");
-        self.asset_uri(&format!("{target}.{ext}"), &dir)
+        self.asset_uri(&format!("{target}.{ext}"), &dir, None)
     }
 
     /// A cross reference: its text, or that of its target (`xreftext`), or `[id]`.
@@ -3428,7 +3428,7 @@ impl Html5<'_> {
             let dir = get("imagesdir")
                 .or_else(|| self.doc_attr("imagesdir"))
                 .unwrap_or_default();
-            src = self.asset_uri(target, dir);
+            src = self.asset_uri(target, dir, get("format"));
             let options: Vec<&str> = get("opts")
                 .or(get("options"))
                 .map(|o| o.split(',').map(str::trim).collect())
@@ -3446,7 +3446,7 @@ impl Html5<'_> {
                 let fallback = match get("fallback") {
                     Some(f) => format!(
                         "<img src=\"{}\" alt=\"{}\"{attrs}{slash}>",
-                        self.asset_uri(f, dir),
+                        self.asset_uri(f, dir, get("format")),
                         encode_attribute_value(&alt)
                     ),
                     None => format!("<span class=\"alt\">{alt}</span>"),

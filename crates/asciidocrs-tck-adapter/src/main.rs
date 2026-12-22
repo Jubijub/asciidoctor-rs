@@ -5,6 +5,7 @@
 //! (`asciidoc-tck/harness/schema/preprocessor-output.json`).
 
 use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use asciidocrs_parser::preprocessor::preprocess_expanded;
@@ -27,7 +28,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let output = respond(&request);
+    let files = match additional_files(&request) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("asciidocrs-tck-adapter: cannot write the supplemental files: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let output = respond(&request, files.as_deref());
+    if let Some(dir) = &files {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     let mut stdout = io::stdout().lock();
     if serde_json::to_writer(&mut stdout, &output).is_err() || stdout.flush().is_err() {
         return ExitCode::FAILURE;
@@ -35,14 +46,41 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn respond(request: &Value) -> Value {
+/// Writes the supplemental files of the test (`additionalFiles`) to a directory of their own,
+/// which stands for the virtual root of the test; `None` when it has none.
+fn additional_files(request: &Value) -> io::Result<Option<PathBuf>> {
+    let Some(files) = request["additionalFiles"]
+        .as_array()
+        .filter(|f| !f.is_empty())
+    else {
+        return Ok(None);
+    };
+    let root = std::env::temp_dir().join(format!("asciidocrs-tck-{}", std::process::id()));
+    for file in files {
+        let path = Path::new(file["path"].as_str().unwrap_or(""));
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(io::Error::other("a path outside of the root of the test"));
+        }
+        let path = root.join(path);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, file["contents"].as_str().unwrap_or(""))?;
+    }
+    Ok(Some(root))
+}
+
+fn respond(request: &Value, files: Option<&Path>) -> Value {
     let contents = request["contents"].as_str().unwrap_or("");
     let path = request["path"].as_str().unwrap_or("");
     let attributes = attributes(&request["options"]["attributes"]);
-    // Includes resolve against the current directory, as the reference adapters do (the
-    // virtual root of the test is the directory the processor runs in).
+    // Includes resolve against the supplemental files of the test, or without any against the
+    // current directory, as the reference adapters do.
     let loader = FsLoader {
-        base_dir: std::env::current_dir().unwrap_or_default(),
+        base_dir: files
+            .map(Path::to_owned)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default(),
         jail: true,
     };
     let includes = |path: &str| Includes {

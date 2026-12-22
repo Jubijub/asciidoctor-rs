@@ -65,6 +65,10 @@ struct Cli {
 }
 
 fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
+    asciidocrs_parser::with_large_stack(run_cli)
+}
+
+fn run_cli() -> Result<(), Box<dyn Error + Sync + Send>> {
     use clap::{CommandFactory, Parser};
     let cli = Cli::parse();
     if let Some(shell) = cli.completions {

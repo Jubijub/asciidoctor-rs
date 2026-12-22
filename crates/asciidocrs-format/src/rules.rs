@@ -233,6 +233,22 @@ pub const RULES: &[Rule] = &[
          Asciidoctor needs to read it (else it shows as written)",
     ),
     rule(
+        "AD119",
+        "overlapping-markup",
+        true,
+        false,
+        "Formatting marks that overlap (`*a _b* c_`, a `~` in one code span and the next `~` \
+         outside): Asciidoctor writes badly nested HTML",
+    ),
+    rule(
+        "AD120",
+        "long-code-fence",
+        true,
+        false,
+        "A Markdown code fence of more than three backticks, which AsciiDoc reads as a \
+         paragraph",
+    ),
+    rule(
         "AD117",
         "empty-link-text",
         false,

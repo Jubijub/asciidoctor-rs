@@ -155,6 +155,10 @@ fn json(file: &str, d: &Diagnostic, src: &str) -> serde_json::Value {
 }
 
 fn main() -> ExitCode {
+    asciidocrs_parser::with_large_stack(run_cli)
+}
+
+fn run_cli() -> ExitCode {
     let args = match parse_args() {
         Ok(args) => args,
         Err(e) => {

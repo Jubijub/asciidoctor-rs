@@ -75,4 +75,4 @@ tck/run-tck.sh all     # all three; extra args go to the TCK, e.g. --tests ../as
 - Pass the adapter to the TCK with `--adapter-command "<cmd>"`. With more than two positional arguments the TCK CLI runs nothing and still exits 0.
 - The sibling clones track upstream `main`; nothing is pinned. After `scripts/sync-upstream.sh`, rerun the TCK and adapt the adapters and the baseline in `tck/README.adoc`.
 - `tck/run-tck.sh rs` runs the TCK against asciidoctor-rs (it builds the adapter first).
-- Baseline as of 2026-12-13: asciidoctor-rs passes 48/48 (with locations checked), Ruby 48/48 and JS 46/48. The 2 JS failures come from an Asciidoctor.js line-numbering bug after single-line `ifdef`/`ifndef`; see "Known divergences" in `tck/README.adoc`.
+- Baseline as of 2026-12-22 (129 tests): asciidoctor-rs and Ruby pass the same 91, JS 85. The 38 common failures are all in `preprocessor/ifeval`: SDR-9 contradicts Asciidoctor, and we follow Ruby. A failure elsewhere is a regression. See `tck/README.adoc`.

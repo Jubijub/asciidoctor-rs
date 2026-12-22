@@ -141,6 +141,10 @@ enum Backend {
 }
 
 fn main() -> ExitCode {
+    asciidocrs_parser::with_large_stack(run_cli)
+}
+
+fn run_cli() -> ExitCode {
     let cli = Cli::parse();
     if let Some(shell) = cli.completions {
         clap_complete::generate(shell, &mut Cli::command(), "asciidocrs", &mut io::stdout());

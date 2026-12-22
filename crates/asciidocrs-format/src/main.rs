@@ -80,6 +80,10 @@ fn options(args: &Args, path: &Path) -> Result<Options, String> {
 }
 
 fn main() -> ExitCode {
+    asciidocrs_parser::with_large_stack(run_cli)
+}
+
+fn run_cli() -> ExitCode {
     let args = match parse_args() {
         Ok(args) => args,
         Err(e) => {

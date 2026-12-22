@@ -74,19 +74,19 @@ When upstream moves, rerun the TCK, adapt the adapters if needed, and update the
 
 [cols="1,2,1"]
 |===
-|Directory |Upstream |Revision of the current baseline (2026-12-13)
+|Directory |Upstream |Revision of the current baseline (2026-12-22)
 
 |`../asciidoc-tck`
 |https://gitlab.eclipse.org/eclipse/asciidoc-lang/asciidoc-tck
-|`641f7cc` (1.0.0-alpha.0)
+|`641d9ee` (1.0.0-alpha.0)
 
 |`../asciidoctor`
 |https://github.com/asciidoctor/asciidoctor
-|`92e76254` (2.1.0.alpha.0)
+|`ad600532` (2.1.0.alpha.0)
 
 |`../asciidoctor.js`
 |https://github.com/asciidoctor/asciidoctor.js
-|`2c11f268` (@asciidoctor/core 4.4.0, the native JS port, not the old Opal build)
+|`808cca45` (@asciidoctor/core 4.4.0 and 45 commits, the native JS port, not the old Opal build)
 |===
 
 To record the revisions you actually ran against:
@@ -160,30 +160,37 @@ Use `printf '%s'` rather than `echo` when the JSON holds `\n` escapes: zsh's `ec
 
 === Results
 
-As of the revisions above (2026-12-13), the TCK has 48 tests (block, inline, and preprocessor):
+As of the revisions above (2026-12-22), the TCK has 129 tests (block, inline, and preprocessor):
 
 ----
 == AsciiDoc TCK: asciidoctor-rs
-ℹ tests 48
-ℹ pass 48
-ℹ fail 0
+ℹ tests 129
+ℹ pass 91
+ℹ fail 38
 == AsciiDoc TCK: Asciidoctor (Ruby)
-ℹ tests 48
-ℹ pass 48
-ℹ fail 0
+ℹ tests 129
+ℹ pass 91
+ℹ fail 38
 == AsciiDoc TCK: Asciidoctor.js
-ℹ tests 48
-ℹ pass 46
-ℹ fail 2
+ℹ tests 129
+ℹ pass 85
+ℹ fail 44
 ----
+
+The 38 tests that asciidoctor-rs and Ruby both fail are the same, all in `preprocessor/ifeval`:
+they check the semantics SDR-9 gives to `ifeval`, which contradict Asciidoctor's (see "Where the
+spec disagrees with Asciidoctor" in `../docs/parser.adoc`). asciidoctor-rs follows Ruby.
+A failure outside of `preprocessor/ifeval` is a regression.
 
 asciidoctor-rs emits locations, so the TCK checks them for it; the reference adapters don't
 (see <<Information Asciidoctor discards>>), so their runs say nothing about locations.
 
-The two Asciidoctor.js failures are a bug in Asciidoctor.js, not in the adapter (see <<known-divergences>>).
-`run-tck.sh all` therefore exits with status 2.
+Of the six more failures of Asciidoctor.js, two are its line-numbering bug (see <<known-divergences>>);
+the others are cases of `ifeval` where it differs from Ruby.
+`run-tck.sh` therefore exits with a nonzero status for all three.
 
-The previous baseline (2026-10-25, TCK `cdfada9`) had 13 tests, and both implementations passed all of them.
+The baseline of 2026-12-13 (TCK `641f7cc`) had 48 tests: 48 passed in asciidoctor-rs and Ruby, 46 in
+Asciidoctor.js. The one of 2026-10-25 (TCK `cdfada9`) had 13 tests, and both implementations passed all of them.
 A bogus adapter that always prints `{}` failed all 13, so these passes are real checks.
 
 On 2026-10-25, the two adapters were also run over all 423 `.adoc` files in `../asciidoc-lang`
@@ -252,7 +259,9 @@ The output is described by `../asciidoc-tck/harness/schema/preprocessor-output.j
 The adapters run Asciidoctor's own `PreprocessorReader` over the contents, with a cursor whose path is the request `path`.
 Before reading each line, they peek it, which processes any directives ahead of it.
 At that point the reader's cursor gives the path and line number of the line about to be read.
-`leveloffset` and `diagnostics` aren't produced yet: no TCK test exercises includes or diagnostics so far.
+A request may carry the files its includes read (`additionalFiles`); the adapters write them to a
+temporary directory, removed afterwards, and process the contents there.
+`leveloffset` and `diagnostics` aren't produced yet.
 
 === Blocks
 

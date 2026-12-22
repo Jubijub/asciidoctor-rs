@@ -1,0 +1,8 @@
+// ours only: markup whose output is broken in Asciidoctor: overlapping spans, a fence of four backticks
+*Bold that _overlaps* the emphasis_.
+
+`~/.zshrc`/`~/.zshenv`
+
+````ruby
+puts "Hello, World!"
+````
