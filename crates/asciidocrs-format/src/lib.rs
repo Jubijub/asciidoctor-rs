@@ -23,6 +23,8 @@
 //!   the new line would start or end like other syntax (a list marker, a delimiter, a block
 //!   attribute line, a hard line break...).
 //!
+//! A document whose delimiters are out of step (see [`fences`]) is an error, and left as it is.
+//!
 //! Every result is checked: the document it gives must have the same semantic model as the
 //! source (bar the source locations and the whitespace in prose), and the same verbatim
 //! content. When wrapping the prose breaks that, the prose is kept as written; when that is
@@ -30,6 +32,7 @@
 
 mod blocks;
 pub mod config;
+pub mod fences;
 pub mod rules;
 mod verify;
 mod wrap;
@@ -129,6 +132,9 @@ pub enum Error {
     /// The formatted document would not mean the same as the source: a bug of the formatter.
     /// `detail` shows where they part.
     NotEquivalent { detail: String },
+    /// A delimiter is missing or extra: the blocks after it are not those that were meant, so
+    /// laying them out would add to the mess. `message` tells where (the rule AD106).
+    OutOfStep { line: usize, message: String },
 }
 
 impl std::fmt::Display for Error {
@@ -138,6 +144,9 @@ impl std::fmt::Display for Error {
                 f,
                 "formatting would change the document (left as it is): {detail}"
             ),
+            Error::OutOfStep { line, message } => {
+                write!(f, "line {line}: {message} (left as it is)")
+            }
         }
     }
 }
@@ -147,6 +156,14 @@ impl std::error::Error for Error {}
 /// Formats `src`, checking that the result means the same. Front matter (lines between
 /// `---` or `+++` lines at the top, which `skip-front-matter` skips) stays as it is.
 pub fn format(src: &str, options: &Options) -> Result<Formatted, Error> {
+    if options.on("AD106")
+        && let Some(place) = fences::out_of_step(src).into_iter().next()
+    {
+        return Err(Error::OutOfStep {
+            line: src[..place.start].matches('\n').count() + 1,
+            message: place.message,
+        });
+    }
     let (body, _) = asciidocrs_parser::include::skip_front_matter(src);
     if body.len() < src.len() {
         let front = &src[..src.len() - body.len()];

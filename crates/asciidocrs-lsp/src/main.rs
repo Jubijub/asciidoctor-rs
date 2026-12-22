@@ -32,6 +32,7 @@
 
 mod antora;
 mod completion;
+mod constructs;
 mod convert;
 mod diagrams;
 mod links;
@@ -90,7 +91,9 @@ fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
         "definitionProvider": true,
         "hoverProvider": true,
         "workspaceSymbolProvider": true,
-        "completionProvider": { "triggerCharacters": ["{", "<", ":", "/", "$", "["] },
+        "completionProvider": { "triggerCharacters": [
+                "{", "<", ":", "/", "$", "[", "-", ".", "=", "*", "_", "+", "`", "|",
+            ] },
         "documentLinkProvider": { "resolveProvider": false },
         "foldingRangeProvider": true,
         "workspace": {

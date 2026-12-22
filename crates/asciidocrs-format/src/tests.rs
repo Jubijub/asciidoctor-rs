@@ -242,3 +242,18 @@ fn regions_can_be_turned_off() {
         "a\n\n// asciidocrs-format off\n- kept  \n\n\n\n|===\n|x|yy\n|===\n// asciidocrs-format on\n\n* changed\n"
     );
 }
+
+#[test]
+fn delimiters_out_of_step_are_an_error() {
+    let src = "== A\n\n----\na\n----\n\n----\n\n== B\n\n[source,c]\n----\nb\n----\n";
+    let Err(Error::OutOfStep { line, message }) = format(src, &Options::default()) else {
+        panic!("formatted");
+    };
+    assert_eq!(line, 7);
+    assert!(message.contains("`== B` (line 9)"), "{message}");
+    let options = Options {
+        disabled: ["AD106"].into_iter().collect(),
+        ..Options::default()
+    };
+    assert!(format(src, &options).is_ok());
+}

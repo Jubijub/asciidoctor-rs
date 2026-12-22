@@ -1,0 +1,49 @@
+// ours only: an extra ---- is reported where it is; Asciidoctor warns about the last line
+= Big
+
+== Section 1
+
+Text 1.
+
+[source,ruby]
+----
+puts 1
+----
+
+== Section 2
+
+Text 2.
+
+[source,ruby]
+----
+puts 2
+----
+
+== Section 3
+
+Text 3.
+
+[source,ruby]
+----
+puts 3
+----
+
+----
+
+== Section 4
+
+Text 4.
+
+[source,ruby]
+----
+puts 4
+----
+
+== Section 5
+
+Text 5.
+
+[source,ruby]
+----
+puts 5
+----

@@ -175,3 +175,34 @@ fn experimental_macros() {
     // escaped, in code blocks, or not a macro
     assert_eq!(found("\\kbd:[0] and kbd: [0]\n\n----\nkbd:[0]\n----\n"), []);
 }
+
+#[test]
+fn delimiters_out_of_step() {
+    let section = |k: usize| format!("== S{k}\n\nText.\n\n[source,ruby]\n----\nputs {k}\n----\n\n");
+    let head = "= T\n\n";
+    let all: String = (1..=5).map(section).collect();
+    let line = |src: &str, needle: &str| src[..src.find(needle).unwrap()].matches('\n').count() + 1;
+    assert_eq!(found(&format!("{head}{}\n", all.trim_end())), []);
+    // one too many, between two blocks: there, and nothing on the blocks after it
+    let extra = format!(
+        "{head}{}\n",
+        all.replace("== S3", "----\n\n== S3").trim_end()
+    );
+    assert_eq!(found(&extra), [("AD106", line(&extra, "----\n\n== S3"))]);
+    // one missing: where the block without it starts
+    let missing = format!(
+        "{head}{}\n",
+        all.replace("puts 3\n----\n", "puts 3\n").trim_end()
+    );
+    assert_eq!(found(&missing), [("AD106", line(&missing, "puts 3") - 1)]);
+    // front matter counts in the lines
+    let front = format!("---\na: b\n---\n{extra}");
+    assert!(found(&front).contains(&("AD106", line(&front, "----\n\n== S3"))));
+    // a listing that runs to the end is only unterminated
+    assert_eq!(found("text\n\n----\ncode\n"), [("AD106", 3)]);
+    // in a cell
+    assert_eq!(
+        found("|===\na|\n----\nx\n----\n\n----\n|===\n"),
+        [("AD106", 7)]
+    );
+}

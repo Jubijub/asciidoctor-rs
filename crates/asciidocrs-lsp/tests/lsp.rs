@@ -471,3 +471,54 @@ fn antora() {
     client.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn completion_of_macros_and_blocks() {
+    let uri = "file:///tmp/constructs.adoc";
+    let text =
+        "= T\n\nPress kbd:\n\n----\n\n[\n\n|==\n\nHello.\n\n----\nkbd:\n----\n\n====\nx\n\n====\n";
+    let mut client = Client::start(&["utf-16"]);
+    client.open(uri, text);
+    let mut complete = |line: u32, character: u32| -> Vec<(String, String)> {
+        let params = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+        client
+            .request("textDocument/completion", params)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                let text = |v: &Value| v.as_str().unwrap().to_owned();
+                (text(&i["label"]), text(&i["textEdit"]["newText"]))
+            })
+            .collect()
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(complete(2, 10), [pair("kbd:[]", "kbd:[${1:Ctrl+C}]")]);
+    assert_eq!(complete(4, 4), [pair("----", "----\n$0\n----")]);
+    // the listing the line above opens holds what follows
+    assert_eq!(complete(6, 1), []);
+    // text is only text
+    assert_eq!(complete(10, 6), []);
+    client.stop();
+
+    let text = "[]\n\n|==\n\n====\nx\n\n====\n\n:experimental:\n\nim\n";
+    let mut client = Client::start(&["utf-16"]);
+    client.open(uri, text);
+    let mut labels = |line: u32, character: u32| -> Vec<String> {
+        let params = json!({ "textDocument": { "uri": uri }, "position": { "line": line, "character": character } });
+        client
+            .request("textDocument/completion", params)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["label"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(labels(0, 1).contains(&"[source]".to_owned()));
+    assert_eq!(labels(2, 3), ["|==="]);
+    assert_eq!(labels(4, 4), ["===="]);
+    // this one closes the example
+    assert_eq!(labels(7, 4), Vec::<String>::new());
+    assert_eq!(labels(11, 2), ["image:", "image::"]);
+    client.stop();
+}

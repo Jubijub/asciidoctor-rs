@@ -385,36 +385,59 @@ impl Lint<'_> {
 
     /// AD106: delimited blocks without their closing delimiter.
     fn unterminated(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
-        for node in root.descendants().filter(|n| n.kind() == DELIMITED_BLOCK) {
-            let delimiters: Vec<_> = node
+        // where the delimiters get out of step rather than at the end, where it shows; what
+        // the style rules say of the blocks after that is about blocks nobody meant
+        let places = asciidocrs_format::fences::out_of_step(self.src);
+        if let Some(first) = places.iter().map(|p| p.start).min() {
+            found.retain(|f| {
+                f.start < first || !crate::find_rule(f.code).is_some_and(|r| r.fixable)
+            });
+        }
+        found.extend(
+            places
+                .iter()
+                .map(|p| Finding::new("AD106", p.start, p.end, p.message.clone())),
+        );
+        for (start, end, message) in unterminated_blocks(root) {
+            found.extend(
+                self.at("AD106", start, end, message)
+                    .filter(|f| places.iter().all(|p| p.last != Some(f.start))),
+            );
+        }
+        // the cells that hold AsciiDoc are documents of their own
+        for cell in root.descendants().filter(|n| n.kind() == TABLE_CELL) {
+            let mut tokens = cell
                 .children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .filter(|t| t.kind() == DELIMITER)
-                .collect();
-            if delimiters.len() != 1 {
+                .filter_map(SyntaxElement::into_token);
+            if !tokens
+                .next()
+                .is_some_and(|t| t.kind() == CELL_SPEC && t.text().trim_end().ends_with('a'))
+            {
                 continue;
             }
-            let text = delimiters[0].text().trim_end();
-            let kind = match text.chars().next() {
-                Some('-') if text == "--" => "open",
-                Some('-') => "listing",
-                Some('.') => "literal",
-                Some('=') => "example",
-                Some('*') => "sidebar",
-                Some('_') => "quote",
-                Some('+') => "passthrough",
-                Some('/') => "comment",
-                Some('`') => "fenced code",
-                Some('|' | ',' | ':' | '!') => "table",
-                _ => "delimited",
+            let Some(separator) = tokens.next() else {
+                continue;
             };
-            let range = delimiters[0].text_range();
-            found.extend(self.at(
-                "AD106",
-                range.start().into(),
-                range.end().into(),
-                format!("Unterminated {kind} block: no closing `{text}`"),
-            ));
+            let offset: usize = separator.text_range().end().into();
+            let base: usize = cell.text_range().start().into();
+            let text = cell.text().to_string();
+            let text = &text[offset - base..];
+            let places = asciidocrs_format::fences::out_of_step(text);
+            let cell_root = asciidocrs_parser::parse_document(
+                text,
+                asciidocrs_parser::Attributes::with_defaults(),
+            )
+            .syntax();
+            for (start, end, message) in unterminated_blocks(&cell_root) {
+                if places.iter().all(|p| p.last != Some(start)) {
+                    found.extend(self.at("AD106", offset + start, offset + end, message));
+                }
+            }
+            for p in places {
+                // the lines the message gives are those of the cell
+                let message = format!("{} (lines of the cell)", p.message);
+                found.extend(self.at("AD106", offset + p.start, offset + p.end, message));
+            }
         }
     }
 
@@ -1084,4 +1107,38 @@ impl Lint<'_> {
             }
         }
     }
+}
+
+/// The range of the opening delimiter of each block without a closing one, and what to say.
+fn unterminated_blocks(root: &SyntaxNode) -> Vec<(usize, usize, String)> {
+    let mut found = Vec::new();
+    for node in root.descendants().filter(|n| n.kind() == DELIMITED_BLOCK) {
+        let delimiters: Vec<_> = node
+            .children_with_tokens()
+            .filter_map(SyntaxElement::into_token)
+            .filter(|t| t.kind() == DELIMITER)
+            .collect();
+        let [open] = &delimiters[..] else { continue };
+        let text = open.text().trim_end();
+        let kind = match text.chars().next() {
+            Some('-') if text == "--" => "open",
+            Some('-') => "listing",
+            Some('.') => "literal",
+            Some('=') => "example",
+            Some('*') => "sidebar",
+            Some('_') => "quote",
+            Some('+') => "passthrough",
+            Some('/') => "comment",
+            Some('`') => "fenced code",
+            Some('|' | ',' | ':' | '!') => "table",
+            _ => "delimited",
+        };
+        let range = open.text_range();
+        found.push((
+            range.start().into(),
+            range.end().into(),
+            format!("Unterminated {kind} block: no closing `{text}`"),
+        ));
+    }
+    found
 }

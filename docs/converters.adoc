@@ -883,7 +883,7 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
   with the ids Asciidoctor generates, `html5::prepare`), AD105 `undefined-attribute` (a
   reference to an attribute not set where it is: the timeline, the intrinsic attributes,
   those Asciidoctor sets at run time, `attributes` of the configuration), AD106
-  `unterminated-block`, AD107 `preprocessor` (the preprocessor's errors: includes not
+  `unterminated-block` (see below; also in AsciiDoc table cells marked `a|`), AD107 `preprocessor` (the preprocessor's errors: includes not
   found, URIs without `allow-uri-read`, unterminated conditionals), AD108 `image-alt` (off by
   default). Ruby's warnings, each checked to come with the same input: AD109
   `list-item-index` ("list item index: expected b, got c", the `start` attribute or the
@@ -898,6 +898,20 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
   reference of asciidoc-lang), AD117 `empty-link-text`. AD118 `experimental-macro` (on): a
   `kbd:`, `btn:` or `menu:` macro where `experimental` isn't set, which Asciidoctor shows as
   written.
+* A delimiter too many, or one missing, in a page with many blocks: Asciidoctor only sees the
+  last block without its end, at the bottom. `asciidocrs_format::fences` looks for the place:
+  the delimiters of a kind, in the same parent block, for which doing without one makes the
+  blocks look right, by what they hold (a section title between blank lines, the attributes
+  or the title of a block just before the closing delimiter, blank lines at both ends). AD106
+  is reported there, with what the block takes in, and the style rules say nothing of what
+  follows; the formatter leaves such a document as it is, with that message as the error (unless
+  AD106 is off). It also works when a second mistake, or an example of AsciiDoc, puts
+  the delimiters back in step, on stronger evidence (two blocks ending with the attributes
+  of the next). `cargo run --release -p asciidocrs-format --example fence_mutations -- DIR...`
+  measures it, adding and removing each `----` of the documents in turn: of 6162 changes to the
+  clones, 47% are found at the block, 23% a block away, 1% further; the others get what
+  Asciidoctor says, or nothing if every delimiter still has a pair. As they are, two
+  documents are reported, rightly (`<.>` after a delimiter in examples of asciidoc-lang).
 * `tests/formatted.rs`: formatting any document of the clones leaves nothing for the rules
   the formatter fixes. Over the clones, the rules about meaning find real problems (a broken
   cross reference in the specification's `header.adoc`, example fragments meant to be
@@ -926,7 +940,10 @@ only. `asciidocrs-lint --list-rules` lists them. Prose layout is the option `pro
 * Completion: attribute entries after `:`, attribute names after `{` (those the document
   sets, and the built-in ones),
   ids with their titles after `<<` and `xref:`, files and folders after `include::`,
-  `image::` and `image:` (images in `imagesdir`), citation keys (`cite:`). Document links: the files of
+  `image::` and `image:` (images in `imagesdir`), citation keys (`cite:`); as snippets
+  (`constructs.rs`), the macros from their names (`kbd:` gives `kbd:[]`) and the blocks from
+  their delimiters (`----`, `|===`) or an open bracket (`[source]`, `[NOTE]`...), not in
+  verbatim content nor where the delimiter closes a block. Document links: the files of
   includes and images, the documents cross references name. Hover: what an attribute or a
   reference stands for. Symbols of the workspace: its sections. Folding: sections, delimited
   blocks, runs of comment lines.

@@ -96,6 +96,7 @@ export async function run(): Promise<void> {
   await vscode.commands.executeCommand("asciidocrs.toggleBold");
   assert.strictEqual(scratch.lineAt(2).text, "== One");
   await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+  await typing();
 
   await preview(folder);
   await images(folder);
@@ -346,5 +347,37 @@ async function exportAll(folder: string): Promise<void> {
       fs.rmSync(path.join(folder, file), { force: true });
     }
     fs.rmSync(path.join(folder, "out"), { recursive: true, force: true });
+  }
+}
+
+/** What is suggested after a colon or a delimiter, and what choosing it writes. The widget
+ * itself needs the window to have the focus, which a test can't count on. */
+async function typing() {
+  for (const [typed, label, expected] of [
+    ["Press kbd:", "kbd:[]", "Press kbd:[Ctrl+C]"],
+    ["----", "----", "----\n\n----"],
+    ["[", "[source]", "[source,language]\n----\n\n----"],
+    ["|==", "|===", "|===\n| Column | Column\n\n| cell | cell\n|==="],
+  ]) {
+    const document = await vscode.workspace.openTextDocument({
+      language: "asciidoc",
+      content: typed,
+    });
+    const editor = await vscode.window.showTextDocument(document);
+    const list = await vscode.commands.executeCommand<vscode.CompletionList>(
+      "vscode.executeCompletionItemProvider",
+      document.uri,
+      new vscode.Position(0, typed.length),
+      typed.at(-1),
+    );
+    const item = list.items.find((i) => (i.label as string) === label);
+    assert.ok(item, `${typed}: ${JSON.stringify(list.items.slice(0, 5))}`);
+    const range = item.range as vscode.Range | { replacing: vscode.Range };
+    await editor.insertSnippet(
+      item.insertText as vscode.SnippetString,
+      "replacing" in range ? range.replacing : range,
+    );
+    assert.strictEqual(document.getText().replaceAll("\r\n", "\n"), expected);
+    await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
   }
 }

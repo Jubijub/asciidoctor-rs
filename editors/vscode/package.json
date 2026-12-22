@@ -697,6 +697,7 @@
       "[asciidoc]": {
         "editor.wordWrap": "on",
         "editor.wordBasedSuggestions": "off",
+        "editor.tabCompletion": "onlySnippets",
         "editor.quickSuggestions": {
           "comments": "off",
           "strings": "off",

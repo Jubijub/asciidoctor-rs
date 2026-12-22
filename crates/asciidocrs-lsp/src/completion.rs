@@ -1,6 +1,7 @@
 //! Completion: attribute entries after `:`, attribute references after `{`, ids and documents
 //! after `<<` and `xref:`, files after `include::`, `image::` and `image:` (paths, and
-//! Antora's resource ids), citation keys after `cite:` and `citenp:`.
+//! Antora's resource ids), citation keys after `cite:` and `citenp:`; the macros and the blocks
+//! themselves (`constructs.rs`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::antora;
+use crate::constructs;
 use crate::links::Catalog;
 use crate::text::LineIndex;
 use crate::workspace::{Context, Workspace, entry_names};
@@ -232,6 +234,17 @@ pub fn complete(
         return Value::Array(items.out);
     }
 
+    // a block from its first line, a macro from its name
+    if let Some(items) = constructs::blocks(text, offset, index) {
+        return Value::Array(items);
+    }
+    let experimental = || {
+        let document = context.read(text);
+        let attributes = document.attributes(offset);
+        attributes.reference("experimental").is_some()
+    };
+    let names = constructs::macros(text, offset, index, &experimental);
+
     // the target of a macro
     let macros = [
         ("xref:", "page"),
@@ -245,7 +258,7 @@ pub fn complete(
         .max_by_key(|(k, _, _)| *k)
         .filter(|(k, _, _)| !before[*k..].contains(['[', ' ']))
     else {
-        return json!([]);
+        return Value::Array(names);
     };
     let written = &before[k..];
     let brackets = after
@@ -334,6 +347,8 @@ pub fn complete(
             }));
         }
     }
+    // `image:` can go on as `image::`
+    items.out.extend(names);
     Value::Array(items.out)
 }
 

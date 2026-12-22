@@ -13,9 +13,12 @@ lints and formats.
   `asciidoctor-pdf` and `wkhtmltopdf` can be chosen instead.
 - **Diagnostics** from `asciidocrs-lint`, as you type, with quick fixes, and *Format Document*
   with `asciidocrs-format`, which checks that the document means the same afterwards. Both
-  read the nearest `asciidoc.toml`.
-- **Editing**: completion (attributes, cross references, files, citations), go to definition,
-  hover, links, the outline, the symbols of the workspace, folding, snippets, bold, italic and
+  read the nearest `asciidoc.toml`. A `----` too many or missing is reported where it is
+  likely to be, not at the end of the page, and the document isn't formatted until it is fixed.
+- **Editing**: completion (attributes, cross references, files, citations; macros after their
+  colon: `kbd:`; blocks from their first line: `----`, `|===`, `[`), snippets (`table`,
+  `source`... then `Tab`, or `Ctrl+Space` for the list), go to definition, hover, links, the
+  outline, the symbols of the workspace, folding, bold, italic and
   monospace (`Cmd+B`, `Cmd+I`, `Cmd+M`), images dropped and pasted.
 - **Antora**: the references, images and attributes of its components (*Enable Antora support
   in this workspace*), and `.asciidoctorconfig` files.
