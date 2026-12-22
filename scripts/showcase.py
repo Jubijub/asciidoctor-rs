@@ -333,9 +333,6 @@ asciidoctor-rs does. PDF pages are cut below their content.</p>
 <ul>
 <li>PDF: remote images (<code>allow-uri-read</code>), orphans and widows, and PDF/A aren't done.</li>
 <li>PDF: list markers are 0.5 pt closer together in Ruby (character spacing), too little to see.</li>
-<li>HTML: an <code>htmlsyntax</code> entry that Ruby resets at a <code>backend</code> entry
-(<code>&lt;hr&gt;</code> or <code>&lt;hr/&gt;</code>), which looks the same; includes in encodings
-other than UTF-8 and ISO-8859-1.</li>
 </ul>
 </main></body></html>"""
     (OUT / "differences.html").write_text(page)

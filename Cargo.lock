@@ -184,6 +184,7 @@ dependencies = [
 name = "asciidocrs-parser"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
  "rowan",
  "serde_json",
 ]

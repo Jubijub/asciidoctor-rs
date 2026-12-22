@@ -14,7 +14,7 @@
 //!
 //! Each pass here scans a [`View`] of the atoms: the characters Asciidoctor's regular
 //! expression would see. A match becomes a macro atom only when it starts and ends on atom
-//! boundaries, and its target holds only characters and attribute references; otherwise it
+//! boundaries, and its target holds only characters, attribute references and passthroughs; otherwise it
 //! is left as text (Asciidoctor would then produce badly nested HTML, or a link from part of
 //! an attribute value, which a syntax tree cannot hold).
 //!
@@ -29,19 +29,21 @@ use crate::lines::is_word_char;
 use crate::syntax::SyntaxKind::{self, *};
 
 /// Finds the macros in `atoms`. `text` is the parsed text, `values` the values of its
-/// attribute references; `bibliography` for the text of a bibliography list item.
+/// attribute references; `bibliography` for the text of a bibliography list item; `raw` when
+/// the special characters of the text aren't escaped by then.
 pub(super) fn run(
     mut atoms: Vec<Atom>,
     text: &str,
     values: &HashMap<usize, String>,
     bibliography: bool,
     experimental: bool,
+    raw: bool,
     escapes: &mut Vec<usize>,
 ) -> Vec<Atom> {
     let cx = Cx {
         text,
         values,
-        raw: false,
+        raw,
         compat: false,
     };
     let mut matchers: Vec<Matcher> = Vec::new();
@@ -63,7 +65,7 @@ struct Cx<'a> {
     text: &'a str,
     values: &'a HashMap<usize, String>,
     /// The text has its special characters as written: passthroughs are found before
-    /// `specialcharacters`.
+    /// `specialcharacters`, macros too if the substitutions say so.
     raw: bool,
     /// `compat-mode` (see [`super::Context::compat`]).
     compat: bool,
@@ -219,23 +221,27 @@ impl Scan<'_> {
     /// `(|.*?[^\\])\]` from `i` (after the `[`): the text, and where the match ends.
     ///
     /// A `]` that closes a `[` in the value of the same attribute reference is skipped: such
-    /// a value is a macro (`https://x.y[text]`), which Asciidoctor has replaced by then.
+    /// a value is a macro (`https://x.y[text]`), which Asciidoctor has replaced by then
+    /// (unless the `[` is that of the macro looked at, which is in that value then).
     fn bracket_text(&self, i: usize) -> Option<(Range<usize>, usize)> {
         if self.at(i) == Some(']') {
             return Some((i..i, i + 1));
         }
         (i + 1..self.view.len())
             .find(|&j| {
-                self.at(j) == Some(']') && self.at(j - 1) != Some('\\') && !self.closes_in_value(j)
+                self.at(j) == Some(']')
+                    && self.at(j - 1) != Some('\\')
+                    && !self.closes_in_value(i, j)
             })
             .map(|j| (i..j, j + 1))
     }
 
     /// Whether the `]` at view index `j` is in the value of an attribute reference, after a
-    /// `[` of that value.
-    fn closes_in_value(&self, j: usize) -> bool {
+    /// `[` of that value; `i` is where the text in brackets starts.
+    fn closes_in_value(&self, i: usize, j: usize) -> bool {
         let k = self.view.atom[j];
         matches!(self.atoms.get(k), Some(Atom::Ref(_)))
+            && self.view.starts[k] >= i
             && self.view.chars[self.view.starts[k]..j].contains(&'[')
     }
 
@@ -310,22 +316,55 @@ impl Build {
         }
     }
 
-    /// The target: runs of characters and attribute references.
+    /// The target: runs of characters, attribute references and passthroughs.
     fn target(&mut self, scan: &Scan<'_>, r: Range<usize>) {
         for atom in self.atoms(scan, &r) {
             match atom {
-                Atom::Ch(o, c) => match self.parts.last_mut() {
-                    Some(PartAtom::Token(MACRO_TARGET, t)) if t.end == *o => {
-                        t.end = o + c.len_utf8();
-                    }
-                    _ => self
-                        .parts
-                        .push(PartAtom::Token(MACRO_TARGET, *o..o + c.len_utf8())),
-                },
+                Atom::Ch(o, c) => self.target_char(*o, *c),
                 Atom::Ref(r) => self.parts.push(PartAtom::Ref(r.clone())),
+                Atom::Macro(m) if m.kind == PASS => self.target_passthrough(m),
                 _ => self.ok = false,
             }
         }
+    }
+
+    fn target_char(&mut self, o: usize, c: char) {
+        match self.parts.last_mut() {
+            Some(PartAtom::Token(MACRO_TARGET, t)) if t.end == o => t.end = o + c.len_utf8(),
+            _ => self
+                .parts
+                .push(PartAtom::Token(MACRO_TARGET, o..o + c.len_utf8())),
+        }
+    }
+
+    /// A passthrough in a target (`link:++https://example.org/?q=[a b]++[text]`,
+    /// `link:pass:[My Documents/report.pdf][text]`), which lets it have spaces and brackets:
+    /// Asciidoctor puts its content back once the link is made. What is around the content is
+    /// a `PASS_MARK`. A target is text, so the content may not be markup.
+    fn target_passthrough(&mut self, m: &MacroAtom) {
+        let content = m.parts.iter().find_map(|p| match p {
+            PartAtom::Text(r, children) => Some((r, children)),
+            _ => None,
+        });
+        let Some((r, children)) = content else {
+            self.ok = false;
+            return;
+        };
+        let has = |c| children.iter().any(|a| a.is(c));
+        if m.subs.quotes || m.subs.macros || (m.subs.attributes && has('{')) {
+            self.ok = false;
+            return;
+        }
+        let start = m.parts[0].range().start;
+        let end = m.parts[m.parts.len() - 1].range().end;
+        self.parts.push(PartAtom::Token(PASS_MARK, start..r.start));
+        for atom in children {
+            match atom {
+                Atom::Ch(o, c) => self.target_char(*o, *c),
+                _ => self.ok = false,
+            }
+        }
+        self.parts.push(PartAtom::Token(PASS_MARK, r.end..end));
     }
 
     /// The text of the link. `\]` is `]` in it, if `unescape`.

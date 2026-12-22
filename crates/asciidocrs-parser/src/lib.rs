@@ -30,6 +30,7 @@ pub mod model;
 mod parser;
 pub mod preprocessor;
 mod sink;
+pub mod source;
 pub mod subs;
 pub mod syntax;
 pub mod table;

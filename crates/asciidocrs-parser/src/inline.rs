@@ -27,8 +27,10 @@
 //! Hard line breaks (` +` at the end of a line) are found after the macros, as Asciidoctor's
 //! post replacements.
 //!
-//! NOTE: not handled yet: the order of the substitutions `pass:a,q[]` names (they always run
-//! in the usual order).
+//! The substitutions run in the order a `subs` attribute or a `pass:` macro names them in
+//! ([`Order`]). NOTE: except that spans and macros made before the special characters are
+//! escaped (`subs="quotes+"`) stay what they are, where Asciidoctor shows their HTML tags.
+//!
 //! Replacements are applied to the text of the ASG (`subs.rs`).
 
 mod macros;
@@ -117,6 +119,9 @@ pub struct Parsed {
     pub escapes: Vec<usize>,
     /// The values of the attribute references that resolve, by offset.
     pub values: HashMap<usize, String>,
+    /// The substitutions these values get, by offset, when they aren't the usual ones
+    /// ([`Subs::unusual_after_attributes`]).
+    pub values_subs: HashMap<usize, Subs>,
 }
 
 #[derive(Debug, Clone)]
@@ -458,6 +463,62 @@ pub struct Subs {
     pub post_replacements: bool,
     /// Only for blocks: callouts in verbatim text (`<1>`).
     pub callouts: bool,
+    /// The order they apply in.
+    pub order: Order,
+}
+
+/// The order substitutions apply in: the usual one (that of `NORMAL_SUBS`), unless a `subs`
+/// attribute or a `pass:` macro names them in another (`subs="attributes,quotes"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Order([Option<Sub>; 7]);
+
+/// A substitution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sub {
+    SpecialChars,
+    Quotes,
+    Attributes,
+    Replacements,
+    Macros,
+    PostReplacements,
+    Callouts,
+}
+
+impl Sub {
+    /// All of them, in the usual order.
+    const USUAL: [Sub; 7] = [
+        Sub::SpecialChars,
+        Sub::Quotes,
+        Sub::Attributes,
+        Sub::Replacements,
+        Sub::Macros,
+        Sub::PostReplacements,
+        Sub::Callouts,
+    ];
+
+    /// The substitutions a name or group stands for (`SUB_GROUPS`, `SUB_HINTS`), in a block
+    /// or (`inline`) in a macro; none for an unknown name.
+    fn named(name: &str, inline: bool) -> &'static [Sub] {
+        match name {
+            "normal" => &Self::USUAL[..6],
+            "verbatim" if !inline => &[Sub::SpecialChars, Sub::Callouts],
+            "specialchars" | "specialcharacters" => &[Sub::SpecialChars],
+            "quotes" => &[Sub::Quotes],
+            "attributes" => &[Sub::Attributes],
+            "replacements" => &[Sub::Replacements],
+            "macros" => &[Sub::Macros],
+            "post_replacements" => &[Sub::PostReplacements],
+            "callouts" if !inline => &[Sub::Callouts],
+            "n" if inline => &Self::USUAL[..6],
+            "verbatim" | "v" | "c" if inline => &[Sub::SpecialChars],
+            "q" if inline => &[Sub::Quotes],
+            "a" if inline => &[Sub::Attributes],
+            "r" if inline => &[Sub::Replacements],
+            "m" if inline => &[Sub::Macros],
+            "p" if inline => &[Sub::PostReplacements],
+            _ => &[],
+        }
+    }
 }
 
 impl Subs {
@@ -469,6 +530,7 @@ impl Subs {
         macros: false,
         post_replacements: false,
         callouts: false,
+        order: Order([None; 7]),
     };
     pub const BASIC: Subs = Subs {
         specialchars: true,
@@ -482,6 +544,7 @@ impl Subs {
         macros: true,
         post_replacements: true,
         callouts: false,
+        order: Order([None; 7]),
     };
     /// `VERBATIM_SUBS`.
     pub const VERBATIM: Subs = Subs {
@@ -510,118 +573,165 @@ impl Subs {
 
     /// The substitutions of a block (`resolve_block_subs`), from its `subs` attribute and its
     /// default ones: names and groups (`normal`, `verbatim`, `specialchars`, `none`), with
-    /// `+name`, `name+` and `-name` modifiers relative to the defaults. Unknown names are
-    /// left out. (The order they are given in is not kept: they apply in the usual order.)
+    /// `+name` (after the defaults), `name+` (before them) and `-name` modifiers. Unknown
+    /// names are left out.
     pub fn resolve_block(spec: &str, defaults: Subs) -> Subs {
-        let spec: String = spec.chars().filter(|&c| c != ' ').collect();
-        let modifiers = spec.contains(['+', '-']);
-        let mut subs: Option<Subs> = None;
-        for key in spec.split(',') {
-            let (key, op) = match key {
-                k if modifiers && k.starts_with('+') => (&k[1..], Some(true)),
-                k if modifiers && k.starts_with('-') => (&k[1..], Some(false)),
-                k if modifiers && k.ends_with('+') => (&k[..k.len() - 1], Some(true)),
-                k => (k, None),
-            };
-            let named = match key {
-                "none" => Subs::NONE,
-                "normal" => Subs::NORMAL,
-                "verbatim" => Subs::VERBATIM,
-                "specialchars" | "specialcharacters" => Subs::BASIC,
-                "quotes" => Subs {
-                    quotes: true,
-                    ..Subs::NONE
-                },
-                "attributes" => Subs {
-                    attributes: true,
-                    ..Subs::NONE
-                },
-                "replacements" => Subs {
-                    replacements: true,
-                    ..Subs::NONE
-                },
-                "macros" => Subs {
-                    macros: true,
-                    ..Subs::NONE
-                },
-                "post_replacements" => Subs {
-                    post_replacements: true,
-                    ..Subs::NONE
-                },
-                "callouts" => Subs {
-                    callouts: true,
-                    ..Subs::NONE
-                },
-                _ => Subs::NONE,
-            };
-            subs = Some(match op {
-                Some(add) => subs.unwrap_or(defaults).with(named, add),
-                None => subs.unwrap_or(Subs::NONE).with(named, true),
-            });
-        }
-        subs.unwrap_or(Subs::NONE)
+        Self::resolve(spec, Some(defaults), false)
     }
 
     /// The substitutions a `pass:` or `stem:` macro names (`resolve_pass_subs`): names,
     /// one-letter hints (`q`, `a`, ...) and groups (`normal`, `none`, ...), with `+name`,
     /// `name+` and `-name` modifiers (relative to none). Unknown names are left out.
     pub fn resolve_inline(spec: &str) -> Subs {
+        Self::resolve(spec, None, true)
+    }
+
+    /// `resolve_subs`
+    fn resolve(spec: &str, defaults: Option<Subs>, inline: bool) -> Subs {
         let spec: String = spec.chars().filter(|&c| c != ' ').collect();
         let modifiers = spec
             .split(',')
-            .any(|k| k.starts_with('+') || k.starts_with('-') || k.ends_with('+'));
-        let mut subs = Subs::NONE;
+            .any(|k| k.len() > 1 && (k.starts_with(['+', '-']) || k.ends_with('+')));
+        let mut subs: Option<Vec<Sub>> = None;
         for key in spec.split(',') {
-            let (key, remove) = match key {
-                k if modifiers && k.starts_with('-') => (&k[1..], true),
-                k if modifiers && k.starts_with('+') => (&k[1..], false),
-                k if modifiers && k.ends_with('+') => (&k[..k.len() - 1], false),
-                k => (k, false),
+            let (key, op) = match key {
+                k if modifiers && k.starts_with(['+', '-']) => k.split_at(1),
+                k if modifiers && k.ends_with('+') => (&k[..k.len() - 1], "<"),
+                k => (k, ""),
             };
-            let named = match key {
-                "none" => Subs::NONE,
-                "normal" | "n" => Subs::NORMAL,
-                "verbatim" | "v" | "specialchars" | "specialcharacters" | "c" => Subs::BASIC,
-                "quotes" | "q" => Subs {
-                    quotes: true,
-                    ..Subs::NONE
-                },
-                "attributes" | "a" => Subs {
-                    attributes: true,
-                    ..Subs::NONE
-                },
-                "replacements" | "r" => Subs {
-                    replacements: true,
-                    ..Subs::NONE
-                },
-                "macros" | "m" => Subs {
-                    macros: true,
-                    ..Subs::NONE
-                },
-                "post_replacements" | "p" => Subs {
-                    post_replacements: true,
-                    ..Subs::NONE
-                },
-                _ => Subs::NONE,
+            let (key, op) = if matches!(key, "+" | "-") {
+                (op, key)
+            } else {
+                (key, op)
             };
-            subs = subs.with(named, !remove);
+            let named = Sub::named(key, inline);
+            let current = subs.get_or_insert_with(|| match defaults {
+                Some(defaults) if !op.is_empty() => defaults.sequence(),
+                _ => Vec::new(),
+            });
+            match op {
+                "-" => current.retain(|s| !named.contains(s)),
+                "<" => {
+                    current.splice(0..0, named.iter().copied());
+                }
+                _ => current.extend(named),
+            }
+        }
+        Self::from_sequence(&subs.unwrap_or_default())
+    }
+
+    /// These substitutions, in the order they apply in.
+    fn sequence(self) -> Vec<Sub> {
+        let order = match self.order.0 {
+            [None, ..] => Sub::USUAL.map(Some),
+            order => order,
+        };
+        order
+            .into_iter()
+            .flatten()
+            .filter(|&sub| self.has(sub))
+            .collect()
+    }
+
+    /// The substitutions of `sequence`, in its order; the first occurrence of one counts.
+    fn from_sequence(sequence: &[Sub]) -> Subs {
+        let mut subs = Subs::NONE;
+        let mut order = [None; 7];
+        let mut n = 0;
+        for (k, &sub) in sequence.iter().enumerate() {
+            if sequence[..k].contains(&sub) {
+                continue;
+            }
+            // callouts are looked for in text with its special characters escaped
+            if sub == Sub::Callouts && !subs.specialchars {
+                continue;
+            }
+            match sub {
+                Sub::SpecialChars => subs.specialchars = true,
+                Sub::Quotes => subs.quotes = true,
+                Sub::Attributes => subs.attributes = true,
+                Sub::Replacements => subs.replacements = true,
+                Sub::Macros => subs.macros = true,
+                Sub::PostReplacements => subs.post_replacements = true,
+                Sub::Callouts => subs.callouts = true,
+            }
+            order[n] = Some(sub);
+            n += 1;
+        }
+        let relevant = |sub: &Sub| *sub != Sub::Callouts;
+        let usual = subs.sequence().into_iter().filter(relevant);
+        if !order.into_iter().flatten().filter(relevant).eq(usual) {
+            subs.order = Order(order);
         }
         subs
     }
 
-    /// `self` with the substitutions of `other` added (or removed).
-    fn with(self, other: Subs, add: bool) -> Subs {
-        let f = |a: bool, b: bool| if add { a || b } else { a && !b };
-        Subs {
-            specialchars: f(self.specialchars, other.specialchars),
-            quotes: f(self.quotes, other.quotes),
-            attributes: f(self.attributes, other.attributes),
-            replacements: f(self.replacements, other.replacements),
-            macros: f(self.macros, other.macros),
-            post_replacements: f(self.post_replacements, other.post_replacements),
-            callouts: f(self.callouts, other.callouts),
+    /// These substitutions, after the attributes.
+    pub(crate) fn after_attributes(self) -> Subs {
+        let mut sequence = self.sequence();
+        sequence.insert(0, Sub::Attributes);
+        Self::from_sequence(&sequence)
+    }
+
+    /// These substitutions, then those of `after`.
+    pub(crate) fn and(self, after: Subs) -> Subs {
+        let mut sequence = self.sequence();
+        sequence.extend(after.sequence());
+        Self::from_sequence(&sequence)
+    }
+
+    fn has(self, sub: Sub) -> bool {
+        match sub {
+            Sub::SpecialChars => self.specialchars,
+            Sub::Quotes => self.quotes,
+            Sub::Attributes => self.attributes,
+            Sub::Replacements => self.replacements,
+            Sub::Macros => self.macros,
+            Sub::PostReplacements => self.post_replacements,
+            Sub::Callouts => self.callouts,
         }
     }
+
+    /// Whether `a` is among these substitutions and applies before `b`.
+    fn before(self, a: Sub, b: Sub) -> bool {
+        self.sequence()
+            .into_iter()
+            .take_while(|&s| s != b)
+            .any(|s| s == a)
+    }
+
+    /// The substitutions the value of an attribute reference gets, those after the
+    /// attributes, when they aren't the usual ones: the special characters of the text are
+    /// escaped before, and the quotes don't apply. `None` when they are.
+    pub(crate) fn unusual_after_attributes(self) -> Option<Subs> {
+        if !self.attributes {
+            return None;
+        }
+        let sequence = self.sequence();
+        let at = sequence.iter().position(|&s| s == Sub::Attributes)?;
+        let after = Self::from_sequence(&sequence[at + 1..]);
+        let usual = self.before(Sub::SpecialChars, Sub::Attributes)
+            && !after.quotes
+            && after.macros == self.replacements
+            && after.replacements == self.replacements;
+        (!usual).then_some(after)
+    }
+}
+
+/// The parts of an attribute value that hold markup, with the substitutions they were set
+/// with: the whole value for `pass:subs[content]`, and the values of the references to such
+/// attributes in another value (`:bigfoot: {big}foot`).
+pub type Markup = Vec<(Range<usize>, Subs)>;
+
+/// What makes the value of an attribute reference more than text that gets the usual
+/// substitutions.
+#[derive(Debug, Clone, Default)]
+pub struct ValueMarkup {
+    /// Its parts set by `pass:subs[content]`.
+    pub parts: Markup,
+    /// The substitutions it gets, when they aren't the usual ones: those the block or
+    /// passthrough it is in has after the attributes.
+    pub after: Option<Subs>,
 }
 
 /// Where inline markup is.
@@ -669,6 +779,7 @@ pub fn parse(
         text,
         resolve,
         values: HashMap::new(),
+        values_subs: HashMap::new(),
         escapes: Vec::new(),
         bibliography: context.bibliography,
         experimental: context.experimental,
@@ -683,6 +794,7 @@ pub fn parse(
         inlines: to_inlines(atoms),
         escapes,
         values: state.values,
+        values_subs: state.values_subs,
     }
 }
 
@@ -690,6 +802,7 @@ struct State<'a> {
     text: &'a str,
     resolve: &'a mut dyn FnMut(&str) -> Option<String>,
     values: HashMap<usize, String>,
+    values_subs: HashMap<usize, Subs>,
     escapes: Vec<usize>,
     bibliography: bool,
     experimental: bool,
@@ -704,38 +817,49 @@ impl State<'_> {
         if subs.macros && !self.value {
             atoms = macros::passthroughs(atoms, self.text, self.compat, &mut self.escapes);
         }
-        if subs.quotes {
-            let passes: &'static [Pass] = if self.compat { &COMPAT_PASSES } else { &PASSES };
-            for pass in passes {
-                atoms = apply(atoms, pass, &mut self.escapes);
-            }
-        }
-        if subs.attributes {
-            let State {
-                text,
-                resolve,
-                values,
-                escapes,
-                ..
-            } = self;
-            atoms = references(atoms, escapes, &mut |r: Range<usize>| {
-                if let Some(v) = resolve(&text[r.start + 1..r.end - 1]) {
-                    values.insert(r.start, v);
+        for sub in subs.sequence() {
+            atoms = match sub {
+                Sub::Quotes => {
+                    let passes: &'static [Pass] =
+                        if self.compat { &COMPAT_PASSES } else { &PASSES };
+                    passes
+                        .iter()
+                        .fold(atoms, |atoms, pass| apply(atoms, pass, &mut self.escapes))
                 }
-            });
-        }
-        if subs.macros {
-            atoms = macros::run(
-                atoms,
-                self.text,
-                &self.values,
-                self.bibliography,
-                self.experimental,
-                &mut self.escapes,
-            );
-        }
-        if subs.post_replacements {
-            atoms = hard_breaks(atoms, !self.hardbreaks);
+                Sub::Attributes => {
+                    let State {
+                        text,
+                        resolve,
+                        values,
+                        values_subs,
+                        escapes,
+                        value,
+                        ..
+                    } = self;
+                    // the references in a value stand for parts of it, with their own
+                    let unusual = subs.unusual_after_attributes().filter(|_| !*value);
+                    references(atoms, escapes, &mut |r: Range<usize>| {
+                        if let Some(v) = resolve(&text[r.start + 1..r.end - 1]) {
+                            values.insert(r.start, v);
+                            if let Some(subs) = unusual {
+                                values_subs.insert(r.start, subs);
+                            }
+                        }
+                    })
+                }
+                Sub::Macros => macros::run(
+                    atoms,
+                    self.text,
+                    &self.values,
+                    self.bibliography,
+                    self.experimental,
+                    !self.value && !subs.before(Sub::SpecialChars, Sub::Macros),
+                    &mut self.escapes,
+                ),
+                Sub::PostReplacements => hard_breaks(atoms, !self.hardbreaks),
+                // these don't change the structure: the model applies them to the text
+                Sub::SpecialChars | Sub::Replacements | Sub::Callouts => atoms,
+            };
         }
         self.pass_contents(atoms)
     }
@@ -818,6 +942,21 @@ fn apply(atoms: Vec<Atom>, pass: &'static Pass, escapes: &mut Vec<usize>) -> Vec
                     .filter(|a| !matches!(a, Atom::Edge(_)))
                     .collect();
                 Atom::Span(s)
+            }
+            // the text of a macro, when the macros come before the quotes
+            Atom::Macro(mut m) if m.kind != PASS => {
+                for part in &mut m.parts {
+                    if let PartAtom::Text(_, children) = part {
+                        let mut inner = vec![Atom::Edge('>')];
+                        inner.append(children);
+                        inner.push(Atom::Edge('<'));
+                        *children = apply(inner, pass, escapes)
+                            .into_iter()
+                            .filter(|a| !matches!(a, Atom::Edge(_)))
+                            .collect();
+                    }
+                }
+                Atom::Macro(m)
             }
             ch => ch,
         })
@@ -1068,6 +1207,16 @@ fn references(
                     let mut s = s.clone();
                     s.children = references(std::mem::take(&mut s.children), escapes, found);
                     Atom::Span(s)
+                }
+                // in the text of a macro, when the macros come before the attributes
+                Atom::Macro(m) if m.kind != PASS => {
+                    let mut m = m.clone();
+                    for part in &mut m.parts {
+                        if let PartAtom::Text(_, children) = part {
+                            *children = references(std::mem::take(children), escapes, found);
+                        }
+                    }
+                    Atom::Macro(m)
                 }
                 atom => atom.clone(),
             });

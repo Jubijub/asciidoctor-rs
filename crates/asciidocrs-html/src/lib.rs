@@ -45,6 +45,8 @@ impl Options {
                 // the html5 converter in XML syntax
                 self.attributes
                     .push(("htmlsyntax".to_owned(), Some("xml".to_owned())));
+                self.attributes
+                    .push(("backend".to_owned(), Some("html5".to_owned())));
                 return;
             }
             "docbook5" | "docbook" => ("docbook5", "docbook", "xml"),

@@ -1,4 +1,4 @@
-// differs (edge case): a hard line break (` + \`) in the value of an attribute continued on the next line.
+// works: a hard line break (` + \`) in the value of an attribute continued on the next line: a value of several lines.
 :address: 1 Main Street + \
 Springfield
 

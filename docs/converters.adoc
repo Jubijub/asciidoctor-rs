@@ -98,9 +98,9 @@ stylesheet (giallo can) rather than inline styles?
 === Status (2026-12-22)
 
 `scripts/compare-html-with-ruby.py` (add `--standalone` for whole documents) converts every
-`.adoc` of the sibling clones with both and compares the output: 908 of 915 identical embedded,
-908 of 915 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
-(as strings, from `../asciidoctor/test`): 1873 of 1889 identical embedded. (Until 2026-12-21 the
+`.adoc` of the sibling clones with both and compares the output: 909 of 915 identical embedded,
+909 of 915 standalone. With `--tests`, it converts the AsciiDoc inputs of Asciidoctor's test suite
+(as strings, from `../asciidoctor/test`): 1877 of 1889 identical embedded. (Until 2026-12-21 the
 extraction kept only the first line of most multi-line inputs; the whole inputs gave 1732, and
 the fixes of that day the rest.) Of the 16 left, 7 are the comparison's: two inputs on one
 source line share a label, two XPath expressions are taken for inputs, two need options the
@@ -124,9 +124,10 @@ passthrough block with these `subs`). The CLI copies the stylesheet next to the 
 `linkcss` and `copycss` (`asciidoctor.css`, or the document's own, into `stylesdir`), and
 writes files without a final line terminator, as `Document#write`. The `xhtml5` backend
 (`-b xhtml5`, or `htmlsyntax=xml`; `htmlsyntax` is `html` by default, as
-`update_backend_attributes` sets it): void elements closed with `/>`, boolean attributes with
+`update_backend_attributes` sets it; an `htmlsyntax` entry counts once a `backend` entry
+follows it, and `:backend: xhtml5` sets it): void elements closed with `/>`, boolean attributes with
 a value (`checked="checked"`, `controls="controls"`...), `xmlns` on `<html>`;
-`scripts/compare-html-with-ruby.py --xhtml` gives the same 908 of 915 (3207 of 3214 for the
+`scripts/compare-html-with-ruby.py --xhtml` gives the same 909 of 915 (3207 of 3214 for the
 test inputs), the same documents apart.
 
 A title is converted once, as Ruby keeps `@converted_title`: one converted by the first pass
@@ -145,19 +146,12 @@ Not yet:
   2026-12-19, none worth matching:
 ** spans that overlap in Asciidoctor (a strong span across two code spans: `` `a-*`, `b-*` ``),
    which gives mis-nested HTML and which a tree can't hold (6 documents);
-** a link whose target holds a passthrough (`link:++url++[text]`), which the tree doesn't take;
 ** `doctime-localtime.adoc` when the two conversions run in different seconds;
-** an `encoding` of an include other than UTF-8 and ISO-8859-1;
 * from Asciidoctor's test suite (`--tests`, `target/compare-html/tests-embedded.json`):
-** a reference, in the value of an attribute, to one set by `pass:q[...]`
-   (`:bigfoot: {big}foot`): its text goes in without the markup;
-** an explicit substitution order that puts `attributes` before `specialcharacters`
-   (`subs="attributes+,-verbatim,+specialcharacters"`): the tree substitutes in Ruby's
-   default order;
-** `htmlsyntax` set by an entry, which a `backend` entry resets in Ruby (2 inputs);
-** an `author_1` entry standing for `author`;
-** a hard line break (` +`) in an attribute value continued on the next line;
-** Rouge's options in a language (`console?prompt=$>`), as Rouge isn't run;
+** spans and macros made before the special characters are escaped (`subs="quotes+"`), which
+   Ruby shows as HTML tags;
+** Rouge's options in a language (`console?prompt=$>`), as Rouge isn't run
+   (nor will it be, nor Pygments: decided 2026-12-22);
 ** four backticks around a word, and a bare URL in escaped HTML (Ruby's output is broken
    HTML there);
 * the documents of AsciiDoc table cells report no messages (an include not found);
@@ -319,9 +313,9 @@ Where it differs on purpose: a role on marked text (`[.x]#text#` with a `mark`) 
 element's own `role`, where Asciidoctor writes the attribute twice, which is not XML. AsciiMath
 goes in a `mathphrase` as it is written, as Asciidoctor does without the `asciimath` gem.
 
-Status (2026-12-22), `scripts/compare-html-with-ruby.py --docbook`: 905 of 915 documents of the
+Status (2026-12-22), `scripts/compare-html-with-ruby.py --docbook`: 906 of 915 documents of the
 clones identical, embedded and standalone; 1876 of 1889 inputs of Asciidoctor's tests embedded,
-1868 standalone. Those left are the ones that differ in HTML (overlapping spans, `author_1`),
+1868 standalone. Those left are the ones that differ in HTML (overlapping spans),
 and in the header only: `{name}` in a title set by a later entry, the `separator` of a title,
 an attribute entry between the header and the first block (`:sectnums!:`) read as the
 document's, the column numbers of a first row with repeated cells (off by one in Ruby).

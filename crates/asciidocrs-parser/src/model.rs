@@ -731,7 +731,7 @@ struct Lowering<'s> {
     /// `Parse::reference_values`.
     reference_values: HashMap<usize, String>,
     /// `Parse::reference_markup`.
-    reference_markup: HashMap<usize, crate::inline::Subs>,
+    reference_markup: HashMap<usize, crate::inline::ValueMarkup>,
     /// `Parse::entry_values`.
     entry_values: HashMap<usize, Option<String>>,
     /// The text of each footnote with an id, for the footnotes that refer to it.
@@ -819,6 +819,10 @@ fn token_loc(token: &SyntaxToken) -> Loc {
 /// Stands in a run of text for an inline node that comes out of it (an anchor, a hard line
 /// break): the replacements see the text around it as one.
 const NODE_MARK: char = '\u{E001}';
+
+/// Stands for the content of a passthrough in the target of a macro while the replacements
+/// run over it.
+const PASSED: char = '\u{96}';
 
 impl Lowering<'_> {
     fn document(&self, doc: &ast::Document) -> Document {
@@ -2007,7 +2011,13 @@ impl Lowering<'_> {
                         ("{amp}", "&") => Some(subs::RAW_AMP),
                         _ => None,
                     };
-                    if let Some(raw) = raw {
+                    let unusual = self
+                        .reference_markup
+                        .get(&start_of(token))
+                        .is_some_and(|m| m.after.is_some());
+                    if let Some(raw) = raw
+                        && !unusual
+                    {
                         value = raw.to_string();
                     }
                     let nodes = self
@@ -2107,10 +2117,23 @@ impl Lowering<'_> {
 
     /// The target of a macro, attribute references resolved, as the macro sees it.
     fn macro_target(&self, m: &ast::InlineMacro) -> String {
+        // the content of a passthrough comes back after the replacements
+        let mut passed: Vec<String> = Vec::new();
+        let is_pass = m.kind() != PASS
+            && m.syntax()
+                .children_with_tokens()
+                .any(|e| e.kind() == PASS_MARK);
         let raw: String = m
             .target()
             .iter()
             .map(|t| match t.kind() {
+                _ if is_pass && ast::InlineMacro::is_passed_through(t) => {
+                    passed.push(match t.kind() {
+                        NEWLINE => "\n".to_owned(),
+                        _ => t.text().to_owned(),
+                    });
+                    PASSED.to_string()
+                }
                 ATTRIBUTE_REFERENCE => self
                     .reference_values
                     .get(&start_of(t))
@@ -2122,7 +2145,18 @@ impl Lowering<'_> {
             .collect::<String>()
             .replace(DROP, "");
         // the replacements run before the macros, over the target too
-        subs::unmark(&subs::replacements(&raw, Edge::Tag, Edge::Tag))
+        let target = subs::unmark(&subs::replacements(&raw, Edge::Tag, Edge::Tag));
+        if passed.is_empty() {
+            return target;
+        }
+        let mut passed = passed.into_iter();
+        target
+            .split_inclusive(PASSED)
+            .map(|piece| match piece.strip_suffix(PASSED) {
+                Some(piece) => piece.to_owned() + &passed.next().unwrap_or_default(),
+                None => piece.to_owned(),
+            })
+            .collect()
     }
 
     /// What is between the brackets of a macro, its attribute references replaced by their
@@ -2339,7 +2373,9 @@ impl Lowering<'_> {
     ///
     /// NOTE: a macro that is partly in a value and partly in the text around it isn't found.
     fn value_macros(&self, token: &SyntaxToken, value: &str) -> Option<Vec<Inline>> {
-        if !value.contains(['[', ':', '@', '<', '(']) {
+        // ` +` at the end of a line of a value continued on the next line
+        let breaks = value.contains(" +\n");
+        if !breaks && !value.contains(['[', ':', '@', '<', '(']) {
             return None;
         }
         let context = crate::inline::Context {
@@ -2356,34 +2392,53 @@ impl Lowering<'_> {
             .syntax()
             .descendants()
             .any(|n| ast::InlineMacro::can_cast(n.kind()));
-        if !has_macro {
+        if !has_macro && !breaks {
             return None;
         }
         Some(self.parsed_inlines(&parse, token_loc(token)))
     }
 
-    /// The inlines of the value of an attribute set by `pass:subs[content]`: Asciidoctor
-    /// stores it with these substitutions applied, and a reference inserts the result, which
-    /// then gets those after the references (macros, replacements). `None` when that makes no
-    /// difference to its text.
+    /// The inlines of the value of an attribute set by `pass:subs[content]`, or that has the
+    /// value of such an attribute in it: Asciidoctor stores it with these substitutions
+    /// applied, and a reference inserts the result, which then gets those after the references
+    /// (macros, replacements). `None` when that makes no difference to its text.
     fn value_markup(&self, token: &SyntaxToken, value: &str, replace: bool) -> Option<Vec<Inline>> {
-        let subs = *self.reference_markup.get(&start_of(token))?;
+        use crate::inline::{Context, Subs};
+        let markup = self.reference_markup.get(&start_of(token))?;
+        let parts = &markup.parts;
+        if let Some(after) = markup.after {
+            return Some(self.unusual_value(token, value, parts, after));
+        }
+        if parts.last().is_none_or(|(r, _)| r.end > value.len()) {
+            return None;
+        }
         let is_set = |name: &str| {
             self.attributes
                 .is_some_and(|a| a.get(name, start_of(token)).is_some())
         };
-        let context = crate::inline::Context {
-            // the passthroughs are taken out only with the macros (`apply_subs`)
-            value: !subs.macros,
-            subs: crate::inline::Subs {
-                attributes: false,
-                replacements: subs.replacements || replace,
-                macros: true,
-                ..subs
-            },
+        let mut context = Context {
+            value: true,
             experimental: is_set("experimental"),
             compat: is_set("compat-mode"),
+            subs: Subs {
+                quotes: false,
+                ..Subs::NORMAL
+            },
             ..Default::default()
+        };
+        let [(range, subs)] = parts.as_slice() else {
+            return Some(self.composed_markup(token, value, parts, context, replace));
+        };
+        if *range != (0..value.len()) {
+            return Some(self.composed_markup(token, value, parts, context, replace));
+        }
+        // the passthroughs are taken out only with the macros (`apply_subs`)
+        context.value = !subs.macros;
+        context.subs = Subs {
+            attributes: false,
+            replacements: subs.replacements || replace,
+            macros: true,
+            ..*subs
         };
         let parse = crate::parser::parse_inline_in(value, context);
         let mut inlines = self.parsed_inlines(&parse, token_loc(token));
@@ -2395,6 +2450,91 @@ impl Lowering<'_> {
             mark_raw(&mut inlines);
         }
         Some(inlines)
+    }
+
+    /// The inlines of a value with `parts` set by `pass:subs[content]` in it: the value is
+    /// parsed with a reference in place of each of them, so that a macro can go around one.
+    fn composed_markup(
+        &self,
+        token: &SyntaxToken,
+        value: &str,
+        parts: &crate::inline::Markup,
+        context: crate::inline::Context,
+        replace: bool,
+    ) -> Vec<Inline> {
+        let mut attributes = crate::attributes::Attributes::default();
+        let mut text = String::new();
+        let mut at = 0;
+        for (k, (r, subs)) in parts.iter().enumerate() {
+            let name = format!("markup-{k}");
+            let part = &value[r.clone()];
+            attributes.set_from_document(&name, Some(part));
+            attributes.set_markup(&name, vec![(0..part.len(), *subs)]);
+            text.push_str(&value[at..r.start]);
+            text.push_str(&format!("{{{name}}}"));
+            at = r.end;
+        }
+        text.push_str(&value[at..]);
+        let parse = crate::parser::parse_inline_with(&text, context, attributes);
+        self.parsed_with(&parse, token_loc(token), replace)
+    }
+
+    /// The inlines of a value which gets the substitutions `after`, not the usual ones: the
+    /// text it is in has its attributes substituted before its quotes or its special
+    /// characters (`subs="attributes,quotes"`), or without the replacements or the macros
+    /// after them.
+    fn unusual_value(
+        &self,
+        token: &SyntaxToken,
+        value: &str,
+        parts: &crate::inline::Markup,
+        after: crate::inline::Subs,
+    ) -> Vec<Inline> {
+        let is_set = |name: &str| {
+            self.attributes
+                .is_some_and(|a| a.get(name, start_of(token)).is_some())
+        };
+        let context = crate::inline::Context {
+            value: true,
+            experimental: is_set("experimental"),
+            compat: is_set("compat-mode"),
+            subs: after,
+            ..Default::default()
+        };
+        // NOTE: a value set by `pass:q[]` keeps its markup, where Asciidoctor shows its HTML
+        // tags if the special characters come after
+        let parts: crate::inline::Markup = parts
+            .iter()
+            .filter(|(r, _)| r.end <= value.len())
+            .map(|(r, subs)| (r.clone(), subs.and(after)))
+            .collect();
+        let mut inlines = if parts.is_empty() {
+            // character references in raw text stay what they are
+            let value = if after.specialchars {
+                value.to_owned()
+            } else {
+                value.replace('&', &subs::RAW_AMP.to_string())
+            };
+            let parse = crate::parser::parse_inline_in(&value, context);
+            self.parsed_with(&parse, token_loc(token), after.replacements)
+        } else {
+            let context = crate::inline::Context {
+                subs: after.after_attributes(),
+                ..context
+            };
+            self.composed_markup(token, value, &parts, context, after.replacements)
+        };
+        if !after.specialchars {
+            mark_raw(&mut inlines);
+        } else if !after.replacements {
+            // the character references in the value show as such
+            for_each_text(&mut inlines, &mut |value, raw| {
+                if !*raw && value.contains('&') {
+                    *value = value.replace('&', &subs::AMP.to_string());
+                }
+            });
+        }
+        inlines
     }
 
     /// The inlines of a section title or document title; with `anchored` (the block has no
@@ -2491,6 +2631,11 @@ impl Lowering<'_> {
     /// The inlines of `parse` (text parsed as inline markup on its own), at the `location`
     /// of the text they come from.
     fn parsed_inlines(&self, parse: &crate::Parse, location: Loc) -> Vec<Inline> {
+        self.parsed_with(parse, location, true)
+    }
+
+    /// [`Self::parsed_inlines`], with the replacements applied to the text if `replace`.
+    fn parsed_with(&self, parse: &crate::Parse, location: Loc, replace: bool) -> Vec<Inline> {
         let Some(root) = ast::InlineRoot::cast(parse.syntax()) else {
             return Vec::new();
         };
@@ -2512,7 +2657,7 @@ impl Lowering<'_> {
             refs: self.refs.clone(),
             includes: None,
         };
-        let mut values = lx.inlines(&root.inlines());
+        let mut values = lx.inlines_with(&root.inlines(), false, replace);
         self.footnotes.replace(lx.footnotes.take());
         relocate(&mut values, location);
         values

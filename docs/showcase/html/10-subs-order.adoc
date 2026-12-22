@@ -1,4 +1,4 @@
-// differs (edge case): an explicit substitution order. Ruby substitutes the attributes before the special characters here (attributes+ prepends), so {gt}{gt} is escaped; the tree substitutes in the default order. Browsers show the same.
+// works: an explicit substitution order. attributes+ puts the attributes before the special characters, so {gt}{gt} is escaped.
 :application: asciidoctor
 
 [subs="attributes+,-verbatim,+specialcharacters,+macros"]

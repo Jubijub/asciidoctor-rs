@@ -80,7 +80,7 @@ pub struct Parse {
     pub reference_values: HashMap<usize, String>,
     /// The substitutions of the values set by `pass:subs[content]`, by the offset of the
     /// references to them: in [`Self::reference_values`] their content is as written.
-    pub reference_markup: HashMap<usize, inline::Subs>,
+    pub reference_markup: HashMap<usize, inline::ValueMarkup>,
     /// The value each attribute entry sets, by the offset of the entry, as Asciidoctor stores
     /// it: special characters escaped and attribute references substituted, or the content of
     /// `pass:[...]` (`None`: it unsets).
@@ -222,6 +222,8 @@ fn parse_expanded(
     p.compat_mode = p.attributes.get("compat-mode").is_some();
     p.sink.start(DOCUMENT, 0);
     p.header();
+    p.attributes.end_header();
+    p.timeline.end_header();
     p.compat_mode = p.attributes.get("compat-mode").is_some();
     let authors = header::authors(&p.attributes);
     let doctype = p.attributes.get("doctype").unwrap_or("article").to_owned();
@@ -294,6 +296,7 @@ pub(crate) fn parse_inline_on(
             &mut sink,
             &[(0, src)],
             attributes,
+            &HashMap::new(),
             &mut reference_values,
             &mut reference_markup,
             context,
@@ -406,7 +409,7 @@ struct Parser<'s> {
     /// See [`Parse::reference_values`].
     reference_values: HashMap<usize, String>,
     /// See [`Parse::reference_markup`].
-    reference_markup: HashMap<usize, inline::Subs>,
+    reference_markup: HashMap<usize, inline::ValueMarkup>,
     /// See [`Parse::entry_values`].
     entry_values: HashMap<usize, Option<String>>,
     /// The values attribute entries set, as Asciidoctor stores them (special characters
@@ -569,6 +572,7 @@ impl<'s> Parser<'s> {
             self.sink.eol();
             self.header_entries();
             let mut implicit = Vec::new();
+            let mut author_line = Vec::new();
             if self.peek().is_some_and(|l| !l.text.is_empty()) {
                 let l = self.peek().unwrap();
                 self.sink.start(AUTHOR_LINE, l.offset);
@@ -578,6 +582,7 @@ impl<'s> Parser<'s> {
                 self.i += 1;
                 let line = header::process_authors(l.text, false, true);
                 self.set_header_attributes(&line, l.offset);
+                author_line = line;
                 // what the author line gave, as the header substitutions leave it
                 // (`implicit_author`...): an attribute entry that differs overrides it
                 implicit = ["author", "authorinitials", "authors"]
@@ -600,7 +605,7 @@ impl<'s> Parser<'s> {
                     self.header_entries();
                 }
             }
-            self.author_attributes(&implicit);
+            self.author_attributes(&implicit, Some(&author_line));
             self.sink.finish();
         } else if lines::attribute_entry(start.text).is_some() {
             // A header without a title: the attribute entries at the top of the document.
@@ -620,10 +625,10 @@ impl<'s> Parser<'s> {
                     _ => break,
                 }
             }
-            self.author_attributes(&[]);
+            self.author_attributes(&[], None);
             self.sink.finish();
         } else {
-            self.author_attributes(&[]);
+            self.author_attributes(&[], None);
         }
     }
 
@@ -648,8 +653,14 @@ impl<'s> Parser<'s> {
     }
 
     /// The author attributes from an `author` or `authors` attribute entry that differs from
-    /// the author line (`implicit`), as `parse_header_metadata` gives them.
-    fn author_attributes(&mut self, implicit: &[(String, String)]) {
+    /// the author line (`implicit`), or from `author_1`, `author_2`... entries that differ from
+    /// what the author line says (`author_line`; `None` without a document title, where
+    /// these entries do nothing), as `parse_header_metadata` gives them.
+    fn author_attributes(
+        &mut self,
+        implicit: &[(String, String)],
+        author_line: Option<&[(String, String)]>,
+    ) {
         let get = |name: &str| {
             implicit
                 .iter()
@@ -669,7 +680,16 @@ impl<'s> Parser<'s> {
             (_, Some(authors)) if Some(authors.as_str()) != get("authors") => {
                 header::process_authors(&authors, true, true)
             }
-            _ => return,
+            _ => match author_line.and_then(|line| header::indexed_authors(&self.attributes, line))
+            {
+                Some(derived) => derived,
+                None => {
+                    if self.attributes.get("authorcount").is_none() {
+                        self.attributes.set_from_document("authorcount", Some("0"));
+                    }
+                    return;
+                }
+            },
         };
         if derived.iter().any(|(k, v)| k == "authorcount" && v == "0") {
             return;
@@ -679,6 +699,7 @@ impl<'s> Parser<'s> {
                 .iter()
                 .find(|(k, _)| k == "email_1")
                 .map(|(_, v)| v.clone())
+                .or_else(|| self.attributes.get("email_1").map(str::to_owned))
         {
             derived.push(("email".to_owned(), email));
         }
@@ -728,6 +749,7 @@ impl<'s> Parser<'s> {
             &mut self.sink,
             segments,
             attributes,
+            &self.stored_values,
             &mut self.reference_values,
             &mut self.reference_markup,
             context,
@@ -818,10 +840,16 @@ impl<'s> Parser<'s> {
     /// (`apply_header_subs` escapes the special characters before it substitutes the
     /// references; a reference to an attribute an entry set gives what that entry stored).
     /// `{counter:...}` and `{set:...}` take effect once.
-    fn entry_value(&mut self, v: &str) -> (String, String) {
+    fn entry_value(&mut self, v: &str) -> EntryValue {
         if v.starts_with("pass:") {
             let value = self.attribute_value_subs(v);
-            return (value.clone(), value);
+            let markup =
+                pass_value(v).map(|(spec, _)| (0..value.len(), inline::Subs::resolve_inline(spec)));
+            return EntryValue {
+                plain: value.clone(),
+                stored: value,
+                markup: markup.into_iter().collect(),
+            };
         }
         self.substitute_references(v)
     }
@@ -829,11 +857,12 @@ impl<'s> Parser<'s> {
     /// Substitutes the attribute references in `v` (`sub_attributes`), `{counter:...}` and
     /// `{set:...}` taking effect: the result, and the result with the special characters
     /// escaped first (see [`Self::entry_value`]).
-    fn substitute_references(&mut self, v: &str) -> (String, String) {
+    fn substitute_references(&mut self, v: &str) -> EntryValue {
         let chars: Vec<(usize, char)> = v.char_indices().collect();
         let ch = |k: usize| chars.get(k).map(|&(_, c)| c);
         let at = |k: usize| chars.get(k).map_or(v.len(), |&(i, _)| i);
         let (mut plain, mut stored) = (String::new(), String::new());
+        let mut markup = inline::Markup::new();
         let mut lit = 0;
         let mut k = 0;
         while k < chars.len() {
@@ -857,6 +886,16 @@ impl<'s> Parser<'s> {
             match self.attributes.resolve_reference(body) {
                 Some(r) => {
                     let r = r.replace(crate::attributes::DROP, "");
+                    if self.attributes.get(&key) == Some(&r)
+                        && let Some(parts) = self.attributes.markup(&key)
+                    {
+                        let at = plain.len();
+                        markup.extend(
+                            parts
+                                .iter()
+                                .map(|(r, subs)| (at + r.start..at + r.end, *subs)),
+                        );
+                    }
                     stored.push_str(from_entry.as_deref().unwrap_or(&r));
                     plain.push_str(&r);
                 }
@@ -875,9 +914,13 @@ impl<'s> Parser<'s> {
         // a reference that drops its line leaves nothing of a value on one line
         // (`sub_attributes`)
         if plain.contains(crate::attributes::DROP_LINE) {
-            return (String::new(), String::new());
+            return EntryValue::default();
         }
-        (plain, stored)
+        EntryValue {
+            plain,
+            stored,
+            markup,
+        }
     }
 
     /// An attribute entry, with any value continuation lines.
@@ -889,9 +932,9 @@ impl<'s> Parser<'s> {
             (None, _) => Some(joined.as_str()),
         };
         let name = &l.text[e.name.clone()];
-        let (value, stored) = match value.map(|v| self.entry_value(v)) {
-            Some((value, stored)) => (Some(value), Some(stored)),
-            None => (None, None),
+        let (value, stored, markup) = match value.map(|v| self.entry_value(v)) {
+            Some(v) => (Some(v.plain), Some(v.stored), v.markup),
+            None => (None, None, Vec::new()),
         };
         // `Parser.store_attribute`: a `leveloffset` of `+n` or `-n` is relative.
         let value = match value {
@@ -908,12 +951,9 @@ impl<'s> Parser<'s> {
         };
         if set {
             self.timeline.record(l.offset, name, value.as_deref());
-            if e.bang.is_none()
-                && let Some((spec, _)) = pass_value(&joined)
-            {
-                let subs = inline::Subs::resolve_inline(spec);
-                self.attributes.set_markup(name, subs);
-                self.timeline.record_markup(l.offset, subs);
+            if !markup.is_empty() {
+                self.attributes.set_markup(name, markup.clone());
+                self.timeline.record_markup(l.offset, markup);
             }
             match &stored {
                 Some(v) => self.stored_values.insert(name.to_lowercase(), v.clone()),
@@ -1175,7 +1215,7 @@ impl<'s> Parser<'s> {
     fn record_substituted(&mut self, l: Line<'s>, range: Range<usize>) {
         let text = &l.text[range.clone()];
         if text.contains('{') {
-            let (value, _) = self.substitute_references(text);
+            let value = self.substitute_references(text).plain;
             if value != text {
                 self.reference_values.insert(l.offset + range.start, value);
             }
@@ -1303,7 +1343,10 @@ impl<'s> Parser<'s> {
                 let raw = &text[target.clone()];
                 if raw.contains('{')
                     && self.reference_values.get(&(b.offset + target.start)) == Some(&String::new())
-                    && self.substitute_references(&format!("{raw} ")).0.is_empty()
+                    && self
+                        .substitute_references(&format!("{raw} "))
+                        .plain
+                        .is_empty()
                 {
                     self.reference_values.insert(
                         b.offset + target.start,
@@ -2533,12 +2576,24 @@ fn pass_value(value: &str) -> Option<(&str, &str)> {
     (valid && rest.ends_with(']')).then(|| (spec, &rest[open + 1..rest.len() - 1]))
 }
 
+/// The value of an attribute entry (see `Parser::entry_value`).
+#[derive(Default)]
+struct EntryValue {
+    /// As the text gets it.
+    plain: String,
+    /// As Asciidoctor stores it.
+    stored: String,
+    /// The parts of `plain` set by `pass:subs[content]`.
+    markup: inline::Markup,
+}
+
 fn emit_inline_content(
     sink: &mut Sink<'_>,
     segments: &[(usize, &str)],
     attributes: &mut Attributes,
+    stored: &HashMap<String, String>,
     values: &mut HashMap<usize, String>,
-    markup: &mut HashMap<usize, inline::Subs>,
+    markup: &mut HashMap<usize, inline::ValueMarkup>,
     context: inline::Context,
 ) {
     let map = TextMap::new(segments);
@@ -2551,12 +2606,23 @@ fn emit_inline_content(
         context,
     );
     for (offset, value) in parsed.values {
-        if let Some((name, _)) = map.text[offset..]
+        let mut value = value;
+        let name = map.text[offset..]
             .strip_prefix('{')
             .and_then(|r| r.split_once('}'))
-            && let Some(subs) = attributes.markup(name)
+            .map(|(name, _)| name.to_lowercase());
+        let parts = name.as_deref().and_then(|n| attributes.markup(n));
+        let after = parsed.values_subs.get(&offset).copied();
+        if after.is_some()
+            && parts.is_none()
+            && let Some(as_stored) = name.as_deref().and_then(|n| stored.get(n))
         {
-            markup.insert(map.to_source(offset), subs);
+            // the special characters of the value were escaped when it was set
+            value = as_stored.clone();
+        }
+        if parts.is_some() || after.is_some() {
+            let parts = parts.cloned().unwrap_or_default();
+            markup.insert(map.to_source(offset), inline::ValueMarkup { parts, after });
         }
         values.insert(map.to_source(offset), value);
     }

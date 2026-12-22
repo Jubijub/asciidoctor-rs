@@ -61,6 +61,16 @@ pub(crate) fn process_authors(
     names_only: bool,
     multiple: bool,
 ) -> Vec<(String, String)> {
+    let entries: Vec<&str> = if multiple && line.contains(';') {
+        split_authors(line)
+    } else {
+        vec![line]
+    };
+    process_author_entries(&entries, names_only)
+}
+
+/// [`process_authors`] with the authors already apart.
+fn process_author_entries(entries: &[&str], names_only: bool) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let set = |out: &mut Vec<(String, String)>, key: String, value: String| match out
         .iter_mut()
@@ -69,14 +79,9 @@ pub(crate) fn process_authors(
         Some(entry) => entry.1 = value,
         None => out.push((key, value)),
     };
-    let entries: Vec<&str> = if multiple && line.contains(';') {
-        split_authors(line)
-    } else {
-        vec![line]
-    };
     let mut index = 0;
     let mut authors = String::new();
-    for entry in entries {
+    for &entry in entries {
         if entry.is_empty() {
             continue;
         }
@@ -182,6 +187,43 @@ pub(crate) fn process_authors(
     }
     out.push(("authorcount".to_owned(), index.to_string()));
     out
+}
+
+/// The author attributes from `author_1`, `author_2`... attribute entries, as
+/// `Parser.parse_header_metadata` gives them; `None` when there are none, or they are the
+/// ones of the author line (`implicit`, what [`process_authors`] made of it). An author that
+/// only the author line gives keeps its names.
+pub(crate) fn indexed_authors(
+    attributes: &Attributes,
+    implicit: &[(String, String)],
+) -> Option<Vec<(String, String)>> {
+    let get = |key: &str| {
+        implicit
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let mut explicit = false;
+    let mut authors: Vec<String> = Vec::new();
+    for index in 1.. {
+        let key = format!("author_{index}");
+        let Some(author) = attributes.get(&key) else {
+            break;
+        };
+        authors.push(if Some(author) == get(&key) {
+            ["firstname", "middlename", "lastname"]
+                .iter()
+                .filter_map(|name| get(&format!("{name}_{index}")))
+                .map(|name| name.replace(' ', "_"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            explicit = true;
+            author.to_owned()
+        });
+    }
+    let entries: Vec<&str> = authors.iter().map(String::as_str).collect();
+    explicit.then(|| process_author_entries(&entries, true))
 }
 
 /// Splits on `AuthorDelimiterRx` (`;` and a space, or `;` at the end).

@@ -244,7 +244,7 @@ fn run(input: &str, run_options: &Run, options: &Options) -> io::Result<Option<L
         };
         options.base_dir = Some(dir.canonicalize()?);
         options.path = Some(input.to_owned());
-        std::fs::read_to_string(path)?
+        asciidocrs_parser::source::read(path)?
     };
     let parse = asciidocrs_html::parse(&src, &options);
     // the messages, as Asciidoctor's logger writes them

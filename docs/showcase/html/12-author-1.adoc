@@ -1,4 +1,4 @@
-// differs (edge case): the author set by author_1 rather than author.
+// works: the author set by author_1 (author_2... for the others) rather than author.
 = Document Title
 :author_1: Doc Writer
 

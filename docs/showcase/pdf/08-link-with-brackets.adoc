@@ -1,4 +1,4 @@
-// differs (edge case): a link target written as a passthrough, as in HTML.
+// works: a link target written as a passthrough, as in HTML.
 = A link with brackets
 
 See link:++https://example.org/?q=[a b]++[the search].

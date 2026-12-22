@@ -285,8 +285,13 @@ These behaviours of Asciidoctor are easy to miss; all have tests in `tests/asg.r
   defaults (normal for paragraphs and verse, verbatim for listing and literal, none for pass,
   special characters for stem). When they do more than the verbatim ones, the content of a
   verbatim block or paragraph is inline markup in the tree (`INLINES` in `VERBATIM_CONTENT`),
-  from its first non-blank line to its last. The substitutions apply in the usual order,
-  not in the order the attribute lists them. Callouts are looked for in each piece of text.
+  from its first non-blank line to its last. The substitutions apply in the order the
+  attribute gives them (`Order` in `inline.rs`; `attributes+` puts them first, `+attributes`
+  last): a value put in before the special characters is escaped, one put in before the quotes
+  has its spans (`Subs::unusual_after_attributes`, `Lowering::unusual_value`). Where Asciidoctor
+  escapes the HTML of a span or a macro made before the special characters (`subs="quotes+"`
+  shows `<strong>`), the span stays one: nobody asks for the tags. Callouts are looked for in
+  each piece of text, and only when the special characters come before them.
   An indented (literal) paragraph keeps its lines whatever its `subs`.
 * `max-include-depth` (64) and `user-home` (`$HOME`) are set and locked as the API sets
   them (`Document#initialize`). A counter on a locked attribute counts from its counter,
@@ -483,8 +488,11 @@ The ASG has the content as text (no replacements unless named; character referen
 decoded where the special characters aren't escaped, as HTML shows them); the old
 `[x-]+text+` and ``[x-]`text` `` are code spans.
 `:name: pass:[value]` sets the attribute to the content (`apply_attribute_value_subs`).
-NOTE: the substitutions a `pass:` names always run in the usual order, and in an attribute
-entry only the special characters, the attribute references and, of the replacements, the
+The substitutions a `pass:` names run in the order it gives.
+A passthrough may be in the target of a macro, to give it spaces or brackets
+(`link:++https://example.org/?q=[a b]++[text]`, `link:pass:[My Documents/a.pdf][text]`): the
+tree has its content as `MACRO_TARGET`, between two `PASS_MARK`s.
+NOTE: in an attribute entry, only the special characters, the attribute references and, of the replacements, the
 restoring of the character references the special characters escaped
 (`pass:normal[&#10004;]` gives `&#10004;`) apply.
 
@@ -574,12 +582,10 @@ footnote with that id, or the id).
 
 === Not implemented yet
 
-* Includes: include processor extensions, URI targets (`allow-uri-read`), the `encoding`
-  attribute (files are read as UTF-8), tab expansion for `indent`, the `secure` mode (where
+* Includes: include processor extensions, URI targets (`allow-uri-read`), tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
 * Inline markup: macros partly in an attribute value, inline macro
   extensions, the effects of `compat-mode` on link text and cross references.
-* A hard line break (` +`) inside the value of an attribute reference.
 * Tables: the model (`model.rs`) now has the cells, parsed by style, and the column widths;
   still missing are nested tables, `tableabswidth` (from `pagewidth`), and the locations of
   cell content (a cell's inlines all get the cell's range; an AsciiDoc cell is parsed as a

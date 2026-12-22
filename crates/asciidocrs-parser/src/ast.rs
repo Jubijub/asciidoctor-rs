@@ -829,7 +829,8 @@ impl InlineMacro {
     }
 
     /// The tokens of the target: `MACRO_TARGET`s and `ATTRIBUTE_REFERENCE`s, and the
-    /// `NEWLINE`s of a target over more than one line (trivia left out).
+    /// `NEWLINE`s of a target over more than one line (trivia left out, and the marks of a
+    /// passthrough in it: see [`Self::is_passed_through`]).
     pub fn target(&self) -> Vec<SyntaxToken> {
         let is_target = |t: &SyntaxToken| matches!(t.kind(), MACRO_TARGET | ATTRIBUTE_REFERENCE);
         let tokens: Vec<SyntaxToken> = self
@@ -838,10 +839,21 @@ impl InlineMacro {
             .filter_map(SyntaxElement::into_token)
             .filter(|t| !t.kind().is_trivia())
             .skip_while(|t| !is_target(t))
-            .take_while(|t| is_target(t) || t.kind() == NEWLINE)
+            .take_while(|t| is_target(t) || matches!(t.kind(), NEWLINE | PASS_MARK | BACKSLASH))
+            .filter(|t| !matches!(t.kind(), PASS_MARK | BACKSLASH))
             .collect();
         let end = tokens.iter().rposition(is_target).map_or(0, |k| k + 1);
         tokens[..end].to_vec()
+    }
+
+    /// Whether a token of the target of a macro is in a passthrough
+    /// (`link:++https://example.org/?q=[a b]++[text]`): between two `PASS_MARK`s.
+    pub fn is_passed_through(token: &SyntaxToken) -> bool {
+        std::iter::successors(token.prev_sibling_or_token(), |e| e.prev_sibling_or_token())
+            .filter(|e| e.kind() == PASS_MARK)
+            .count()
+            % 2
+            == 1
     }
 
     /// The text of the link (or of the image's alt, the index term, the footnote...), or the

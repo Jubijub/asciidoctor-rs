@@ -1,4 +1,4 @@
-// differs (edge case): an attribute whose value has a reference to one set by pass:q[]: its text goes in without its markup.
+// works: an attribute whose value has a reference to one set by pass:q[]: its markup comes along.
 :big: pass:q[_big_]
 :bigfoot: {big}foot
 

@@ -91,13 +91,7 @@ pub fn prepare(parse: &Parse) -> model::Document {
 
 impl<'p> Html5<'p> {
     fn new(parse: &'p Parse) -> Html5<'p> {
-        // the syntax the converter is created with, from the attributes the header leaves
-        let end = parse.source.len() + 1;
-        let xml = parse.attributes.get("htmlsyntax", end) == Some("xml")
-            || parse
-                .attributes
-                .get("backend", end)
-                .is_some_and(|b| b.starts_with("xhtml"));
+        let xml = parse.attributes.is_xml();
         Html5 {
             parse,
             included: Rc::new(parse.source_map.clone()),

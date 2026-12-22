@@ -95,7 +95,7 @@ fn run(input: &str, cli: &Cli, options: &Options) -> Result<(), String> {
             _ => PathBuf::from("."),
         };
         (
-            std::fs::read_to_string(path).map_err(|e| e.to_string())?,
+            asciidocrs_parser::source::read(path).map_err(|e| e.to_string())?,
             dir,
         )
     };

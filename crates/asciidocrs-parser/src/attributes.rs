@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::inline::Subs;
+use crate::inline::Markup;
 
 /// The name of an attribute as an entry sets it (`sanitize_attribute_name`): its word
 /// characters and hyphens, in lower case (`:man manual:` sets `manmanual`).
@@ -117,7 +117,44 @@ pub struct Attributes {
     /// The substitutions of the values set by `pass:subs[content]`: Asciidoctor stores their
     /// HTML, so a reference gives that rather than text. Here the value stays as written, and
     /// the references to it get these substitutions ([`Self::markup`]).
-    markup: BTreeMap<String, Subs>,
+    markup: BTreeMap<String, Markup>,
+    /// See [`BackendState`].
+    backend: BackendState,
+}
+
+/// What a `backend` attribute entry depends on.
+#[derive(Debug, Clone, Copy, Default)]
+struct BackendState {
+    /// Whether an entry set or unset `htmlsyntax` since the last `backend` one took effect
+    /// (`@attributes_modified`).
+    syntax_modified: bool,
+    /// Past the document header, where `backend` is an attribute as any other.
+    body: bool,
+}
+
+/// `Document#update_backend_attributes` for a `backend` entry of the header that names an
+/// HTML backend: the values it gives `backend` and `htmlsyntax`; `None` when it changes
+/// nothing. An entry `htmlsyntax` counts only when a `backend` one follows it.
+fn html_backend(
+    current: Option<&str>,
+    syntax: Option<&str>,
+    syntax_modified: bool,
+    new: &str,
+) -> Option<(String, String)> {
+    if current == Some(new) && !syntax_modified {
+        return None;
+    }
+    let (new, syntax) = match new.strip_prefix('x') {
+        Some(html) if html.starts_with("html") => (html, "xml"),
+        _ => (new, syntax.unwrap_or("html")),
+    };
+    let backend = if new == "html" { "html5" } else { new };
+    Some((backend.to_owned(), syntax.to_owned()))
+}
+
+/// Whether `backend` is one of the names of the HTML converter.
+fn is_html_backend(backend: &str) -> bool {
+    matches!(backend, "html" | "html5" | "xhtml" | "xhtml5")
 }
 
 impl Attributes {
@@ -274,14 +311,19 @@ impl Attributes {
         self.values.get(name).map(String::as_str)
     }
 
-    /// The substitutions the value of the attribute was set with, by `pass:subs[content]`.
-    pub fn markup(&self, name: &str) -> Option<Subs> {
-        self.markup.get(&name.to_lowercase()).copied()
+    /// The parts of the value of the attribute set by `pass:subs[content]`.
+    pub fn markup(&self, name: &str) -> Option<&Markup> {
+        self.markup.get(&name.to_lowercase())
     }
 
-    /// Records the substitutions of a value just set (see [`Self::markup`]).
-    pub(crate) fn set_markup(&mut self, name: &str, subs: Subs) {
-        self.markup.insert(stored_name(name), subs);
+    /// Records the markup of a value just set (see [`Self::markup`]).
+    pub(crate) fn set_markup(&mut self, name: &str, markup: Markup) {
+        self.markup.insert(stored_name(name), markup);
+    }
+
+    /// The header of the document is over (see [`BackendState`]).
+    pub(crate) fn end_header(&mut self) {
+        self.backend.body = true;
     }
 
     pub fn is_set(&self, name: &str) -> bool {
@@ -310,10 +352,21 @@ impl Attributes {
         }
         match value {
             Some(value) if name == "doctype" => self.set_doctype(value),
+            Some(value) if name == "backend" && !self.backend.body && is_html_backend(value) => {
+                let modified = std::mem::take(&mut self.backend.syntax_modified);
+                let changes =
+                    html_backend(self.get("backend"), self.get("htmlsyntax"), modified, value);
+                if let Some((backend, syntax)) = changes {
+                    self.values.insert(name, backend);
+                    self.values.insert("htmlsyntax".to_owned(), syntax);
+                }
+            }
             Some(value) => {
+                self.backend.syntax_modified |= name == "htmlsyntax";
                 self.values.insert(name, value.to_owned());
             }
             None => {
+                self.backend.syntax_modified |= name == "htmlsyntax";
                 self.values.remove(&name);
             }
         };
@@ -541,21 +594,42 @@ pub struct AttributeTimeline {
     changes: Vec<(usize, String, Option<String>)>,
     /// The substitutions of the values set by `pass:subs[content]`, by the offset of their
     /// entry ([`Attributes::markup`]).
-    markup: BTreeMap<usize, Subs>,
+    markup: BTreeMap<usize, Markup>,
+    /// See [`BackendState`].
+    backend: BackendState,
+    /// See [`Self::is_xml`].
+    xml: bool,
 }
 
 impl AttributeTimeline {
     pub fn new(initial: Attributes) -> Self {
+        let xml = initial.get("htmlsyntax") == Some("xml")
+            || initial
+                .get("backend")
+                .is_some_and(|b| b.starts_with("xhtml"));
         Self {
             initial,
             changes: Vec::new(),
             markup: BTreeMap::new(),
+            backend: BackendState::default(),
+            xml,
         }
     }
 
+    /// Whether the HTML converter writes XML syntax (`<br/>`): what `htmlsyntax` said when the
+    /// converter was created, by the API or by the last `backend` entry of the header.
+    pub fn is_xml(&self) -> bool {
+        self.xml
+    }
+
+    /// The header of the document is over (see [`BackendState`]).
+    pub(crate) fn end_header(&mut self) {
+        self.backend.body = true;
+    }
+
     /// Records the substitutions of the value the entry at `offset` sets.
-    pub(crate) fn record_markup(&mut self, offset: usize, subs: Subs) {
-        self.markup.insert(offset, subs);
+    pub(crate) fn record_markup(&mut self, offset: usize, markup: Markup) {
+        self.markup.insert(offset, markup);
     }
 
     /// Records the change an attribute entry at `offset` makes; entries come in order.
@@ -580,6 +654,28 @@ impl AttributeTimeline {
                 self.changes.push((offset, derived, v));
             }
         }
+        if name == "htmlsyntax" {
+            self.backend.syntax_modified = true;
+        }
+        if name == "backend"
+            && !self.backend.body
+            && let Some(new) = value.filter(|v| is_html_backend(v))
+        {
+            let modified = std::mem::take(&mut self.backend.syntax_modified);
+            let changes = html_backend(
+                self.get("backend", usize::MAX),
+                self.get("htmlsyntax", usize::MAX),
+                modified,
+                new,
+            );
+            if let Some((backend, syntax)) = changes {
+                self.xml = syntax == "xml";
+                self.changes
+                    .push((offset, "htmlsyntax".to_owned(), Some(syntax)));
+                self.changes.push((offset, name, Some(backend)));
+            }
+            return;
+        }
         self.changes.push((offset, name, value.map(str::to_owned)));
     }
 
@@ -589,8 +685,8 @@ impl AttributeTimeline {
         let end = self.changes.partition_point(|(o, _, _)| *o < offset);
         for (offset, name, value) in &self.changes[..end] {
             attributes.markup.remove(name);
-            if let Some(subs) = self.markup.get(offset) {
-                attributes.markup.insert(name.clone(), *subs);
+            if let Some(markup) = self.markup.get(offset) {
+                attributes.markup.insert(name.clone(), markup.clone());
             }
             match value {
                 Some(v) => {

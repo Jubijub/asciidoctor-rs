@@ -1,4 +1,4 @@
-// differs (edge case): options of Rouge in the language of a block. Rouge isn't run, and the options stay in data-lang; it looks the same.
+// differs (by decision): options of Rouge in the language of a block. asciidoctor-rs has its own highlighter (Shiki's grammars and themes), not Rouge or Pygments; the options stay in data-lang.
 :source-highlighter: rouge
 
 [source,console?prompt=$>]

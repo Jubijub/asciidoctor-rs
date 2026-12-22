@@ -14,8 +14,7 @@
 //! mode.
 //!
 //! NOTE: not implemented: include processor extensions, URI targets (`allow-uri-read`), the
-//! `depth` attribute of an include, `skip-front-matter`, an `encoding` other than UTF-8 and
-//! Latin-1, tab expansion for `indent`, and the jail of the `safe` mode (a target
+//! `depth` attribute of an include, `skip-front-matter`, tab expansion for `indent`, and the jail of the `safe` mode (a target
 //! outside the base directory is read as is).
 
 use std::ops::Range;
@@ -229,7 +228,8 @@ impl Loader for FsLoader {
         Ok(Loaded {
             file,
             path: shown,
-            contents: String::from_utf8_lossy(&bytes).into_owned(),
+            contents: crate::source::decode_utf16(&bytes)
+                .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned()),
             bytes: std::str::from_utf8(&bytes).is_err().then_some(bytes),
         })
     }
@@ -516,22 +516,11 @@ fn resolve(
             return unresolved(&target);
         }
     };
-    // the `encoding` of the file: ISO-8859-1 (Latin-1) read as such and transcoded; any
-    // other is read as UTF-8
-    let decoded = match (
-        &loaded.bytes,
-        parsed.get("encoding").map(|e| e.to_lowercase()),
-    ) {
-        (Some(bytes), Some(e))
-            if matches!(
-                e.as_str(),
-                "iso-8859-1" | "iso8859-1" | "latin1" | "latin-1"
-            ) =>
-        {
-            Some(bytes.iter().map(|&b| char::from(b)).collect::<String>())
-        }
-        _ => None,
-    };
+    // the `encoding` of the file, transcoded; one that isn't known is ignored, as in Ruby
+    let decoded = parsed.get("encoding").and_then(|encoding| {
+        let bytes = loaded.bytes.as_deref();
+        crate::source::decode_as(bytes.unwrap_or(loaded.contents.as_bytes()), encoding)
+    });
     let full = decoded.as_deref().unwrap_or(&loaded.contents);
     let contents = full.strip_prefix('\u{FEFF}').unwrap_or(full);
     let selected = if let Some(lines) = parsed.get("lines") {
