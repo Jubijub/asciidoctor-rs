@@ -98,6 +98,7 @@ impl<'p> Html5<'p> {
                 .is_some_and(|b| b.starts_with("xhtml"));
         Html5 {
             parse,
+            included: Rc::new(parse.source_map.clone()),
             refs: Rc::default(),
             converted_titles: Rc::default(),
             footnotes: RefCell::new(Vec::new()),
@@ -121,6 +122,7 @@ impl<'p> Html5<'p> {
             xml,
             slash: if xml { "/" } else { "" },
             docbook: false,
+            epub: None,
             unescaped: Cell::new(false),
             root_id: Rc::default(),
             callouts: Rc::default(),
@@ -131,6 +133,7 @@ impl<'p> Html5<'p> {
     /// and footnotes, sharing the references and the footnote numbers of this one.
     fn nested<'q>(&self, parse: &'q Parse, blocks: &[Block]) -> Html5<'q> {
         let mut inner = Html5::new(parse);
+        inner.included = self.included.clone();
         inner.refs = self.refs.clone();
         inner.title_ids = self.title_ids.clone();
         inner.converted_titles = self.converted_titles.clone();
@@ -138,6 +141,7 @@ impl<'p> Html5<'p> {
         inner.xml = self.xml;
         inner.slash = self.slash;
         inner.docbook = self.docbook;
+        inner.epub = self.epub.clone();
         inner.root_id = self.root_id.clone();
         inner.callouts = self.callouts.clone();
         inner.doc_blocks = blocks.to_vec();
@@ -175,6 +179,8 @@ enum RefText {
 
 struct Html5<'p> {
     pub(crate) parse: &'p Parse,
+    /// What the document includes, shared with nested documents.
+    included: Rc<asciidocrs_parser::include::SourceMap>,
     /// The reference text of each id (`Document#catalog[:refs]`), when it has one: filled by
     /// the first pass as Asciidoctor registers them while it parses (so a title converted then
     /// sees only the ones before it), shared with nested documents.
@@ -233,6 +239,8 @@ struct Html5<'p> {
     source_lines: Option<Vec<usize>>,
     /// Whether the output is DocBook 5 (`docbook5.rs`), not HTML.
     docbook: bool,
+    /// What the chapters of an EPUB publication share (`epub3.rs`), when the output is one.
+    epub: Option<Rc<epub3::State>>,
     /// For DocBook: whether the text goes in a `CDATA` section (math), as it is.
     unescaped: Cell<bool>,
     /// For DocBook: the id of the document, given to it by the first reference to it if it
@@ -1058,6 +1066,9 @@ impl Html5<'_> {
         if self.docbook {
             return self.db_block(block);
         }
+        if self.epub.is_some() {
+            return self.ep_block(block);
+        }
         let html = self.block_html(block);
         let Some(starts) = &self.source_lines else {
             return html;
@@ -1698,22 +1709,28 @@ impl Html5<'_> {
                     self.slash
                 ))
             }
-            "shiki" | "giallo" if self.highlighted.get() => {
-                let dark = self
-                    .highlighter
-                    .borrow()
-                    .as_ref()
-                    .and_then(|h| h.as_ref())
-                    .is_some_and(|(_, t)| t.dark.is_some());
-                let mut css = crate::highlight::STYLESHEET.to_owned();
-                if dark {
-                    css.push('\n');
-                    css.push_str(crate::highlight::STYLESHEET_DARK);
-                }
-                Some(format!("<style>\n{css}\n</style>"))
-            }
+            "shiki" | "giallo" if self.highlighted.get() => Some(format!(
+                "<style>\n{}\n</style>",
+                self.highlighter_stylesheet()
+            )),
             _ => None,
         }
+    }
+
+    /// The rules the code highlighted with giallo needs.
+    fn highlighter_stylesheet(&self) -> String {
+        let dark = self
+            .highlighter
+            .borrow()
+            .as_ref()
+            .and_then(|h| h.as_ref())
+            .is_some_and(|(_, t)| t.dark.is_some());
+        let mut css = crate::highlight::STYLESHEET.to_owned();
+        if dark {
+            css.push('\n');
+            css.push_str(crate::highlight::STYLESHEET_DARK);
+        }
+        css
     }
 
     /// What the syntax highlighter adds at the end of the `<body>` (`docinfo :footer`).
@@ -2929,6 +2946,10 @@ impl Html5<'_> {
             out.push_str(&self.db_inline(inline));
             return;
         }
+        if self.epub.is_some() && !matches!(inline, Inline::Text { .. }) {
+            out.push_str(&self.ep_inline(inline));
+            return;
+        }
         match inline {
             // a concealed index term shows nothing
             Inline::IndexTerms { .. } => {}
@@ -3146,6 +3167,11 @@ impl Html5<'_> {
         }
     }
 
+    /// Whether a document, by its path without extension, is this one, or included in it.
+    fn is_this_document(&self, path: &str) -> bool {
+        self.doc_attr("docname") == Some(path) || self.included.includes(path)
+    }
+
     /// The address of a reference to another document at `path`, and that of its file.
     fn xref_file(&self, xref: &model::XrefTarget, path: &str) -> (String, String) {
         let suffix = if xref.src2src {
@@ -3207,7 +3233,7 @@ impl Html5<'_> {
         if let Some(x) = xref
             && let Some(path) = &x.path
         {
-            let this_doc = x.src2src && self.doc_attr("docname") == Some(path.as_str());
+            let this_doc = x.src2src && self.is_this_document(path);
             if this_doc {
                 fragment = x.fragment.clone().unwrap_or_default();
                 if fragment.is_empty() {
@@ -3435,6 +3461,7 @@ impl Html5<'_> {
 
 pub mod docbook5;
 mod document;
+pub mod epub3;
 pub(crate) use document::DEFAULT_STYLESHEET;
 
 /// An anchor that starts a term without reference text of its own has the rest of the term as

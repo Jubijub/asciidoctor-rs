@@ -161,6 +161,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   command("exportHtml", "saveHTML", convert("html"));
   command("exportPdf", "exportAsPDF", convert("pdf"));
   command("exportDocbook", "saveDocbook", convert("docbook5"));
+  command("exportEpub", "exportEpub", convert("epub"));
   command("enableAntoraSupport", "enableAntoraSupport", () => antora.enable(true));
   command("disableAntoraSupport", "disableAntoraSupport", () => antora.enable(false));
   command("toggleBold", "toggleBold", () => toggleSpan("*"));

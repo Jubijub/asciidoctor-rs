@@ -129,6 +129,12 @@
         "icon": "$(file-code)"
       },
       {
+        "command": "asciidocrs.exportEpub",
+        "title": "%command.exportEpub%",
+        "category": "AsciiDoc",
+        "icon": "$(book)"
+      },
+      {
         "command": "asciidocrs.enableAntoraSupport",
         "title": "%command.enableAntoraSupport%",
         "category": "AsciiDoc"
@@ -542,6 +548,11 @@
           "command": "asciidocrs.exportDocbook",
           "when": "webviewId == 'asciidocrs.preview'",
           "group": "1_asciidoc_export@3"
+        },
+        {
+          "command": "asciidocrs.exportEpub",
+          "when": "webviewId == 'asciidocrs.preview'",
+          "group": "1_asciidoc_export@4"
         }
       ],
       "editor/title": [
@@ -597,6 +608,10 @@
         },
         {
           "command": "asciidocrs.exportDocbook",
+          "when": "editorLangId == asciidoc || asciidocrs.previewFocus"
+        },
+        {
+          "command": "asciidocrs.exportEpub",
           "when": "editorLangId == asciidoc || asciidocrs.previewFocus"
         },
         {

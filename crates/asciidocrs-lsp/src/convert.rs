@@ -219,12 +219,12 @@ pub fn render(text: &str, context: &Context, params: &Value) -> Value {
     })
 }
 
-/// Converts the document to a file: HTML, PDF, DocBook 5 or a man page, next to its own or
+/// Converts the document to a file: HTML, PDF, EPUB 3, DocBook 5 or a man page, next to its own or
 /// where `output` tells; the path written.
 pub fn export(text: &str, context: &Context, params: &Value) -> Result<PathBuf, String> {
     let format = params["format"].as_str().unwrap_or("html");
     let extension = match format {
-        "html" | "pdf" => format,
+        "html" | "pdf" | "epub" => format,
         "docbook5" => "xml",
         "manpage" => "man",
         other => return Err(format!("unknown export format {other}")),
@@ -251,6 +251,12 @@ pub fn export(text: &str, context: &Context, params: &Value) -> Result<PathBuf, 
             options.set_backend("docbook5");
             let parse = context.parse(text, &options);
             write(html5::docbook5::convert(&parse, true).as_bytes())?;
+        }
+        "epub" => {
+            asciidocrs_epub::set_backend(&mut options);
+            let parse = context.parse(text, &options);
+            let epub = asciidocrs_epub::convert_parsed(&parse, options.safe)?;
+            write(&epub.to_zip()?)?;
         }
         "manpage" => {
             options.set_backend("manpage");

@@ -3,6 +3,7 @@
   "command.disableAntoraSupport": "Antora-Unterstützung in diesem Arbeitsbereich deaktivieren",
   "command.enableAntoraSupport": "Antora-Unterstützung in diesem Arbeitsbereich aktivieren",
   "command.exportDocbook": "Dokument als DocBook speichern",
+  "command.exportEpub": "Dokument als EPUB exportieren",
   "command.exportHtml": "Dokument als HTML speichern",
   "command.exportPdf": "Dokument als PDF exportieren",
   "command.lockedPreviewToSide": "Eine festgelegte Vorschau für das aktuelle Dokument zur Seite öffnen",

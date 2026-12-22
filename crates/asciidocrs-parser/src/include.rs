@@ -43,6 +43,9 @@ pub struct Inclusion {
     pub depth: usize,
     /// The include depth limit for the directives in it.
     pub max_depth: Option<MaxDepth>,
+    /// Whether only some of the lines of the file are included, by their numbers or tags
+    /// (`partial-option`).
+    pub partial: bool,
 }
 
 /// `@maxdepth` of Asciidoctor's reader: how deep includes may go, as an absolute depth
@@ -85,6 +88,20 @@ impl SourceMap {
             .iter()
             .rfind(|inc| inc.path.is_some() && inc.range.contains(&offset))
             .and_then(|inc| inc.path.as_deref())
+    }
+
+    /// Whether an AsciiDoc file is included as a whole (`catalog[:includes]`), by its path
+    /// without its extension: a reference to it is one to this document.
+    pub fn includes(&self, path: &str) -> bool {
+        self.inclusions.iter().any(|inc| {
+            !inc.partial
+                && inc.asciidoc
+                && inc.path.as_deref().is_some_and(|p| {
+                    p.strip_prefix(path)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .is_some_and(|extension| !extension.contains(['.', '/']))
+                })
+        })
     }
 
     /// The source text: the expanded text without the inserted ranges.
@@ -298,6 +315,7 @@ struct Piece {
     asciidoc: bool,
     /// The include depth limit in the piece, if it isn't the one of the directive's file.
     max_depth: Option<Option<MaxDepth>>,
+    partial: bool,
 }
 
 impl Piece {
@@ -308,6 +326,7 @@ impl Piece {
             lineno,
             asciidoc: true,
             max_depth: None,
+            partial: false,
         }
     }
 }
@@ -516,7 +535,7 @@ fn resolve(
     let full = decoded.as_deref().unwrap_or(&loaded.contents);
     let contents = full.strip_prefix('\u{FEFF}').unwrap_or(full);
     let selected = if let Some(lines) = parsed.get("lines") {
-        select_lines(contents, lines)
+        select_lines(contents, lines).map(|(text, first)| (text, first, true))
     } else if let Some(tags) = parsed
         .get("tag")
         .map(|t| parse_tags(&[t]))
@@ -527,9 +546,9 @@ fn resolve(
             report(Severity::Warning, m)
         })
     } else {
-        (!contents.is_empty()).then(|| (contents.to_owned(), 1))
+        (!contents.is_empty()).then(|| (contents.to_owned(), 1, false))
     };
-    let Some((mut body, mut lineno)) = selected else {
+    let Some((mut body, mut lineno, partial)) = selected else {
         return Action::Drop;
     };
     let options = ["opts", "options"]
@@ -584,6 +603,7 @@ fn resolve(
         source: Some((loaded.file, loaded.path)),
         lineno,
         max_depth: max_depth.map(Some),
+        partial,
     };
     // `push_include`: an include with a `leveloffset` sets it for the lines of the file, then
     // restores it.
@@ -739,13 +759,14 @@ fn tag_directive(line: &str) -> Option<(bool, &str)> {
     None
 }
 
-/// The lines of `contents` that the tags select, and the number of the first one.
+/// The lines of `contents` that the tags select, the number of the first one, and whether
+/// they may be a part of them.
 fn select_tags(
     contents: &str,
     mut tags: Vec<(String, bool)>,
     path: &str,
     warn: &mut dyn FnMut(String),
-) -> Option<(String, usize)> {
+) -> Option<(String, usize, bool)> {
     let take = |tags: &mut Vec<(String, bool)>, name: &str| {
         tags.iter()
             .position(|(n, _)| n == name)
@@ -848,7 +869,8 @@ fn select_tags(
             missing.join(", ")
         ));
     }
-    first.map(|f| (out, f))
+    let whole = base && wildcard != Some(false) && tags.iter().all(|(_, selected)| !selected);
+    first.map(|f| (out, f, !whole))
 }
 
 /// `Parser.adjust_indentation!`: removes the common indentation of the lines, then indents
@@ -898,6 +920,7 @@ fn apply(text: &mut String, map: &mut SourceMap, p: &Pending, action: Action) {
             asciidoc: true,
             depth,
             max_depth: p.max_depth,
+            partial: false,
         });
     }
     for piece in pieces {
@@ -912,6 +935,7 @@ fn apply(text: &mut String, map: &mut SourceMap, p: &Pending, action: Action) {
             asciidoc: piece.asciidoc,
             depth,
             max_depth: piece.max_depth.unwrap_or(p.max_depth),
+            partial: piece.partial,
         });
     }
     let len = inserted.len();
@@ -967,7 +991,7 @@ mod tests {
     fn tag_selection() {
         let c = "pre\n// tag::a[]\nA\n// tag::b[]\nB\n// end::b[]\n// end::a[]\npost\n";
         let sel = |spec: &[&str]| {
-            select_tags(c, parse_tags(spec).unwrap(), "f", &mut |_| {}).map(|(t, _)| t)
+            select_tags(c, parse_tags(spec).unwrap(), "f", &mut |_| {}).map(|(t, ..)| t)
         };
         assert_eq!(sel(&["a"]).as_deref(), Some("A\nB\n"));
         assert_eq!(sel(&["b"]).as_deref(), Some("B\n"));

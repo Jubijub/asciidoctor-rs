@@ -866,7 +866,20 @@ impl<'p> ManPage<'p> {
                 }
                 let refid = xref
                     .as_ref()
-                    .and_then(|x| x.fragment.clone())
+                    .map(|x| match (&x.path, &x.fragment) {
+                        // another document (`refid` is then its path and the fragment)
+                        (Some(path), fragment)
+                            if !(x.src2src
+                                && (self.attr("docname") == Some(path.as_str())
+                                    || self.parse.source_map.includes(path))) =>
+                        {
+                            match fragment {
+                                Some(fragment) => format!("{path}#{fragment}"),
+                                None => path.clone(),
+                            }
+                        }
+                        (_, fragment) => fragment.clone().unwrap_or_default(),
+                    })
                     .unwrap_or_default();
                 match self.refs.get(&refid) {
                     Some(info) => {

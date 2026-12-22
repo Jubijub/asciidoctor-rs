@@ -5364,10 +5364,20 @@ impl Layout<'_> {
                 let mut s = style.clone();
                 s.color = self.color("link_font_color").or(s.color);
                 s.boxed = self.text_box("link").or(s.boxed);
+                // a document included in this one is this one
+                let this_document = xref.as_ref().filter(|x| {
+                    x.src2src
+                        && x.path.as_ref().is_some_and(|path| {
+                            self.doc_attr("docname") == Some(path.as_str())
+                                || self.parse.source_map.includes(path)
+                        })
+                });
+                let fragment = this_document.map(|x| x.fragment.clone().unwrap_or_default());
+                let target = fragment.as_ref().unwrap_or(target);
                 // a cross reference to another document: its file (`path.pdf`)
-                if let Some(x) = xref
+                if this_document.is_none()
+                    && let Some(x) = xref
                     && let Some(path) = &x.path
-                    && self.doc_attr("docname") != Some(path.as_str())
                 {
                     let suffix = if x.src2src {
                         self.doc_attr("relfilesuffix")

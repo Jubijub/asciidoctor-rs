@@ -123,3 +123,38 @@ fn docbook() {
 "#
     );
 }
+
+/// A reference to a document included as a whole is one to this document
+/// (`catalog[:includes]`); not one to a document included in part.
+#[test]
+fn references_to_included_documents() {
+    let dir = std::env::temp_dir().join(format!("asciidocrs-included-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("other.adoc"),
+        "[#ch2]\n== Two\n\n// tag::a[]\ntext\n// end::a[]\n",
+    )
+    .unwrap();
+    let dir_arg = dir.to_string_lossy().into_owned();
+    for (selection, backend, expected) in [
+        ("", "html5", "<a href=\"#ch2\">Two</a>"),
+        ("tags=**", "html5", "<a href=\"#ch2\">Two</a>"),
+        (
+            "tag=a",
+            "html5",
+            "<a href=\"other.html#ch2\">other.html</a>",
+        ),
+        (
+            "lines=1..2",
+            "html5",
+            "<a href=\"other.html#ch2\">other.html</a>",
+        ),
+        ("", "docbook5", "<xref linkend=\"ch2\"/>"),
+    ] {
+        let src = format!("= T\n\nSee <<other#ch2>>.\n\ninclude::other.adoc[{selection}]\n");
+        let out = run(&["-s", "-b", backend, "-B", &dir_arg, "-o", "-", "-"], &src);
+        let html = String::from_utf8_lossy(&out.stdout);
+        assert!(html.contains(expected), "{selection} {backend}: {html}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

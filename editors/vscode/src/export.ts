@@ -1,4 +1,4 @@
-// Exports: HTML, DocBook and PDF through the language server; PDF also with the engines of the
+// Exports: HTML, DocBook, EPUB and PDF through the language server; PDF also with the engines of the
 // Asciidoctor extension (asciidoctor-pdf, wkhtmltopdf), if the settings choose one.
 
 import { spawn } from "child_process";
@@ -10,9 +10,14 @@ import { LanguageClient } from "vscode-languageclient/node";
 
 import { conversion, expand, folderOf, setting } from "./settings";
 
-export type Format = "html" | "docbook5" | "pdf";
+export type Format = "html" | "docbook5" | "epub" | "pdf";
 
-const NAMES: Record<Format, string> = { html: "HTML", docbook5: "DocBook 5", pdf: "PDF" };
+const NAMES: Record<Format, string> = {
+  html: "HTML",
+  docbook5: "DocBook 5",
+  epub: "EPUB 3",
+  pdf: "PDF",
+};
 
 /// Where the PDF of a document goes, from the settings.
 export function pdfPath(document: vscode.Uri): string {

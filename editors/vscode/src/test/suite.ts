@@ -332,6 +332,7 @@ async function exportAll(folder: string): Promise<void> {
   const written = {
     exportHtml: ["other.html", "<!DOCTYPE html>"],
     exportDocbook: ["other.xml", "<?xml"],
+    exportEpub: ["other.epub", "PK"],
     exportPdf: [path.join("out", "other-1.pdf"), "%PDF"],
   };
   try {

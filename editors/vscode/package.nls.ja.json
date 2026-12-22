@@ -3,6 +3,7 @@
   "command.disableAntoraSupport": "このワークスペースでAntoraサポートを無効にします。",
   "command.enableAntoraSupport": "このワークスペースでAntoraサポートを有効にします。",
   "command.exportDocbook": "DocBook保存",
+  "command.exportEpub": "EPUBへエクスポート",
   "command.exportHtml": "HTMLドキュメントの保存",
   "command.exportPdf": "PDFへエクスポート",
   "command.lockedPreviewToSide": "サイドにロック状態でプレビュー",

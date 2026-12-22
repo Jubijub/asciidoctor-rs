@@ -258,7 +258,7 @@ with Asciidoctor and with asciidoctor-rs as `asciidoctor`: the two sites are ide
   per crate, fewer public internals), crate documentation and examples, user
   documentation of each tool, shell completions (bash, zsh, fish) for the command lines,
   man pages written in AsciiDoc (the `manpage` backend: done, section "Man pages"; DocBook 5
-  done, section "DocBook 5"; EPUB 3 not started), crates.io metadata, a published VS Code extension.
+  done, section "DocBook 5"; EPUB 3 done, section "EPUB 3"), crates.io metadata, a published VS Code extension.
 . The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): done
   (2026-12-22), section "The language server"; what isn't carried over is listed there.
 . A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:`: done, AD118.
@@ -322,6 +322,56 @@ clones identical, embedded and standalone; 1876 of 1889 inputs of Asciidoctor's 
 and in the header only: `{name}` in a title set by a later entry, the `separator` of a title,
 an attribute entry between the header and the first block (`:sectnums!:`) read as the
 document's, the column numbers of a first row with repeated cells (off by one in Ruby).
+
+== EPUB 3 (`crates/asciidocrs-epub`, binary `asciidocrs-epub`)
+
+The reference is asciidoctor-epub3 (`../asciidoctor-epub3`). Two parts:
+
+* `crates/asciidocrs-html/src/html5/epub3.rs` writes the XHTML documents (chapters, `nav.xhtml`,
+  `toc.xhtml`, `toc.ncx`): the HTML converter with other elements (the `ep_*` methods, one per
+  `convert_*` method of Ruby's `converter.rb`), as DocBook is. Chapters share a `State`: which
+  chapter each id is in (a cross reference needs it), the footnotes, the images, the icons.
+* `crates/asciidocrs-epub` packs them: the package document (`package.rs`, as the gepub library
+  writes it), covers, front matter, stylesheets (SCSS compiled by `grass`, so
+  `epub3-stylesdir` works), fonts (embedded, 4.5 MB), images. It is a separate command, as Ruby
+  ships a separate gem.
+
+AsciiMath becomes MathML (`mathemascii`), where Ruby needs the `asciimath` gem; LaTeX stays as
+it is written, as in Ruby. `mathemascii` mistakes characters for bytes and panics on some
+malformed formulas: `mathml` in `epub3.rs` works around both, and a test runs random formulas.
+
+Where it differs on purpose from Ruby:
+
+* nothing is lost: the blocks of an article's preamble after an `[abstract]`, a preamble that is
+  only an image or a list, the footnotes of table cells;
+* an image outside of the directory of the document (`../a.png`) is in `media/`, in the
+  publication, where Ruby gives it an address outside of it; spaces in addresses are encoded;
+  ids of the manifest have only the characters they may have;
+* named character references XML doesn't have (`&nbsp;`) are written by number; MathML is in the
+  default namespace, not with the prefix `mml:`;
+* the icons Font Awesome 4 and 6 name the same (`eye`, `clone`, `copyright`: 12 of them) are
+  shown: Ruby's lookup gives them no character;
+* a revision date without a time stays a date;
+* a chapter has the properties `scripted`, `mathml` and `remote-resources` when they apply, as
+  the EPUB specification asks, not only `svg`;
+* `source-highlighter: shiki` works (`shiki.css`); `rouge`, `coderay` and `pygments` give their
+  markup without colours, as in HTML;
+* the archive is the same each time for the same files; `:reproducible:` fixes the dates;
+* `ebook-extract` doesn't delete a directory that isn't an extracted publication, and the
+  program `ebook-validate` runs comes from the command line or `EPUBCHECK`, never from the
+  document.
+
+Status (2026-12-22): `tests/spec.rs` checks what asciidoctor-epub3's own specs expect, over its
+fixtures (the diagrams of asciidoctor-diagram and the colours of the Ruby highlighters aside).
+The 1033 documents of the clones convert; every page is well-formed XML except where a
+passthrough or a front matter page isn't, and every link leads somewhere unless there is a
+warning. Of the 1889 inputs of Asciidoctor's tests, as an article and as a book, 7 give a page
+that isn't XML: passthroughs of unclosed HTML. Not done: a comparison with the output of the Ruby
+converter, and a run of EPUBCheck (it needs Java).
+
+It found a gap in every converter: a reference to an included document (`<<chapter-b#id>>`, with
+`include::chapter-b.adoc[]`) is one to this document (`catalog[:includes]`), unless only some
+of its lines or tags are included. Fixed (`SourceMap::includes`).
 
 == PDF (`crates/asciidocrs-pdf`, binary `asciidocrs-pdf`)
 

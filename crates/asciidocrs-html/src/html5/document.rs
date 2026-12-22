@@ -327,7 +327,7 @@ MathJax.Hub.Register.StartupHook("AsciiMath Jax Ready", function () {{
 }
 
 /// A title without its tags, its spaces squeezed and stripped (`sanitize: true`).
-fn sanitize(title: &str) -> String {
+pub(super) fn sanitize(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     let mut in_tag = false;
     for c in title.chars() {
@@ -377,6 +377,12 @@ fn doctitle(html: &Html5, doc: &model::Document) -> String {
 /// trailing blanks and their attribute references substituted (`docinfosubs`: only
 /// `attributes` is applied, or none).
 pub(super) fn docinfo(html: &Html5, location: &str) -> Option<String> {
+    let suffix = html.doc_attr("outfilesuffix").unwrap_or(".html");
+    docinfo_with_suffix(html, location, suffix)
+}
+
+/// The docinfo files of a location, whose names end with `suffix`.
+pub(super) fn docinfo_with_suffix(html: &Html5, location: &str, suffix: &str) -> Option<String> {
     let attr = |name: &str| html.doc_attr(name);
     let level: u32 = attr("safe-mode-level")
         .and_then(|l| l.parse().ok())
@@ -404,7 +410,6 @@ pub(super) fn docinfo(html: &Html5, location: &str) -> Option<String> {
     } else {
         format!("-{location}")
     };
-    let suffix = attr("outfilesuffix").unwrap_or(".html");
     let file = format!("docinfo{qualifier}{suffix}");
     let dir = std::path::Path::new(attr("docdir").unwrap_or("."))
         .join(attr("docinfodir").unwrap_or_default());

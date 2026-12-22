@@ -18,6 +18,7 @@ asciidocrs-parser.workspace = true
 asciidocrs-format = { path = "../asciidocrs-format" }
 asciidocrs-lint = { path = "../asciidocrs-lint" }
 asciidocrs-html = { path = "../asciidocrs-html" }
+asciidocrs-epub = { path = "../asciidocrs-epub" }
 asciidocrs-pdf = { path = "../asciidocrs-pdf" }
 lsp-server = "0.10"
 serde_json.workspace = true

@@ -1444,7 +1444,7 @@ impl Html5<'_> {
         if let Some(x) = xref
             && let Some(path) = &x.path
         {
-            if x.src2src && self.doc_attr("docname") == Some(path.as_str()) {
+            if x.src2src && self.is_this_document(path) {
                 fragment = x.fragment.clone().unwrap_or_default();
             } else {
                 let (href, file) = self.xref_file(x, path);

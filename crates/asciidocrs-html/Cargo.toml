@@ -20,3 +20,5 @@ jiff.workspace = true
 serde_json.workspace = true
 # the embeds: oEmbed and Open Graph, fetched with allow-uri-read
 ureq = "3"
+# AsciiMath as MathML, for EPUB
+mathemascii = "0.4"

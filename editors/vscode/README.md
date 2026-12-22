@@ -9,7 +9,7 @@ lints and formats.
   the source. Locked previews stay on their document. Four styles (the editor's colours,
   Asciidoctor, Antora, GitHub), or your own stylesheets. Formulas, Mermaid and PlantUML
   diagrams are drawn without a network; the other diagrams by a Kroki server, if you turn it on.
-- **Exports** to HTML (`Cmd+Alt+S`), PDF and DocBook 5. The PDF comes from asciidoctor-rs;
+- **Exports** to HTML (`Cmd+Alt+S`), PDF, EPUB 3 and DocBook 5. The PDF comes from asciidoctor-rs;
   `asciidoctor-pdf` and `wkhtmltopdf` can be chosen instead.
 - **Diagnostics** from `asciidocrs-lint`, as you type, with quick fixes, and *Format Document*
   with `asciidocrs-format`, which checks that the document means the same afterwards. Both

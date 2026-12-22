@@ -1,0 +1,25 @@
+[package]
+name = "asciidocrs-epub"
+description = "Converts AsciiDoc to EPUB 3, following asciidoctor-epub3 (Ruby)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "asciidocrs_epub"
+
+[[bin]]
+name = "asciidocrs-epub"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+clap_complete.workspace = true
+asciidocrs-parser.workspace = true
+asciidocrs-html = { path = "../asciidocrs-html" }
+# compiles the stylesheets, which `epub3-stylesdir` replaces
+grass = { version = "0.13", default-features = false }
+jiff.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }

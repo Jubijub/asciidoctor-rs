@@ -38,7 +38,7 @@ pub struct Options {
 
 impl Options {
     /// `update_backend_attributes`: the attributes of a backend other than `html5`:
-    /// `xhtml5`, `docbook5` or `manpage` (or an alias).
+    /// `xhtml5`, `docbook5`, `epub3` or `manpage` (or an alias).
     pub fn set_backend(&mut self, backend: &str) {
         let (backend, base, filetype) = match backend {
             "xhtml5" | "xhtml" => {
@@ -48,6 +48,10 @@ impl Options {
                 return;
             }
             "docbook5" | "docbook" => ("docbook5", "docbook", "xml"),
+            "epub3" | "epub" => {
+                self.set_epub_backend();
+                return;
+            }
             "manpage" => ("manpage", "manpage", "man"),
             _ => return,
         };
@@ -76,6 +80,34 @@ impl Options {
             set("outfilesuffix@".into(), Some(".xml"));
             // `DEFAULT_PAGE_WIDTHS`
             set("pagewidth@".into(), Some("425"));
+        }
+    }
+
+    /// The attributes of the `epub3` backend, whose base is HTML in XML syntax
+    /// (`Epub3::Converter#initialize`).
+    fn set_epub_backend(&mut self) {
+        for (name, value) in [
+            ("backend-html5", None),
+            ("backend-html5-doctype-article", None),
+            ("filetype-html", None),
+            ("backend", Some("epub3")),
+            ("backend-epub3", Some("")),
+            ("backend-epub3-doctype-article@", Some("")),
+            ("basebackend", Some("html")),
+            ("basebackend-html", Some("")),
+            ("filetype", Some("epub")),
+            ("filetype-epub", Some("")),
+            ("htmlsyntax", Some("xml")),
+            ("outfilesuffix@", Some(".epub")),
+            ("ebook-format", Some("epub3")),
+            ("ebook-format-epub3", Some("")),
+            ("icons@", Some("font")),
+            ("listing-caption@", Some("Listing")),
+            // the chapters are named after the ids of their sections
+            ("sectids", Some("")),
+        ] {
+            self.attributes
+                .push((name.to_owned(), value.map(str::to_owned)));
         }
     }
 }
