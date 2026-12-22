@@ -13,9 +13,7 @@
 //! The expansion follows `PreprocessorReader#preprocess_include_directive` in the `safe`
 //! mode.
 //!
-//! NOTE: not implemented: include processor extensions, URI targets (`allow-uri-read`), the
-//! `depth` attribute of an include, `skip-front-matter`, tab expansion for `indent`, and the jail of the `safe` mode (a target
-//! outside the base directory is read as is).
+//! NOTE: not implemented: include processor extensions, and tab expansion for `indent`.
 
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -139,10 +137,29 @@ pub struct Loaded {
     pub bytes: Option<Vec<u8>>,
 }
 
+impl Loaded {
+    /// What was read at `file`, shown as `path`.
+    pub fn new(file: String, path: String, bytes: Vec<u8>) -> Self {
+        Loaded {
+            file,
+            path,
+            contents: crate::source::decode_utf16(&bytes)
+                .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned()),
+            bytes: std::str::from_utf8(&bytes).is_err().then_some(bytes),
+        }
+    }
+}
+
 /// Reads the targets of include directives.
 pub trait Loader {
     /// Loads `target`, relative to `dir` (the directory of the including file).
     fn load(&self, dir: &str, target: &str) -> Result<Loaded, LoadError>;
+
+    /// Loads a URL (only asked for with `allow-uri-read`). The parser has no HTTP client: by
+    /// default no URL is readable.
+    fn load_uri(&self, uri: &str) -> Result<Loaded, LoadError> {
+        Err(LoadError::Unreadable(uri.to_owned()))
+    }
 
     /// The file system loader this is, if it is one (nested documents load with it too).
     fn fs(&self) -> Option<&FsLoader> {
@@ -225,13 +242,7 @@ impl Loader for FsLoader {
         let shown = path
             .strip_prefix(&base)
             .map_or_else(|_| file.clone(), |p| p.to_string_lossy().into_owned());
-        Ok(Loaded {
-            file,
-            path: shown,
-            contents: crate::source::decode_utf16(&bytes)
-                .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned()),
-            bytes: std::str::from_utf8(&bytes).is_err().then_some(bytes),
-        })
+        Ok(Loaded::new(file, shown, bytes))
     }
 }
 
@@ -460,32 +471,6 @@ fn resolve(
         );
         return Action::Keep;
     }
-    if is_uriish(&target) {
-        // NOTE: reading a URI (`allow-uri-read`) is not supported; the target is unreadable.
-        if !attrs.is_set("allow-uri-read") {
-            report(
-                Severity::Warning,
-                format!(
-                    "cannot include contents of URI: {target} (allow-uri-read attribute not enabled)"
-                ),
-            );
-            let target = if target.contains(' ') {
-                format!("pass:c[{target}]")
-            } else {
-                target
-            };
-            let sep = if attrlist.is_empty() { "" } else { "," };
-            return Action::Insert(vec![Piece::generated(
-                format!("link:{target}[role=include{sep}{attrlist}]\n"),
-                p.lineno,
-            )]);
-        }
-        report(
-            Severity::Error,
-            format!("include uri not readable: {target}"),
-        );
-        return unresolved(&target);
-    }
     let dir = p
         .file
         .as_deref()
@@ -494,7 +479,36 @@ fn resolve(
             || includes.dir.clone(),
             |d| d.to_string_lossy().into_owned(),
         );
-    let loaded = match includes.loader.load(&dir, &target) {
+    // in a file read from a URL, a target is relative to it
+    let uri = if is_uriish(&target) {
+        Some(target.clone())
+    } else {
+        is_uriish(&dir).then(|| format!("{dir}/{target}"))
+    };
+    if let Some(target) = uri.as_ref().filter(|_| !attrs.is_set("allow-uri-read")) {
+        report(
+            Severity::Warning,
+            format!(
+                "cannot include contents of URI: {target} (allow-uri-read attribute not enabled)"
+            ),
+        );
+        let target = if target.contains(' ') {
+            format!("pass:c[{target}]")
+        } else {
+            target.clone()
+        };
+        let sep = if attrlist.is_empty() { "" } else { "," };
+        return Action::Insert(vec![Piece::generated(
+            format!("link:{target}[role=include{sep}{attrlist}]\n"),
+            p.lineno,
+        )]);
+    }
+    let kind = if uri.is_some() { "uri" } else { "file" };
+    let loaded = match &uri {
+        Some(uri) => includes.loader.load_uri(uri),
+        None => includes.loader.load(&dir, &target),
+    };
+    let loaded = match loaded {
         Ok(loaded) => loaded,
         Err(LoadError::NotFound(path)) => {
             return if optional {
@@ -511,7 +525,7 @@ fn resolve(
         Err(LoadError::Unreadable(path)) => {
             report(
                 Severity::Error,
-                format!("include file not readable: {path}"),
+                format!("include {kind} not readable: {path}"),
             );
             return unresolved(&target);
         }
@@ -531,9 +545,12 @@ fn resolve(
         .or_else(|| parsed.get("tags").map(|t| parse_tags(&split_delimited(t))))
         .flatten()
     {
-        select_tags(contents, tags, &loaded.path, &mut |m| {
-            report(Severity::Warning, m)
-        })
+        select_tags(
+            contents,
+            tags,
+            &format!("{kind}: {}", loaded.path),
+            &mut |m| report(Severity::Warning, m),
+        )
     } else {
         (!contents.is_empty()).then(|| (contents.to_owned(), 1, false))
     };
@@ -811,12 +828,12 @@ fn select_tags(
                         Some(idx) => {
                             stack.remove(idx);
                             warn(format!(
-                                "mismatched end tag (expected '{}' but found '{name}') at line {lineno} of include file: {path}",
+                                "mismatched end tag (expected '{}' but found '{name}') at line {lineno} of include {path}",
                                 active.as_deref().unwrap_or("")
                             ));
                         }
                         None => warn(format!(
-                            "unexpected end tag '{name}' at line {lineno} of include file: {path}"
+                            "unexpected end tag '{name}' at line {lineno} of include {path}"
                         )),
                     }
                 }
@@ -843,7 +860,7 @@ fn select_tags(
     }
     for (name, _, lineno) in &stack {
         warn(format!(
-            "detected unclosed tag '{name}' starting at line {lineno} of include file: {path}"
+            "detected unclosed tag '{name}' starting at line {lineno} of include {path}"
         ));
     }
     let missing: Vec<&str> = tags
@@ -853,7 +870,7 @@ fn select_tags(
         .collect();
     if !missing.is_empty() {
         warn(format!(
-            "tag{} '{}' not found in include file: {path}",
+            "tag{} '{}' not found in include {path}",
             if missing.len() > 1 { "s" } else { "" },
             missing.join(", ")
         ));
@@ -980,7 +997,7 @@ mod tests {
     fn tag_selection() {
         let c = "pre\n// tag::a[]\nA\n// tag::b[]\nB\n// end::b[]\n// end::a[]\npost\n";
         let sel = |spec: &[&str]| {
-            select_tags(c, parse_tags(spec).unwrap(), "f", &mut |_| {}).map(|(t, ..)| t)
+            select_tags(c, parse_tags(spec).unwrap(), "file: f", &mut |_| {}).map(|(t, ..)| t)
         };
         assert_eq!(sel(&["a"]).as_deref(), Some("A\nB\n"));
         assert_eq!(sel(&["b"]).as_deref(), Some("B\n"));

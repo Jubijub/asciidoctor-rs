@@ -464,6 +464,17 @@ mod includes {
         out
     }
 
+    /// A document can't allow itself to read URLs.
+    #[test]
+    fn urls_are_not_read() {
+        let parse = parse(":allow-uri-read:\n\ninclude::https://example.org/a.adoc[]\n");
+        assert!(
+            parse
+                .source
+                .contains("link:https://example.org/a.adoc[role=include]")
+        );
+    }
+
     #[test]
     fn included_lines_are_parsed_in_place() {
         let p = parse("= Doc\n\ninclude::a.adoc[]\n\nafter");

@@ -15,4 +15,8 @@ crate, and embedded in the binary:
   (`LICENSE-fontawesome`); brand icons are their owners' trademarks. (Embedding them was
   decided 2026-12-16: about 700 KB more in the binary.)
 
-Refresh them from the clone after `scripts/sync-upstream.sh` when they change upstream.
+`fonts/gyre/` isn't from asciidoctor-pdf: TeX Gyre Heros, Termes and Cursor (GUST, 2009, from
+https://ctan.org/pkg/tex-gyre), unchanged, under the GUST Font License (`LICENSE-gust`): free
+clones of Helvetica, Times and Courier, for the themes that name these.
+
+Refresh the others from the clone after `scripts/sync-upstream.sh` when they change upstream.

@@ -9,6 +9,7 @@
 //! ```
 
 pub mod embed;
+pub mod fetch;
 pub mod highlight;
 pub mod html5;
 pub mod manpage;
@@ -306,6 +307,22 @@ impl asciidocrs_parser::include::Loader for Resolving<'_> {
             }
             .load(".", &file.to_string_lossy()),
             None => self.fs.load(dir, target),
+        }
+    }
+
+    fn load_uri(
+        &self,
+        uri: &str,
+    ) -> Result<asciidocrs_parser::include::Loaded, asciidocrs_parser::include::LoadError> {
+        match fetch::fetch(uri) {
+            Ok(fetched) => Ok(asciidocrs_parser::include::Loaded::new(
+                uri.to_owned(),
+                uri.to_owned(),
+                fetched.bytes,
+            )),
+            Err(_) => Err(asciidocrs_parser::include::LoadError::Unreadable(
+                uri.to_owned(),
+            )),
         }
     }
 }

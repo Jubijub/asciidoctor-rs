@@ -749,11 +749,11 @@ impl Layout<'_> {
                 }
                 if let Some(image) = background {
                     page.push(Op::Image {
-                        x: layout.left + (layout.width - image.width) / 2.0,
-                        y: layout.top + (height - image.height) / 2.0,
+                        x: layout.left + (layout.width - image.width) * image.position.0,
+                        y: layout.top + (height - image.height) * image.position.1,
                         w: image.width,
                         h: image.height,
-                        data: Rc::new(image.data.clone()),
+                        data: image.data.clone(),
                     });
                 }
             }
@@ -800,16 +800,6 @@ impl Layout<'_> {
                 let mut drawn = false;
                 if let Some((path, attrlist)) = image_macro(content) {
                     let path = attributes.substitute(&path);
-                    let path = std::path::Path::new(&path);
-                    let full = if path.is_absolute() {
-                        path.to_owned()
-                    } else {
-                        self.theme
-                            .dir
-                            .clone()
-                            .unwrap_or_else(|| std::path::PathBuf::from("."))
-                            .join(path)
-                    };
                     let list = asciidocrs_parser::attrlist::AttrList::parse(&attrlist);
                     let attr = |n: &str| -> Option<&str> {
                         list.get(n).or_else(|| {
@@ -817,7 +807,7 @@ impl Layout<'_> {
                             list.positional.get(k)?.as_deref()
                         })
                     };
-                    let fitted = std::fs::read(&full).ok().and_then(|data| {
+                    let fitted = self.read_theme_image(&path).and_then(|data| {
                         self.fit_image(&data, &attr, (width, content_height))
                             .map(|size| (data, size))
                     });
@@ -839,13 +829,7 @@ impl Layout<'_> {
                                 "bottom" => content_height - h,
                                 _ => 0.0,
                             };
-                        page.push(Op::Image {
-                            x,
-                            y,
-                            w,
-                            h,
-                            data: Rc::new(data),
-                        });
+                        page.push(Op::Image { x, y, w, h, data });
                         if let Some(link) = attr("link") {
                             page.push(Op::Link {
                                 x,
@@ -923,7 +907,10 @@ impl Layout<'_> {
                 previous = true;
             }
             let ops = std::mem::take(&mut page.pages[0].ops);
-            self.pages.pages[index].ops.extend(ops);
+            // nothing is written on the pages of other PDF files
+            if self.pages.pages[index].import.is_none() {
+                self.pages.pages[index].ops.extend(ops);
+            }
         }
     }
 }

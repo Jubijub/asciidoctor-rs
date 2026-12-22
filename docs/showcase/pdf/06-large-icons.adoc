@@ -1,4 +1,4 @@
-// differs (small): a line with an enlarged icon of Foundation (fi) or Material Design (mdi) is 1 to 3 pt lower: Prawn leaves the icon font's line gap out of a first line.
+// works: enlarged icons of Foundation (fi) and Material Design (mdi), whose fonts have a line gap.
 = Large icons
 :icons: font
 

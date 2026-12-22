@@ -602,7 +602,7 @@ footnote with that id, or the id).
 
 === Not implemented yet
 
-* Includes: include processor extensions, URI targets (`allow-uri-read`), tab expansion for `indent`, the `secure` mode (where
+* Includes: include processor extensions, tab expansion for `indent`, the `secure` mode (where
   Asciidoctor turns an include into a link), and `skip-front-matter` for the document itself.
 * Inline markup: macros partly in an attribute value, inline macro
   extensions, the effects of `compat-mode` on link text and cross references.

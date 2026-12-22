@@ -1,4 +1,4 @@
-// differs (not done): a PDF file as the cover: Ruby imports its first page, here there is no cover.
+// works: a PDF file as the cover: its first page is imported.
 = A document with a cover
 :front-cover-image: image:support/cover.pdf[]
 

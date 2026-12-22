@@ -17,7 +17,7 @@ clap_complete.workspace = true
 asciidocrs-parser.workspace = true
 asciidocrs-html = { path = "../asciidocrs-html" }
 hypher = "0.1.8"
-krilla = "0.8"
+krilla = { version = "0.8", features = ["pdf"] }
 krilla-svg = "0.8.1"
 parley = { version = "0.14", default-features = false, features = ["std"] }
 saphyr = "0.0"

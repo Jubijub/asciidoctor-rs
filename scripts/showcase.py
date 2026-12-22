@@ -331,7 +331,9 @@ asciidoctor-rs does. PDF pages are cut below their content.</p>
 <h2>PDF ({len(pdfs)})</h2>{"".join(pdfs)}
 <h2>Known, not shown</h2>
 <ul>
-<li>PDF: remote images (<code>allow-uri-read</code>), orphans and widows, and PDF/A aren't done.</li>
+<li>PDF: with the base theme, a line may break elsewhere now and then: the clone of Helvetica
+has kerning pairs of its own.</li>
+<li>PDF: a table cell with an enlarged icon is about 1 pt higher in Ruby.</li>
 <li>PDF: list markers are 0.5 pt closer together in Ruby (character spacing), too little to see.</li>
 </ul>
 </main></body></html>"""

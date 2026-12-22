@@ -201,20 +201,21 @@ pub fn svg_size(
 
 /// The size in pixels of a raster image krilla can read, if it is one.
 pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
-    load_image(data).map(|image| image.size())
+    load_image(data, true).map(|image| image.size())
 }
 
-fn load_image(data: &[u8]) -> Option<krilla::image::Image> {
+/// `interpolate`: smoothed when enlarged, which PDF/A forbids.
+fn load_image(data: &[u8], interpolate: bool) -> Option<krilla::image::Image> {
     use krilla::image::Image;
     let bytes: krilla::Data = data.to_vec().into();
     if data.starts_with(b"\x89PNG") {
-        Image::from_png(bytes, true).ok()
+        Image::from_png(bytes, interpolate).ok()
     } else if data.starts_with(&[0xFF, 0xD8]) {
-        Image::from_jpeg(bytes, true).ok()
+        Image::from_jpeg(bytes, interpolate).ok()
     } else if data.starts_with(b"GIF8") {
-        Image::from_gif(bytes, true).ok()
+        Image::from_gif(bytes, interpolate).ok()
     } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        Image::from_webp(bytes, true).ok()
+        Image::from_webp(bytes, interpolate).ok()
     } else {
         None
     }
@@ -224,6 +225,69 @@ fn load_image(data: &[u8]) -> Option<krilla::image::Image> {
 #[derive(Debug, Clone, Default)]
 pub struct Page {
     pub ops: Vec<Op>,
+    /// A page of another PDF file this one is, as it is there (`import_page`).
+    pub import: Option<PdfPage>,
+}
+
+/// A page of a PDF file.
+#[derive(Debug, Clone)]
+pub struct PdfPage {
+    pub file: Rc<PdfFile>,
+    /// From 0.
+    pub index: usize,
+}
+
+/// A PDF file pages are imported from.
+pub struct PdfFile {
+    document: krilla::pdf::PdfDocument,
+    count: usize,
+    version: krilla::configure::PdfVersion,
+}
+
+impl std::fmt::Debug for PdfFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PdfFile({} pages)", self.count)
+    }
+}
+
+impl PdfFile {
+    pub fn new(data: Vec<u8>) -> Option<PdfFile> {
+        use krilla::configure::PdfVersion;
+        let pdf = krilla::pdf::Pdf::new(data).ok()?;
+        let count = pdf.pages().len();
+        // the PDF made can't be of an older version
+        let version = match format!("{:?}", pdf.version()).as_str() {
+            "Pdf20" => PdfVersion::Pdf20,
+            _ => PdfVersion::Pdf17,
+        };
+        Some(PdfFile {
+            document: krilla::pdf::PdfDocument::new(std::sync::Arc::new(pdf)),
+            count,
+            version,
+        })
+    }
+
+    /// How many pages it has.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+}
+
+/// Whether data is a PDF file.
+pub fn is_pdf(data: &[u8]) -> bool {
+    data[..data.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+}
+
+/// How the PDF is written, but its pages.
+#[derive(Default)]
+pub struct Output {
+    pub metadata: krilla::metadata::Metadata,
+    /// The version asked for (`pdf-version`).
+    pub version: Option<krilla::configure::PdfVersion>,
+    /// The PDF/A level it must conform to (`optimize`).
+    pub archival: Option<krilla::configure::Archival>,
 }
 
 /// The pages of a document.
@@ -370,20 +434,42 @@ impl Pages {
     /// laid out with, by the id of its blob.
     pub fn render(
         &self,
-        title: Option<&str>,
+        output: Output,
         dests: &HashMap<String, (usize, f32)>,
         outline: Option<krilla::outline::Outline>,
         font_data: &HashMap<u64, std::sync::Arc<Vec<u8>>>,
     ) -> Result<Vec<u8>, String> {
-        let mut document = Document::new();
-        if let Some(title) = title {
-            document.set_metadata(krilla::metadata::Metadata::new().title(title.to_owned()));
+        use krilla::configure::ConfigurationBuilder;
+        let mut configuration = ConfigurationBuilder::new();
+        if let Some(archival) = output.archival {
+            configuration = configuration.with_archival_validator(archival);
         }
+        let imported = self
+            .pages
+            .iter()
+            .filter_map(|p| p.import.as_ref().map(|i| i.file.version))
+            .max();
+        if let Some(version) = output.version.max(imported) {
+            configuration = configuration.with_version(version);
+        }
+        let settings = krilla::SerializeSettings {
+            configuration: configuration.finish().map_err(|e| {
+                format!("the PDF version and the PDF/A level don't go together: {e:?}")
+            })?,
+            ..Default::default()
+        };
+        let archival = output.archival.is_some();
+        let mut document = Document::new_with(settings);
+        document.set_metadata(output.metadata);
         if let Some(outline) = outline {
             document.set_outline(outline);
         }
         let mut fonts: HashMap<(u64, u32), Font> = HashMap::new();
         for page in &self.pages {
+            if let Some(import) = &page.import {
+                document.embed_pdf_pages(&import.file.document, &[import.index]);
+                continue;
+            }
             let settings =
                 PageSettings::from_wh(self.width, self.height).ok_or("invalid page size")?;
             let mut pdf_page = document.start_page_with(settings);
@@ -534,9 +620,10 @@ impl Pages {
                             surface.pop();
                         }
                         Op::Image { x, y, w, h, data } => {
-                            let (Some(image), Some(size)) =
-                                (load_image(data), krilla::geom::Size::from_wh(*w, *h))
-                            else {
+                            let (Some(image), Some(size)) = (
+                                load_image(data, !archival),
+                                krilla::geom::Size::from_wh(*w, *h),
+                            ) else {
                                 continue;
                             };
                             surface
@@ -571,7 +658,7 @@ impl Pages {
             }
             pdf_page.finish();
         }
-        document.finish().map_err(|e| format!("{e:?}"))
+        document.finish().map_err(describe)
     }
 }
 
@@ -581,4 +668,33 @@ fn fill(color: Rgb) -> Fill {
         opacity: NormalizedF32::ONE,
         rule: Default::default(),
     }
+}
+
+/// An error of krilla's, in words.
+fn describe(error: krilla::error::KrillaError) -> String {
+    use krilla::configure::ValidationError as E;
+    use krilla::error::KrillaError;
+    let KrillaError::Validation(errors) = error else {
+        return format!("{error:?}");
+    };
+    let mut messages: Vec<String> = Vec::new();
+    for (error, _) in errors {
+        let message = match error {
+            E::ContainsNotDefGlyph(_, _, text) => {
+                format!("no font has a glyph for {text:?}")
+            }
+            E::EmbeddedPDF(_) => "it has pages imported from a PDF file".to_owned(),
+            E::Transparency(_) => {
+                "it has transparency (an image or an SVG), which PDF/A-1 forbids".to_owned()
+            }
+            E::RestrictedLicense(_) => "the licence of a font doesn't allow embedding".to_owned(),
+            E::ContainsPostScript(_) => "an SVG has a repeated or a conic gradient".to_owned(),
+            E::TooHighQNestingLevel => "an SVG is nested too deeply".to_owned(),
+            other => format!("{other:?}"),
+        };
+        if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    format!("the document can't be PDF/A: {}", messages.join("; "))
 }

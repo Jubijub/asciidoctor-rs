@@ -710,12 +710,16 @@ fn lay_out_once(
     base: &Base,
     width: f32,
 ) -> Laid {
-    let family_stack = |family: &str, fonts: &Fonts| -> Vec<String> {
-        let mut stack = vec![fonts.family(family)];
-        stack.extend(fonts.fallbacks.iter().cloned());
-        stack
-    };
-    let stack = family_stack(&base.family, fonts);
+    let stack = fonts.stack(&base.family);
+    // (the stacks of the spans: `fonts` is borrowed by the builder)
+    let stacks: Vec<Vec<String>> = rich
+        .spans
+        .iter()
+        .map(|(_, style)| {
+            let family = style.family.as_deref();
+            family.map_or_else(Vec::new, |family| fonts.stack(family))
+        })
+        .collect();
     let text = rich.text.as_str();
     let mut builder = lcx.ranged_builder(&mut fonts.cx, text, 1.0, false);
     builder.set_line_break_override(Some(PRAWN_LINE_BREAKS));
@@ -748,12 +752,13 @@ fn lay_out_once(
     } else {
         FontStyle::Normal
     }));
-    for (range, style) in &rich.spans {
+    for ((range, style), span_stack) in rich.spans.iter().zip(&stacks) {
         let range = range.clone();
-        if let Some(family) = &style.family {
-            let names: Vec<FontFamilyName> = std::iter::once(family.clone())
-                .chain(stack.iter().cloned())
-                .map(|f| FontFamilyName::Named(f.into()))
+        if style.family.is_some() {
+            let names: Vec<FontFamilyName> = span_stack
+                .iter()
+                .chain(&stack)
+                .map(|f| FontFamilyName::Named(f.clone().into()))
                 .collect();
             builder.push(
                 StyleProperty::FontFamily(FontFamily::List(names.into())),
@@ -1010,6 +1015,16 @@ fn lay_out_once(
         if runs.is_empty() {
             // an empty line: the base font's metrics
             (ascent, height, gap) = base_metrics(fonts, lcx);
+        }
+        // above the first line, Prawn has the line gap of the text's own font
+        // (`calc_line_metrics`), whatever the font that makes the line's height (an icon's)
+        if lines.is_empty() && gap > 0.0 && !rich.spans.is_empty() {
+            let (_, _, own) = base_metrics(fonts, lcx);
+            if own != gap {
+                let descent = runs.iter().map(|r| r.descent).fold(0.0, f32::max);
+                gap = own;
+                height = ascent + descent + gap;
+            }
         }
         let _ = top;
         lines.push(Line {

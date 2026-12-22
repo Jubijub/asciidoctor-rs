@@ -218,6 +218,7 @@ impl Attributes {
             attrs.values.insert(name.to_owned(), value.to_owned());
             attrs.locked.insert(name.to_owned());
         }
+        attrs.locked.insert("allow-uri-read".to_owned());
         attrs
     }
 

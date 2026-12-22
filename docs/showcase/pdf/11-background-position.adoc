@@ -1,4 +1,4 @@
-// differs (not done): the `position` of a background image: it is centred.
+// works: the `position` of a background image.
 = A background image
 :page-background-image: image:support/mark.svg[fit=none,position=top right]
 

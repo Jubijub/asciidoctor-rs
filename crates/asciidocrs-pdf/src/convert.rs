@@ -21,6 +21,7 @@ use asciidocrs_html::html5::xrefstyle::Numbering;
 
 mod covers;
 mod index;
+mod output;
 mod running;
 
 /// How to convert a document to PDF.
@@ -125,6 +126,9 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         embeds: None,
         index: Vec::new(),
         has_front_cover: false,
+        pdf_files: Default::default(),
+        remote: Default::default(),
+        following: None,
         prepress: false,
         margins: [margin, margin],
         block_pages: Default::default(),
@@ -152,9 +156,10 @@ pub fn convert(src: &str, options: &Options) -> Result<Vec<u8>, String> {
         .map(|h| model::plain_text(&h.title))
         .filter(|t| !t.is_empty());
     let outline = layout.outline();
+    let output = layout.output(title)?;
     layout
         .pages
-        .render(title.as_deref(), &layout.dests, outline, &layout.fonts.data)
+        .render(output, &layout.dests, outline, &layout.fonts.data)
 }
 
 struct Layout<'a> {
@@ -243,6 +248,12 @@ struct Layout<'a> {
     index: Vec<index::Occurrence>,
     /// Whether the document starts with a front cover.
     has_front_cover: bool,
+    /// The PDF files pages are imported from, by the address of their data.
+    pdf_files: std::collections::HashMap<usize, OpenedPdf>,
+    /// The remote images read (`allow-uri-read`), by URL; `None` for one that can't be.
+    remote: std::cell::RefCell<std::collections::HashMap<String, Option<Rc<Vec<u8>>>>>,
+    /// The block after a discrete heading, to keep them together.
+    following: Option<Box<Block>>,
     /// `media=prepress`: recto and verso pages have their own margins (`page_margin_inner`,
     /// `page_margin_outer`), and a book's chapters start on a recto page.
     prepress: bool,
@@ -359,6 +370,9 @@ struct BoxPaint {
     /// A rule down the box's left side (a quote's), its colour and width.
     left_rule: Option<(Rgb, f32)>,
     radius: f32,
+    /// The widths of the border's sides (top, right, bottom, left), when the theme gives them
+    /// each (`<category>_border_width: [0, 0, 0, 5]`): rules, and square corners.
+    sides: Option<[f32; 4]>,
     /// The style of the border (`<category>_border_style`).
     style: LineStyle,
     /// Where the box breaks across pages, the dashed line over its edge that marks the
@@ -430,6 +444,22 @@ pub(crate) fn rule(
             line(x1 - width, y1, x2 - width, y2, width),
             line(x1 + width, y1, x2 + width, y2, width),
         ]
+    }
+}
+
+/// A block, or a section with its first block only: what comes first, to lay out.
+fn first_of(block: &Block) -> Block {
+    match &block.content {
+        Content::Blocks(blocks) if block.name == "section" => Block {
+            name: block.name.clone(),
+            level: block.level,
+            title: block.title.clone(),
+            metadata: block.metadata.clone(),
+            location: block.location,
+            content: Content::Blocks(blocks.first().map(first_of).into_iter().collect()),
+            ..Default::default()
+        },
+        _ => block.clone(),
     }
 }
 
@@ -506,6 +536,9 @@ impl CellBody {
         }
     }
 }
+
+/// The bytes of a PDF file, and the file they are, if they can be read as one.
+type OpenedPdf = (Rc<Vec<u8>>, Option<Rc<crate::page::PdfFile>>);
 
 /// Where the marker of a list item goes.
 #[derive(Clone, Copy)]
@@ -738,7 +771,18 @@ impl Layout<'_> {
     fn draw_text_above(&mut self, laid: &Laid, x: f32, gutter: f32) {
         let last = laid.lines.len().saturating_sub(1);
         let mut x = x;
+        // ours: `base_orphans` and `base_widows`, the least lines of a text at the bottom of a
+        // page and at the top of the next one (asciidoctor-pdf has no such thing)
+        let orphans = self.num("base_orphans").map_or(1, |n| n as usize);
+        let widows = self.num("base_widows").map_or(1, |n| n as usize);
+        let mut break_at = self.page_break(laid, 0, gutter, orphans, widows);
         for k in 0..laid.lines.len() {
+            if break_at == Some(k) {
+                let column = self.x;
+                self.new_page();
+                x += self.x - column;
+                break_at = self.page_break(laid, k, gutter, orphans, widows);
+            }
             let (h, fit) = (laid.lines[k].height, laid.lines[k].fit);
             // the next column of a column flow is further right
             let column = self.x;
@@ -749,11 +793,60 @@ impl Layout<'_> {
         }
     }
 
+    /// The line to start the next page with so that a text, from line `from` at the cursor, has
+    /// at least `orphans` lines on this page and `widows` on the next, where it wouldn't
+    /// otherwise.
+    fn page_break(
+        &self,
+        laid: &Laid,
+        from: usize,
+        gutter: f32,
+        orphans: usize,
+        widows: usize,
+    ) -> Option<usize> {
+        let count = laid.lines.len();
+        if (orphans <= 1 && widows <= 1) || count - from < 2 {
+            return None;
+        }
+        let mut y = self.y;
+        let next = (from..count).find(|&k| {
+            let line = &laid.lines[k];
+            let below = if k + 1 == count { gutter } else { 0.0 };
+            let over = y + line.fit + below > self.bottom();
+            y += line.height;
+            over
+        })?;
+        let wanted = next.min(count.saturating_sub(widows)).max(from);
+        let start = if wanted - from < orphans {
+            from
+        } else {
+            wanted
+        };
+        // nothing to gain when the text is at the top of a page already
+        if start == next || (start == from && self.at_page_top()) {
+            return None;
+        }
+        Some(start)
+    }
+
     /// Lays out and draws text in the current column, with an indent on the left.
     fn text(&mut self, rich: &Rich, base: &Base, indent: f32) {
         let laid = self.lay_out_here(rich, base, self.width - indent);
         let x = self.x + indent;
         self.draw_text(&laid, x);
+    }
+
+    /// The width of a category's border (`<category>_border_width`); of its widest side when
+    /// each has its own.
+    fn border_width(&self, category: &str) -> Option<f32> {
+        match self.theme.get(&format!("{category}_border_width"))? {
+            sides @ Value::Array(_) => Some(
+                expand_box(Some(sides), [0.0; 4])
+                    .into_iter()
+                    .fold(0.0, f32::max),
+            ),
+            _ => self.num(&format!("{category}_border_width")),
+        }
     }
 
     fn begin_box(&self) -> BoxStart {
@@ -775,9 +868,17 @@ impl Layout<'_> {
         fill: Option<Rgb>,
         border: Option<(Rgb, f32)>,
     ) -> BoxPaint {
-        let radius = self
-            .num(&format!("{category}_border_radius"))
-            .unwrap_or(0.0);
+        let sides = self
+            .theme
+            .get(&format!("{category}_border_width"))
+            .filter(|w| border.is_some() && matches!(w, Value::Array(_)))
+            .map(|w| expand_box(Some(w), [0.0; 4]));
+        let radius = match sides {
+            Some(_) => 0.0,
+            None => self
+                .num(&format!("{category}_border_radius"))
+                .unwrap_or(0.0),
+        };
         let page_bg = self
             .color("page_background_color")
             .unwrap_or([255, 255, 255]);
@@ -793,7 +894,12 @@ impl Layout<'_> {
                 } else {
                     (page_bg, 0.0)
                 };
-                Some((gap, width, shift, radius + width))
+                Some((
+                    gap,
+                    width,
+                    shift,
+                    if sides.is_some() { 0.0 } else { radius + width },
+                ))
             }
         };
         BoxPaint {
@@ -801,6 +907,7 @@ impl Layout<'_> {
             stroke: border,
             left_rule: None,
             radius,
+            sides,
             style: LineStyle::from_name(self.str(&format!("{category}_border_style"))),
             gap,
         }
@@ -813,6 +920,7 @@ impl Layout<'_> {
             stroke,
             left_rule,
             radius,
+            sides,
             style,
             gap,
         } = paint;
@@ -829,6 +937,35 @@ impl Layout<'_> {
             }
             let mut ops = Vec::new();
             match stroke {
+                // `fill_and_stroke_bounds` with an array: a rule along each side, the
+                // horizontal ones from the outer edge of the left border to the inner edge of
+                // the right one, the vertical ones over the whole height
+                Some((color, _)) if let Some([t, r, b, l]) = sides => {
+                    if fill.is_some() {
+                        ops.push(Op::Rect {
+                            x,
+                            y: top,
+                            w,
+                            h: bottom - top,
+                            fill,
+                            stroke: None,
+                            radius: 0.0,
+                            dash: None,
+                        });
+                    }
+                    let (left, right) = (x - l / 2.0, x + w - r / 2.0);
+                    let (high, low) = (top - t / 2.0, bottom + b / 2.0);
+                    for (line, width) in [
+                        ((left, top, right, top), t),
+                        ((x + w, high, x + w, low), r),
+                        ((left, bottom, right, bottom), b),
+                        ((x, high, x, low), l),
+                    ] {
+                        if width > 0.0 {
+                            ops.extend(rule(line, color, width, style));
+                        }
+                    }
+                }
                 // `fill_and_stroke_bounds`: two rectangles a third of the width each, the
                 // inner one two thirds of the width inside
                 Some((color, width)) if style == LineStyle::Double => {
@@ -1026,6 +1163,17 @@ impl Layout<'_> {
             _ => self.body(&doc.blocks, lead),
         }
         self.footnotes_section();
+        // a page started that nothing was written on
+        let last = self.pages.pages.len() - 1;
+        if last > 0
+            && self.pages.cursor == last
+            && last > self.body_start
+            && self.pages.pages[last].ops.is_empty()
+            && self.pages.pages[last].import.is_none()
+        {
+            self.pages.pages.pop();
+            self.pages.cursor = last - 1;
+        }
         self.front = self.front_matter();
         if let Some(start) = self.toc_start {
             let end = (self.pages.cursor, self.y);
@@ -1663,6 +1811,10 @@ impl Layout<'_> {
             self.next_block = k + 1 < blocks.len() || inherit && outer.0;
             self.next_name = blocks.get(k + 1).map(|b| b.name.clone());
             self.item_next = item;
+            self.following = blocks
+                .get(k + 1)
+                .filter(|_| block.name == "heading")
+                .map(|b| Box::new(b.clone()));
             // a callout list pulls up under its code (`callout_list_margin_top_after_code`)
             if block.variant.as_deref() == Some("callout")
                 && k > 0
@@ -1714,7 +1866,7 @@ impl Layout<'_> {
         // `%unbreakable` (`arrange_block` with `keep_together`): a block that fits on a page
         // starts on the next one unless it fits on this one
         if !self.measuring
-            && block.metadata.has_option("unbreakable")
+            && (block.metadata.has_option("unbreakable") || self.few_lines(block))
             && matches!(
                 block.name.as_str(),
                 "admonition"
@@ -1733,6 +1885,22 @@ impl Layout<'_> {
             && self.y + height > self.bottom()
         {
             self.new_page();
+        }
+        // `%breakable`: a table starts on the next page unless its caption and the beginning of
+        // it fit on this one
+        if block.name == "table"
+            && block.metadata.has_option("breakable")
+            && block.title.is_some()
+            && !self.at_page_top()
+        {
+            let caption = self.caption_height(block);
+            let bare = Block {
+                title: None,
+                ..block.clone()
+            };
+            if !self.starts_here(&bare, caption) {
+                self.new_page();
+            }
         }
         if !self.measuring
             && let Some(location) = block.location
@@ -2051,6 +2219,21 @@ impl Layout<'_> {
                 .unwrap_or(4.8),
         );
         self.ensure(laid.height() + after);
+        // `heading_min_height_after: auto`, or `%breakable`: with the beginning of what follows
+        if (self.str("heading_min_height_after") == Some("auto")
+            || block.metadata.has_option("breakable"))
+            && !self.at_page_top()
+        {
+            let next = match &block.content {
+                Content::Blocks(blocks) if block.name == "section" => blocks.first().map(first_of),
+                _ => self.following.take().map(|b| first_of(&b)),
+            };
+            if let Some(next) = next
+                && !self.starts_here(&next, laid.height() + margin_bottom)
+            {
+                self.new_page();
+            }
+        }
         // where the heading is: its destination, its entry in the outline and the toc
         if let Some(id) = &block.id {
             self.dests.insert(id.clone(), (self.pages.cursor, self.y));
@@ -2507,6 +2690,50 @@ impl Layout<'_> {
         out
     }
 
+    /// Whether a code block has fewer lines than `code_breakable_min_lines`, and so isn't
+    /// broken across pages.
+    fn few_lines(&self, block: &Block) -> bool {
+        if !matches!(block.name.as_str(), "listing" | "literal") {
+            return false;
+        }
+        let Some(min) = self.num("code_breakable_min_lines") else {
+            return false;
+        };
+        let Content::Inlines(inlines) = &block.content else {
+            return false;
+        };
+        ((model::plain_text(inlines).matches('\n').count() + 1) as f32) < min
+    }
+
+    /// Whether something of a block is on this page when it starts `below` the cursor
+    /// (`stop_if_first_page_empty`): it is laid out there, and what that changed is undone.
+    fn starts_here(&mut self, block: &Block, below: f32) -> bool {
+        if self.y + below > self.bottom() {
+            return false;
+        }
+        let pages = self.pages.pages.clone();
+        let (cursor, y) = (self.pages.cursor, self.y);
+        let (footnotes, sections) = (self.footnotes.len(), self.sections.len());
+        let (dests, block_pages) = (self.dests.clone(), self.block_pages.clone());
+        let float_box = self.float_box;
+        let next = (self.next_block, self.next_name.clone(), self.item_next);
+        let open_tags = self.open_tags.clone();
+        self.y += below;
+        let before = self.pages.pages[cursor].ops.len();
+        self.next_block = false;
+        self.block(block);
+        let here = self.pages.pages[cursor].ops.len() > before;
+        self.pages.pages = pages;
+        (self.pages.cursor, self.y) = (cursor, y);
+        self.footnotes.truncate(footnotes);
+        self.sections.truncate(sections);
+        (self.dests, self.block_pages) = (dests, block_pages);
+        self.float_box = float_box;
+        (self.next_block, self.next_name, self.item_next) = next;
+        self.open_tags = open_tags;
+        here
+    }
+
     /// The height of a block laid out from the top of a page, without its bottom margin
     /// (`dry_run`), if it fits on one page; what it changed is undone.
     fn measure_block(&mut self, block: &Block) -> Option<f32> {
@@ -2561,7 +2788,7 @@ impl Layout<'_> {
         };
         let rich = expand_tabs(&rich);
         let padding = expand_box(self.theme.get("code_padding"), [11.0; 4]);
-        let border_width = self.num("code_border_width").unwrap_or(0.75);
+        let border_width = self.border_width("code").unwrap_or(0.75);
         let laid = self.lay_out(
             &rich,
             &Base {
@@ -2579,7 +2806,12 @@ impl Layout<'_> {
             0.0
         };
         let caption = self.caption_height(block);
-        self.ensure(caption + padding[0] + first + gutter);
+        // no less room than `code_orphans_min_height`
+        let orphans = self
+            .num("code_orphans_min_height")
+            .filter(|_| laid.lines.len() > 1)
+            .unwrap_or(0.0);
+        self.ensure(caption + (padding[0] + first + gutter).max(orphans));
         self.block_title(block);
         let start = self.begin_box();
         self.y += padding[0];
@@ -2746,7 +2978,7 @@ impl Layout<'_> {
         } else {
             self.ensure(padding[0] + line);
         }
-        let border_width = self.num(&format!("{category}_border_width")).unwrap_or(0.5);
+        let border_width = self.border_width(category).unwrap_or(0.5);
         let start = self.begin_box();
         self.y += padding[0];
         let (x, width) = (self.x, self.width);
@@ -2882,7 +3114,7 @@ impl Layout<'_> {
                 ..self.block_paint(category, fill, None)
             }
         } else {
-            let border_width = self.num(&format!("{category}_border_width")).unwrap_or(0.0);
+            let border_width = self.border_width(category).unwrap_or(0.0);
             let border = (border_width > 0.0).then_some((border_color, border_width));
             self.block_paint(category, fill, border)
         };
@@ -2954,7 +3186,7 @@ impl Layout<'_> {
         self.width = width;
         // its background and border, if the theme gives them
         let fill = self.color("admonition_background_color");
-        let border_width = self.num("admonition_border_width").unwrap_or(0.0);
+        let border_width = self.border_width("admonition").unwrap_or(0.0);
         let border = (border_width > 0.0).then(|| {
             let color = self
                 .color("admonition_border_color")
@@ -3135,7 +3367,7 @@ impl Layout<'_> {
             .read_image(&target, Some(&self.icons_dir()))
             .and_then(|data| {
                 let (w, h) = size(&data)?;
-                (w > 0.0).then(|| (Rc::new(data), h / w))
+                (w > 0.0).then_some((data, h / w))
             });
         if found.is_none() {
             let what = match own {
@@ -3411,9 +3643,49 @@ impl Layout<'_> {
         }
     }
 
+    /// `image::file.pdf[page=2]`, `[pages=1;3..5]`: the pages of a PDF file, in place of the
+    /// block, each a page of its own (`import_page`); the first takes the current page if there
+    /// is nothing on it.
+    fn pdf_pages(&mut self, block: &Block, data: &Rc<Vec<u8>>) {
+        let number = |n: &str| usize::try_from(asciidocrs_html::html5::ruby_to_i(n)).unwrap_or(0);
+        let numbers: Vec<usize> = match block.metadata.attr("pages") {
+            Some(pages) => pages
+                .split(if pages.contains(',') { ',' } else { ';' })
+                .flat_map(|entry| match entry.split_once("..") {
+                    Some((from, to)) => number(from).max(1)..=number(to).max(1),
+                    None => number(entry)..=number(entry),
+                })
+                .collect(),
+            None => vec![block.metadata.attr("page").map_or(1, number).max(1)],
+        };
+        let mut first = true;
+        for number in numbers {
+            if !self.pages.current().ops.is_empty() || self.pages.current().import.is_some() {
+                self.new_page();
+            }
+            if !self.import_page(data, number) {
+                eprintln!(
+                    "asciidocrs-pdf: WARNING: {}: no page {number}, or it can't be read",
+                    block.target.as_deref().unwrap_or_default()
+                );
+                continue;
+            }
+            if std::mem::take(&mut first)
+                && let Some(id) = &block.id
+            {
+                self.dests.insert(id.clone(), (self.pages.cursor, 0.0));
+            }
+            self.new_page();
+        }
+    }
+
     fn image(&mut self, block: &Block) {
         let target = block.target.as_deref().unwrap_or_default();
         let data = self.read_image(target, block.metadata.attr("imagesdir"));
+        if let Some(data) = data.as_ref().filter(|d| crate::page::is_pdf(d)) {
+            self.pdf_pages(block, data);
+            return;
+        }
         let size = data
             .as_ref()
             .and_then(|d| self.image_size(block, d, self.width));
@@ -3492,7 +3764,7 @@ impl Layout<'_> {
             y: self.y,
             w: width,
             h: height,
-            data: Rc::new(data),
+            data,
         });
         if let Some(link) = block.metadata.attr("link") {
             self.pages.push(Op::Link {
@@ -3760,25 +4032,67 @@ impl Layout<'_> {
         value.parse::<f32>().ok()
     }
 
-    /// The bytes of a local image: the target in `imagesdir`, from the document's directory.
-    fn read_image(&self, target: &str, imagesdir: Option<&str>) -> Option<Vec<u8>> {
+    /// The bytes of an image (`resolve_image_path`): a data URI's, a file's (the target in
+    /// `imagesdir`, from the document's directory, which it can't leave from the `safe` mode
+    /// on), or with `allow-uri-read` those at a URL.
+    fn read_image(&self, target: &str, imagesdir: Option<&str>) -> Option<Rc<Vec<u8>>> {
         // a data URI: its base64 data (`Base64Encoded`)
         if let Some(rest) = target.strip_prefix("data:") {
             let (_, data) = rest.split_once(";base64,")?;
-            return base64_decode(data);
+            return base64_decode(data).map(Rc::new);
         }
+        let dir = imagesdir.or(self.doc_attr("imagesdir")).unwrap_or_default();
         if target.contains("://") {
-            return None;
+            return self.read_remote(target);
         }
-        let docdir = std::path::PathBuf::from(self.doc_attr("docdir").unwrap_or("."));
-        let path = std::path::Path::new(target);
-        let path = if path.is_absolute() {
-            path.to_owned()
+        if dir.contains("://") && !target.starts_with('/') {
+            return self.read_remote(&format!("{}/{target}", dir.trim_end_matches('/')));
+        }
+        let jail = self
+            .doc_attr("safe-mode-level")
+            .and_then(|level| level.parse::<u32>().ok())
+            .is_some_and(|level| level > 0);
+        let base = self.doc_attr("docdir").unwrap_or(".");
+        let base = std::path::absolute(base).ok()?;
+        let path = asciidocrs_html::html5::system_path(target, dir, &base.to_string_lossy(), jail);
+        std::fs::read(path).ok().map(Rc::new)
+    }
+
+    /// An image of the theme: a path from its directory, or a URL.
+    fn read_theme_image(&self, path: &str) -> Option<Rc<Vec<u8>>> {
+        if path.contains("://") {
+            return self.read_remote(path);
+        }
+        let dir = self.theme.dir.clone().unwrap_or_else(|| ".".into());
+        std::fs::read(dir.join(path)).ok().map(Rc::new)
+    }
+
+    /// The bytes at a URL, read once, with `allow-uri-read`; a warning when they can't be.
+    fn read_remote(&self, url: &str) -> Option<Rc<Vec<u8>>> {
+        if let Some(read) = self.remote.borrow().get(url) {
+            return read.clone();
+        }
+        let read = if self.doc_attr("allow-uri-read").is_none() {
+            eprintln!(
+                "asciidocrs-pdf: WARNING: cannot embed remote image: {url} (allow-uri-read \
+                 attribute not enabled)"
+            );
+            None
         } else {
-            let dir = imagesdir.or(self.doc_attr("imagesdir")).unwrap_or_default();
-            docdir.join(dir).join(target)
+            match asciidocrs_html::fetch::fetch(url) {
+                Ok(fetched) => Some(Rc::new(fetched.bytes)),
+                Err(e) => {
+                    eprintln!(
+                        "asciidocrs-pdf: WARNING: could not retrieve remote image: {url}; {e}"
+                    );
+                    None
+                }
+            }
         };
-        std::fs::read(path).ok()
+        self.remote
+            .borrow_mut()
+            .insert(url.to_owned(), read.clone());
+        read
     }
 
     // -------------------------------------------------------------------------------------
@@ -4198,7 +4512,7 @@ impl Layout<'_> {
             .first()
             .map_or(0.0, |l| l.runs.iter().map(|r| r.width).sum::<f32>());
         let image = text::InlineImage {
-            data: Rc::new(data),
+            data,
             width,
             height,
             tall,

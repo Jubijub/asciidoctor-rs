@@ -2,8 +2,11 @@
 //! family names, from the fonts embedded in the binary (`GEM_FONTS_DIR/...`) or from files.
 //!
 //! The PDF base fonts a theme may name without a catalog (`Helvetica`, `Times-Roman`,
-//! `Courier`) have no font file here: they are mapped to the embedded Noto Sans, Noto Serif and
-//! M+ 1mn.
+//! `Courier`) aren't free fonts, and Prawn leaves them to the PDF reader: here, their free
+//! clones of the same widths (TeX Gyre Heros, Termes and Cursor) are embedded, laid out with the
+//! metrics Prawn has for the originals. For the characters these don't have (Greek, Cyrillic),
+//! which Asciidoctor PDF can't show with the base fonts, Noto Sans, Noto Serif and M+ 1mn
+//! stand in.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -76,11 +79,61 @@ const EMBEDDED: &[(&str, &[u8])] = &[
     ),
 ];
 
-/// The PDF base fonts, and the embedded fonts that stand for them.
-const BASE_FONTS: [(&str, &str); 3] = [
-    ("Helvetica", "notosans"),
-    ("Times-Roman", "notoserif"),
-    ("Courier", "mplus1mn"),
+/// A PDF base font: its name, the clone that is embedded for it, the embedded fonts that stand
+/// in for the characters it doesn't have, and the metrics of the original.
+struct BaseFont {
+    name: &'static str,
+    /// Its files (regular, bold, italic, bold italic).
+    files: [&'static [u8]; 4],
+    /// The family the other fonts are registered under, and what their files are called.
+    stand_in: (&'static str, &'static str),
+    ascender: i16,
+    descender: i16,
+    /// The height of the font's box (`FontBBox`) in each style, which makes the line height.
+    heights: [i16; 4],
+}
+
+macro_rules! gyre {
+    ($name:literal) => {
+        [
+            include_bytes!(concat!("../data/fonts/gyre/texgyre", $name, "-regular.otf")),
+            include_bytes!(concat!("../data/fonts/gyre/texgyre", $name, "-bold.otf")),
+            include_bytes!(concat!("../data/fonts/gyre/texgyre", $name, "-italic.otf")),
+            include_bytes!(concat!(
+                "../data/fonts/gyre/texgyre",
+                $name,
+                "-bolditalic.otf"
+            )),
+        ]
+    };
+}
+
+/// The PDF base fonts; the metrics are those of the AFM files of Prawn (`data/fonts`).
+const BASE_FONTS: [BaseFont; 3] = [
+    BaseFont {
+        name: "Helvetica",
+        files: gyre!("heros"),
+        stand_in: ("Helvetica (Noto Sans)", "notosans"),
+        ascender: 718,
+        descender: -207,
+        heights: [931 + 225, 962 + 228, 931 + 225, 962 + 228],
+    },
+    BaseFont {
+        name: "Times-Roman",
+        files: gyre!("termes"),
+        stand_in: ("Times-Roman (Noto Serif)", "notoserif"),
+        ascender: 683,
+        descender: -217,
+        heights: [898 + 218, 935 + 218, 883 + 217, 921 + 218],
+    },
+    BaseFont {
+        name: "Courier",
+        files: gyre!("cursor"),
+        stand_in: ("Courier (M+ 1mn)", "mplus1mn"),
+        ascender: 629,
+        descender: -157,
+        heights: [805 + 250, 801 + 250, 805 + 250, 801 + 250],
+    },
 ];
 
 const STYLES: [&str; 4] = ["normal", "bold", "italic", "bold_italic"];
@@ -244,6 +297,27 @@ fn prawn_metrics(data: &[u8]) -> Option<Vec<u8>> {
     (font != data).then_some(font)
 }
 
+/// A copy of a font of 1000 units per em with another ascender, descender and line gap.
+fn with_metrics(data: &[u8], metrics: [i16; 3]) -> Option<Vec<u8>> {
+    let mut font = data.to_vec();
+    let tables = u16::from_be_bytes(data.get(4..6)?.try_into().ok()?) as usize;
+    for k in 0..tables {
+        let record = data.get(12 + 16 * k..28 + 16 * k)?;
+        let first = match &record[..4] {
+            b"hhea" => 4,
+            b"OS/2" => 68,
+            _ => continue,
+        };
+        let table = u32::from_be_bytes(record[8..12].try_into().ok()?) as usize;
+        for (k, value) in metrics.iter().enumerate() {
+            let at = table + first + 2 * k;
+            font.get_mut(at..at + 2)?
+                .copy_from_slice(&value.to_be_bytes());
+        }
+    }
+    Some(font)
+}
+
 /// The metrics of a TrueType or OpenType font from its tables.
 fn read_metrics(data: &[u8]) -> Option<Metrics> {
     let u16_at =
@@ -310,13 +384,19 @@ impl Fonts {
                 }
             }
         }
-        for (base, file) in BASE_FONTS {
-            if !fonts.families.iter().any(|f| f == base) {
-                for (style, suffix) in STYLES.into_iter().zip(SUFFIXES) {
-                    let name = format!("{file}-{suffix}-subset.ttf");
-                    if let Some((_, bytes)) = EMBEDDED.iter().find(|(n, _)| *n == name) {
-                        fonts.register(base, style, bytes.to_vec());
-                    }
+        for base in &BASE_FONTS {
+            if fonts.families.iter().any(|f| f == base.name) {
+                continue;
+            }
+            let (stand_in, file) = base.stand_in;
+            for (k, style) in STYLES.into_iter().enumerate() {
+                let height = base.ascender - base.descender;
+                let metrics = [base.ascender, base.descender, base.heights[k] - height];
+                let laid = with_metrics(base.files[k], metrics);
+                fonts.register_as(base.name, style, base.files[k].to_vec(), laid);
+                let name = format!("{file}-{}-subset.ttf", SUFFIXES[k]);
+                if let Some((_, bytes)) = EMBEDDED.iter().find(|(n, _)| *n == name) {
+                    fonts.register(stand_in, style, bytes.to_vec());
                 }
             }
         }
@@ -334,8 +414,14 @@ impl Fonts {
     }
 
     fn register(&mut self, family: &str, style: &str, bytes: Vec<u8>) {
+        let laid = prawn_metrics(&bytes);
+        self.register_as(family, style, bytes, laid);
+    }
+
+    /// Registers a font, and the copy of it to lay out with, if not itself.
+    fn register_as(&mut self, family: &str, style: &str, bytes: Vec<u8>, laid: Option<Vec<u8>>) {
         let bytes = Arc::new(bytes);
-        let blob = match prawn_metrics(&bytes) {
+        let blob = match laid {
             Some(metrics) => Blob::new(Arc::new(metrics)),
             None => Blob::new(bytes.clone()),
         };
@@ -388,6 +474,21 @@ impl Fonts {
                 line_gap: 0.0,
             })
         })
+    }
+
+    /// The families to look for the characters of a text in: that of `name`, the fallbacks of
+    /// the theme, and for a base font the font that stands in for it.
+    pub fn stack(&self, name: &str) -> Vec<String> {
+        let family = self.family(name);
+        let stand_in = BASE_FONTS
+            .iter()
+            .find(|b| b.name == family)
+            .map(|b| b.stand_in.0)
+            .filter(|s| self.families.iter().any(|f| f == s));
+        std::iter::once(family)
+            .chain(self.fallbacks.iter().cloned())
+            .chain(stand_in.map(str::to_owned))
+            .collect()
     }
 
     /// A family to use for `name`: itself if registered, else the base font standing for it.

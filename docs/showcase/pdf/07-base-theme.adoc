@@ -1,8 +1,8 @@
-// differs: the base theme, whose fonts are those every PDF reader has (Helvetica, Courier). Noto Sans and M+ 1mn stand for them here: other widths and heights, so lines may break elsewhere.
+// works: the base theme, whose fonts are those every PDF reader has (Helvetica, Courier): free clones of the same widths (TeX Gyre) are embedded in their place.
 = The base theme
 :pdf-theme: base
 
-The base theme names the fonts every PDF reader has: Helvetica, Times and Courier. This paragraph is long enough to take several lines, and these lines need not end with the same words in both, as the letters of Noto Sans are a little wider than those of Helvetica.
+The base theme names the fonts every PDF reader has: Helvetica, Times and Courier. This paragraph is long enough to take several lines, and these lines end with the same words in both, as the letters of TeX Gyre Heros are as wide as those of Helvetica.
 
 ----
 code in Courier

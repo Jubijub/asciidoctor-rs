@@ -1,4 +1,4 @@
-// differs (not done): a theme that gives each side of a block's border its own width (`border_width: [0.5, 0, 0.5, 6]`): the first is used for all.
+// works: a theme that gives each side of a block's border its own width (`border_width: [0.5, 0, 0.5, 6]`).
 = A border by side
 :pdf-theme: support/border-sides-theme.yml
 

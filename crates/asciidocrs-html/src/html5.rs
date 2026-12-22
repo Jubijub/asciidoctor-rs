@@ -2135,13 +2135,35 @@ impl Html5<'_> {
     }
 
     /// `AbstractNode#image_uri` for a target in `dir`: below the `secure` mode and with
-    /// `data-uri`, the image read from its file as a data URI (`generate_data_uri`), unless
-    /// the target or the directory is a URL (no `allow-uri-read`); else its web path.
+    /// `data-uri`, the image read from its file as a data URI (`generate_data_uri`), or from
+    /// its URL with `allow-uri-read`; else its web path.
     fn asset_uri(&self, target: &str, dir: &str, format: Option<&str>) -> String {
         let level = self.doc_attr("safe-mode-level").map_or(1, ruby_to_i);
-        if level >= 20 || self.doc_attr("data-uri").is_none() || is_uriish(target) || is_uriish(dir)
-        {
+        if level >= 20 || self.doc_attr("data-uri").is_none() {
             return web_path(target, dir);
+        }
+        if is_uriish(target) || is_uriish(dir) {
+            let url = web_path(target, dir);
+            if self.doc_attr("allow-uri-read").is_none() || !url.starts_with("http") {
+                return url;
+            }
+            // `generate_data_uri_from_uri`
+            return match crate::fetch::fetch(&url) {
+                Ok(fetched) => {
+                    let media_type = match image_format(format, &url).as_deref() {
+                        Some("svg") => "image/svg+xml".to_owned(),
+                        Some(format) => format!("image/{format}"),
+                        None => fetched
+                            .media_type
+                            .unwrap_or_else(|| "application/octet-stream".to_owned()),
+                    };
+                    format!("data:{media_type};base64,{}", base64_encode(&fetched.bytes))
+                }
+                Err(e) => {
+                    eprintln!("WARNING: could not retrieve image data from URI: {url} ({e})");
+                    url
+                }
+            };
         }
         let mimetype = match image_format(format, target).as_deref() {
             Some("svg") => "image/svg+xml".to_owned(),
@@ -3928,7 +3950,7 @@ fn has_extname(path: &str) -> bool {
 /// `PathResolver#system_path` for `target` in `start` (relative to `base`), resolved
 /// lexically: with `jail` (the `safe` mode and above), it stays in `base`, a `..` above it
 /// dropped as Asciidoctor recovers.
-fn system_path(target: &str, start: &str, base: &str, jail: bool) -> std::path::PathBuf {
+pub fn system_path(target: &str, start: &str, base: &str, jail: bool) -> std::path::PathBuf {
     use std::path::{Component, Path, PathBuf};
     let base = Path::new(base);
     let mut resolved: Vec<std::ffi::OsString> = Vec::new();

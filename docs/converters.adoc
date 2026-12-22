@@ -727,10 +727,9 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
 * Known differences left: keep-together and orphan rules of section titles and blocks;
   in a table cell, a wrapped line that holds only a code span is as high as a line of the
   cell's font in Ruby, of the code font here (the 1 to 5 pt offsets of a few documents);
-  the text of a theme on the base theme (no `extends`: `Helvetica`) is drawn and measured with
-  Noto Sans, not Helvetica's metrics, so its lines are as wide as Ruby's only by chance;
-  the lines with an enlarged `fi` or `mdi` icon (1 to 2 pt lower: Prawn leaves the icon
-  font's line gap out of a first line); the character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
+  a table cell with an enlarged `fi` or `mdi` icon (about 1 pt less high than Ruby's); with
+  the base fonts, a line in a few pages breaks elsewhere (TeX Gyre's kerning pairs aren't
+  exactly those of Adobe's metrics files); the character spacing of -0.5 of list markers; glyphs missing from every font (asciidoctor-pdf
   draws a `.notdef` box, as here; krilla maps that glyph to one character per font and puts
   the others in `/ActualText` spans, which pdf-reader doesn't read, so the comparison leaves
   out the characters the two default text fonts don't both have).
@@ -772,9 +771,31 @@ of its lines or tags are included. Fixed (`SourceMap::includes`).
   (base64). Source blocks are highlighted with giallo under `:source-highlighter: shiki`, with the
   token colours of the highlighting theme (`shiki-theme`, whose background the box takes when
   the document names it) and the callouts after their lines.
-* Edge cases not covered: remote images (`allow-uri-read`), orphans and widows, PDF/A, per-side widths of a block's border (an array
-  `<category>_border_width`: the first is used), PDF pages as covers, the `position` of a
-  page background image.
+* The PDF base fonts (`Helvetica`, `Times-Roman`, `Courier`: the base theme's, and those of a
+  theme without `extends`) are drawn with their free clones of the same widths, TeX Gyre Heros,
+  Termes and Cursor (`data/fonts/gyre`, GUST Font License), embedded, with the line metrics of
+  Prawn's AFM files. Prawn embeds nothing: the reader brings its own fonts. The characters the
+  clones lack (Cyrillic, most of Greek), which Asciidoctor PDF can't show, are drawn with Noto
+  Sans, Noto Serif and M+ 1mn.
+* Remote images (`crates/asciidocrs-html/src/fetch.rs`) are read with `allow-uri-read`, which
+  only the command line can set, as in Asciidoctor; so are the includes of a URL and, with
+  `data-uri`, the images of HTML. Local images are kept within the base directory from the
+  `safe` mode on; Asciidoctor PDF lets absolute paths out (its issues 2677 and 2678).
+* PDF files (`krilla`'s `pdf` feature, page import): `front-cover-image` and
+  `back-cover-image`, and `image::file.pdf[page=2]` or `[pages=1;3..4]`, each page a page of
+  the document, without running content.
+* A border has a width by side (`border_width: [top, right, bottom, left]`), and a background
+  image its `position`. Unlike in Ruby, a border whose first width is 0 keeps its other sides.
+* Output (`convert/output.rs`): the metadata as Ruby's; `pdf-version` (1.4 to 2.0);
+  `optimize=PDF/A` or a level (`PDF/A-1b`, `-2b`, `-2u`, `-3b`, `-3u`, `-4`) writes a PDF/A
+  file, checked while it is written: a document that can't be one (a character no font has, for
+  example) is an error that says why. The accessible levels (`-1a`, `-2a`, `-3a`) need a tagged
+  PDF, which isn't done. The files haven't been checked with veraPDF.
+* Orphans and widows: Asciidoctor PDF has none for text. Here, a theme may set `base_orphans`
+  and `base_widows`, the fewest lines of a paragraph to leave at the bottom of a page and to
+  take to the next (default 1). `heading_min_height_after: auto`, `code_orphans_min_height`
+  and `code_breakable_min_lines`, and `%breakable` on headings and tables, are as in Ruby.
+* Edge cases not covered: tagged PDF, and PDF/X (a warning).
 
 == Formatter and linter
 
