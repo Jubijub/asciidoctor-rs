@@ -90,6 +90,9 @@ sudo pacman -S --needed nodejs npm ruby rustup
 rustup default stable
 ----
 
+Checked 2026-12-23: the six commands build with `cargo install --locked --path crates/asciidocrs-html` (and so on; `~/.cargo/bin` on the `PATH`: in fish, `fish_add_path ~/.cargo/bin`), and the HTML, the EPUB and the PDF of `docs/converters.adoc` are those of macOS, dates apart.
+The PDF has the same content, compressed to another size (the same on Linux and Windows, x86-64, than on the Mac, ARM): the files aren't the same byte for byte across processors.
+
 === macOS
 
 Install https://brew.sh[Homebrew] first, then:
