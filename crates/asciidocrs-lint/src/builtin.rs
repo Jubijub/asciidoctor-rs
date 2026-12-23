@@ -205,6 +205,7 @@ pub(crate) const MORE: &[&str] = &[
     "shiki-langs",
     "shiki-theme",
     "shiki-theme-dark",
+    "shiki-themesdir",
     "table-caption",
     "table-frame",
     "table-grid",

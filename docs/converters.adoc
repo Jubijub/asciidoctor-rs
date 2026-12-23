@@ -72,6 +72,12 @@ wraps giallo; `syntax_highlighted` in `html5.rs` is `SyntaxHighlighter#format`):
 ** `shiki-theme`: the theme (default `github-light`), a name of Shiki's themes or the path of a
    VS Code theme file (`.json`, from the document's directory); an unknown theme gives the
    default, with a warning;
+** themes are found by their names in the folder `shiki-themesdir` names, then in the user's
+   (`~/.config/asciidocrs/themes`, on macOS too; `%APPDATA%` on Windows), then among the built-in
+   ones, then by the name a file gives itself. `--list-shiki-themes` lists them. Theme files are
+   read as VS Code does (`highlight/themes.rs`): comments, trailing commas, `include`, no name,
+   default colours, invalid colours left out. Checked with the themes of VS Code and of a few
+   extensions (27): 10 failed before that;
 ** `shiki-theme-dark`: a second theme for readers who prefer a dark scheme (HTML and EPUB);
 ** `shiki-langs`: TextMate grammar files (JSON), separated by commas, for the languages that
    aren't built in, or to replace one that is;
@@ -289,14 +295,8 @@ highlighting. "Each more" is another conversion in a process already warm.
 . The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): done
   (2026-12-22), section "The language server"; what isn't carried over is listed there.
 . A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:`: done, AD118.
-. Themes of the highlighter (asked 2026-12-22, to do). Shiki's themes are built in
-  (`:shiki-theme: catppuccin-mocha`); another is a VS Code theme file (`.json`) named by its path
-  from the document. To do:
-.. a command line option that lists the themes one can use: the built-in ones and those of the
-   folder below (agreed);
-.. a folder of the user's for theme files, where `shiki-theme` finds one by its name;
-.. a short how-to in the user documentation and the help: get the JSON file of a VS Code theme
-   (from its extension or its repository), put it in the folder, name it in `shiki-theme`.
+. Themes of the highlighter (asked 2026-12-22): done (2026-12-23), section "Syntax highlighting"
+  and the user's how-to, `docs/highlighting.adoc`.
 . On the user's own documents (`arch-config.wiki`, `arch-config`, 2026-12-20): HTML the same
   as Ruby's in 16 of 18 (the 2 others are overlapping spans, where Ruby's HTML is broken);
   PDF: 15 of 18 the same text. Fixed (2026-12-20): an inline image in a section title lost

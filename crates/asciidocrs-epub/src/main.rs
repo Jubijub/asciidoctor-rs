@@ -23,9 +23,10 @@ fn safe_mode(name: &str) -> Result<asciidocrs_html::SafeMode, String> {
 /// markup and styles.
 #[derive(Parser)]
 #[command(name = "asciidocrs-epub", version, max_term_width = 100)]
+#[command(after_long_help = asciidocrs_html::highlight::themes::HOW_TO)]
 struct Cli {
     /// The files to convert (`-`: the standard input)
-    #[arg(required_unless_present = "completions")]
+    #[arg(required_unless_present_any = ["completions", "list_shiki_themes"])]
     files: Vec<String>,
     /// Write to FILE; default: the input with .epub (for the standard input, the standard
     /// output)
@@ -46,6 +47,9 @@ struct Cli {
     /// directory
     #[arg(short = 'S', long = "safe-mode", value_name = "MODE", value_parser = safe_mode)]
     safe_mode: Option<asciidocrs_html::SafeMode>,
+    /// List the themes for highlighted code (shiki-theme), built in and added
+    #[arg(long)]
+    list_shiki_themes: bool,
     /// Print the completion script of a shell
     #[arg(long, value_name = "SHELL", exclusive = true)]
     completions: Option<clap_complete::Shell>,
@@ -65,6 +69,9 @@ fn run_cli() -> ExitCode {
             &mut std::io::stdout(),
         );
         return ExitCode::SUCCESS;
+    }
+    if cli.list_shiki_themes {
+        return asciidocrs_html::print_shiki_themes(&cli.attribute);
     }
     let mut options = Options::default();
     // unsafe by default, as Asciidoctor's CLI

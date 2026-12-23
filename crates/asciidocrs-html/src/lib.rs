@@ -448,6 +448,27 @@ pub fn parse_with(
     parse_document_with_includes(src, attributes, &includes)
 }
 
+/// `--list-shiki-themes` of the commands: `attributes` are those of the command line, for
+/// `shiki-themesdir`.
+pub fn print_shiki_themes(attributes: &[String]) -> std::process::ExitCode {
+    use std::io::Write;
+    let themesdir = attributes
+        .iter()
+        .filter_map(|a| a.strip_prefix("shiki-themesdir="))
+        .next_back();
+    match highlight::themes::list(themesdir) {
+        Ok(list) => {
+            // a reader that stops early (`| head`) is no error
+            let _ = std::io::stdout().write_all(list.as_bytes());
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("asciidocrs: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 /// An attribute of the command line (`-a`): `NAME`, `NAME=VALUE`, or `NAME!` or `!NAME` to
 /// unset it, `@` at the end letting the document change it (as Asciidoctor's CLI and API
 /// take it).

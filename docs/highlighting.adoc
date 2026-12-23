@@ -1,0 +1,90 @@
+= Highlighting code
+:experimental:
+
+`asciidocrs`, `asciidocrs-pdf` and `asciidocrs-epub` highlight source blocks
+with the grammars and themes of https://shiki.style[Shiki], which are those of
+VS Code:
+
+[source,asciidoc]
+-----
+= My document
+:source-highlighter: shiki
+:shiki-theme: catppuccin-mocha
+
+[source,ruby]
+----
+puts "Hello"
+----
+-----
+
+The same from the command line: `asciidocrs -a source-highlighter=shiki -a
+shiki-theme=catppuccin-mocha doc.adoc`. In VS Code, the preview highlights code
+without being asked; choose the theme in the document, or in the
+`asciidocrs.preview.asciidoctorAttributes` setting.
+
+== Choose a theme
+
+`asciidocrs --list-shiki-themes` lists the themes you can name, and whether each
+is light or dark: the built-in ones, then yours.
+
+`shiki-theme-dark` names a second theme, for the readers who prefer a dark
+scheme (HTML and EPUB).
+
+[#add]
+== Add a theme
+
+Any color theme of VS Code works.
+
+. Install the theme in VS Code, and choose it
+(menu:Preferences[Theme > Color Theme]).
+. Run the command *Developer: Generate Color Theme From Current Settings*
+(kbd:[Cmd+Shift+P] or kbd:[Ctrl+Shift+P]). It opens the whole theme as one JSON
+file.
+. Save that file as `my-theme.json` in the folder of your themes, which you may
+have to create:
++
+--
+* macOS and Linux: `~/.config/asciidocrs/themes`
+(`$XDG_CONFIG_HOME/asciidocrs/themes` if that variable is set)
+* Windows: `%APPDATA%\asciidocrs\themes`
+--
+. Check that `asciidocrs --list-shiki-themes` shows it, then name it:
+`:shiki-theme: my-theme`.
+
+You can also copy the theme's own file: a `.json` file in the `themes` folder of
+the extension, in `~/.vscode/extensions`. If it has an `include` line, copy the
+file it names too.
+
+The name is that of the file, without `.json`; upper case and spaces don't
+matter. Yours goes before a built-in theme of the same name.
+
+=== For one project
+
+A theme can stay with the documents that use it, so that everyone gets it:
+
+* `:shiki-themesdir: themes` names a folder of themes, from the directory of the
+document;
+* `:shiki-theme: themes/my-theme.json` names the file itself.
+
+=== When it doesn't work
+
+A theme that isn't found, or can't be read, gives a warning that says why, and
+the default theme (`github-light`). Themes in the older TextMate format
+(`.tmTheme`) aren't supported: generate the JSON file as above.
+
+== Languages
+
+`shiki-langs`:: Grammars of languages that aren't built in: TextMate grammar
+files (JSON), from the directory of the document, separated by commas.
+`shiki-lang-alias`:: Other names for languages: `conf=ini, jsonc5=json`.
+
+== Attributes
+
+[cols="1,3"]
+|===
+|`shiki-theme` |The theme: a name, or a `.json` file. Default: `github-light`.
+|`shiki-theme-dark` |The theme for a dark scheme.
+|`shiki-themesdir` |A folder of themes, looked into before yours.
+|`shiki-langs` |Grammar files.
+|`shiki-lang-alias` |Other names for languages.
+|===

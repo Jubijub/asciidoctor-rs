@@ -44,6 +44,15 @@ What differs:
 - `asciidoctor-pdf` has to be installed for its engine: the extension doesn't do it with
   Bundler.
 
+## Themes for code
+
+The preview and the exports highlight code with the theme `:shiki-theme:` names, in the document
+or in the `asciidocrs.preview.asciidoctorAttributes` setting:
+`{ "shiki-theme": "catppuccin-mocha" }`. Your own go in `~/.config/asciidocrs/themes`
+(`%APPDATA%\asciidocrs\themes` on Windows): run *Developer: Generate Color Theme From Current
+Settings*, save the file there as `my-theme.json`, and name it `my-theme`. More in
+[docs/highlighting.adoc](https://github.com/Jubijub/asciidoctor-rs/blob/main/docs/highlighting.adoc).
+
 ## In the browser
 
 In VS Code for the Web (vscode.dev, github.dev), the server runs as WebAssembly in the browser:

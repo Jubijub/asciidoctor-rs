@@ -13,3 +13,7 @@ See [docs/setup.adoc](docs/setup.adoc) to set up a workspace (sibling clones, to
 cargo test                 # unit, ASG and losslessness tests
 tck/run-tck.sh rs          # the AsciiDoc TCK
 ```
+
+## Using it
+
+[docs/highlighting.adoc](docs/highlighting.adoc): highlighting code, choosing a theme, adding one of VS Code.

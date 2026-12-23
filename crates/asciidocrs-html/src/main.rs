@@ -52,9 +52,10 @@ fn safe_mode(name: &str) -> Result<asciidocrs_html::SafeMode, String> {
 /// Asciidoctor's command line.
 #[derive(Parser)]
 #[command(name = "asciidocrs", version, max_term_width = 100)]
+#[command(after_long_help = asciidocrs_html::highlight::themes::HOW_TO)]
 struct Cli {
     /// The files to convert (`-`: the standard input, written to the standard output)
-    #[arg(required_unless_present = "completions")]
+    #[arg(required_unless_present_any = ["completions", "list_shiki_themes"])]
     files: Vec<String>,
     /// Output the body only, without <html>, <head>, the header and the footer
     #[arg(
@@ -115,6 +116,9 @@ struct Cli {
     /// Accepted, as Asciidoctor's: changes nothing
     #[arg(short = 't', long = "timings", hide = true)]
     _timings: bool,
+    /// List the themes for highlighted code (shiki-theme), built in and added
+    #[arg(long)]
+    list_shiki_themes: bool,
     /// Print the completion script of a shell (bash, zsh, fish, elvish, powershell)
     #[arg(long, value_name = "SHELL")]
     completions: Option<clap_complete::Shell>,
@@ -149,6 +153,9 @@ fn run_cli() -> ExitCode {
     if let Some(shell) = cli.completions {
         clap_complete::generate(shell, &mut Cli::command(), "asciidocrs", &mut io::stdout());
         return ExitCode::SUCCESS;
+    }
+    if cli.list_shiki_themes {
+        return asciidocrs_html::print_shiki_themes(&cli.attribute);
     }
     // unsafe by default, as Asciidoctor's CLI
     let mut options = Options {
