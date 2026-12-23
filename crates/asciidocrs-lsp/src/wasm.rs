@@ -58,7 +58,7 @@ fn handle(message: Message) -> Vec<Message> {
         }
         // files it looked for are there now
         (Message::Notification(n), Some(session)) if n.method == "asciidocrs/forget" => {
-            session.server.workspace.changed();
+            session.workspace.changed();
             Vec::new()
         }
         (_, Some(session)) => session.handle(message),

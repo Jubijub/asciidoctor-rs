@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use asciidocrs_format::config::{self, Config};
-use asciidocrs_format::{Options, ProseWrap, format};
+use asciidocrs_format::{Formatted, Options, ProseWrap, format};
 
 /// Formats AsciiDoc documents in place: the files given, and the .adoc, .asciidoc, .asc and .ad
 /// files of the directories given (the current directory by default); `-` formats the
@@ -39,7 +39,8 @@ struct Args {
     completions: Option<clap_complete::Shell>,
 }
 
-fn parse_args() -> Result<Args, String> {
+/// The arguments; `--completions` is answered here.
+fn parse_args() -> Args {
     use clap::{CommandFactory, Parser};
     let args = Args::parse();
     if let Some(shell) = args.completions {
@@ -51,10 +52,8 @@ fn parse_args() -> Result<Args, String> {
         );
         std::process::exit(0);
     }
-    Ok(args)
+    args
 }
-
-const USAGE: &str = "Run asciidocrs-format --help for the options.";
 
 fn options(args: &Args, path: &Path) -> Result<Options, String> {
     let config = match &args.config {
@@ -79,18 +78,18 @@ fn options(args: &Args, path: &Path) -> Result<Options, String> {
     Ok(options)
 }
 
+/// Formats `src`, the document at `path`, with its options.
+fn format_with(args: &Args, path: &Path, src: &str) -> Result<Formatted, String> {
+    let options = options(args, path)?;
+    format(src, &options).map_err(|e| e.to_string())
+}
+
 fn main() -> ExitCode {
     asciidocrs_parser::with_large_stack(run_cli)
 }
 
 fn run_cli() -> ExitCode {
-    let args = match parse_args() {
-        Ok(args) => args,
-        Err(e) => {
-            eprintln!("asciidocrs-format: {e}\n\n{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
+    let args = parse_args();
     let mut changed = 0;
     let mut errors = 0;
     for path in &args.paths {
@@ -101,10 +100,7 @@ fn run_cli() -> ExitCode {
                 errors += 1;
                 continue;
             }
-            let cwd = PathBuf::from(".");
-            let result =
-                options(&args, &cwd).and_then(|o| format(&src, &o).map_err(|e| e.to_string()));
-            match result {
+            match format_with(&args, Path::new("."), &src) {
                 Ok(formatted) => {
                     if args.check {
                         if formatted.text != src {
@@ -143,9 +139,7 @@ fn run_cli() -> ExitCode {
                     continue;
                 }
             };
-            let formatted = match options(&args, &file)
-                .and_then(|o| format(&src, &o).map_err(|e| e.to_string()))
-            {
+            let formatted = match format_with(&args, &file, &src) {
                 Ok(formatted) => formatted,
                 Err(e) => {
                     eprintln!("asciidocrs-format: {}: {e}", file.display());

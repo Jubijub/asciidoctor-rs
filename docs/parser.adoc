@@ -23,16 +23,20 @@ crates/
 │   │   ├── include.rs             # include directives: expansion, source map, file loader
 │   │   ├── lines.rs               # recognizers for each kind of line (one per Asciidoctor regex)
 │   │   ├── parser.rs              # block parser: lines -> syntax tree
+│   │   ├── parser/                # its parts: doc_header, entries, paragraphs, lists, emit
 │   │   ├── inline.rs              # inline spans, emulating Asciidoctor's substitution passes
 │   │   ├── inline/macros.rs       # the macros: links, cross references, anchors, passthroughs, images, footnotes...
 │   │   ├── subs.rs                # replacements, applied to the ASG text
 │   │   ├── sink.rs                # tree builder that puts the trivia back in place
 │   │   ├── attributes.rs          # document attributes (API vs document, references)
 │   │   ├── attrlist.rs            # attribute lists ([style#id.role%opt,a,b=c])
+│   │   ├── source.rs              # reading source files (encodings, byte order marks)
+│   │   ├── stack.rs               # a large stack for deeply nested documents
 │   │   ├── header.rs              # attributes derived from the author and revision lines
 │   │   ├── table.rs               # table cells and rows, emulating Table::ParserContext
 │   │   ├── ast.rs                 # typed view of the tree (Document, Section, List, ...)
-│   │   ├── model.rs               # lowering to the semantic model the converters read
+│   │   ├── model.rs               # the semantic model the converters read
+│   │   ├── model/                 # lowering the tree to it: lower_blocks, lower_inlines
 │   │   └── asg.rs                 # the model serialized as ASG JSON, with locations
 │   ├── tests/
 │   │   ├── lossless.rs            # tree text == source: hand-written, corpus, random

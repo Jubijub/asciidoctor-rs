@@ -35,30 +35,12 @@ impl<'s> LineIndex<'s> {
         let mut starts = vec![0];
         starts.extend(src.match_indices('\n').map(|(i, _)| i + 1));
         let mut lines = Vec::with_capacity(starts.len());
-        let mut within: Vec<(usize, usize)> = Vec::new();
-        let mut next = 0;
-        let mut lineno = 0;
+        let mut tracker = crate::include::LineTracker::new(map);
         for &pos in &starts {
-            while let Some(&(i, saved)) = within.last() {
-                if map.inclusions[i].range.end > pos {
-                    break;
-                }
-                lineno = saved;
-                within.pop();
-            }
-            while let Some(inc) = map.inclusions.get(next)
-                && inc.range.start <= pos
-            {
-                if inc.range.start == pos && inc.range.end > pos {
-                    within.push((next, lineno));
-                    lineno = inc.lineno - 1;
-                }
-                next += 1;
-            }
-            lineno += 1;
-            let files = within
-                .iter()
-                .filter_map(|&(i, _)| map.inclusions[i].path.clone())
+            let lineno = tracker.advance(pos);
+            let files = tracker
+                .inclusions()
+                .filter_map(|inc| inc.path.clone())
                 .collect();
             lines.push((lineno, files));
         }

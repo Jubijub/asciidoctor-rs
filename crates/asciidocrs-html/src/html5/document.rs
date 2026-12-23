@@ -17,7 +17,6 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         "" => String::new(),
         scheme => format!("{scheme}:"),
     };
-    let linkcss = attr("linkcss").is_some();
     let max_width =
         attr("max-width").map_or(String::new(), |w| format!(" style=\"max-width: {w};\""));
     let mut result = vec!["<!DOCTYPE html>".to_owned()];
@@ -37,6 +36,124 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         attr("encoding").unwrap_or("UTF-8")
     ));
     let reproducible = attr("reproducible").is_some();
+    metadata(html, reproducible, &mut result);
+    result.push(format!("<title>{}</title>", doctitle(html, doc)));
+    stylesheets(html, &asset_uri_scheme, &mut result);
+    // filled once the content is converted: whether a block was highlighted
+    let highlighter_head_index = result.len();
+    result.push(String::new());
+    result.extend(docinfo(html, "head"));
+    result.push("</head>".to_owned());
+    let sectioned = doc.blocks.iter().any(|b| b.name == "section");
+    let doctype = attr("doctype").unwrap_or("article");
+    let toc_settings = html.toc_settings();
+    let toc_auto = sectioned && toc_settings.as_ref().is_some_and(|(p, _, _)| p == "auto");
+    let toc_class = toc_settings.as_ref().and_then(|(_, _, c)| c.clone());
+    let mut classes = vec![doctype.to_owned()];
+    if toc_auto && let Some(toc_class) = &toc_class {
+        classes.push(toc_class.clone());
+        let position = toc_settings.as_ref().and_then(|(_, p, _)| p.clone());
+        classes.push(format!("toc-{}", position.as_deref().unwrap_or("header")));
+    }
+    // the role of the document (`role` attribute, or the roles above its title)
+    match attr("role") {
+        Some(role) => classes.extend(role.split_whitespace().map(str::to_owned)),
+        None => {
+            if let Some(header) = &doc.header {
+                classes.extend(header.roles.iter().cloned());
+            }
+        }
+    }
+    let body_id = doc
+        .header
+        .as_ref()
+        .and_then(|h| h.id.as_ref())
+        .map_or(String::new(), |id| format!(" id=\"{id}\""));
+    result.push(format!("<body{body_id} class=\"{}\">", classes.join(" ")));
+    result.extend(docinfo(html, "header"));
+    let toc = || html.toc_div(doc, toc_class.as_deref().unwrap_or("toc"));
+    if attr("noheader").is_none() {
+        result.push(format!("<div id=\"header\"{max_width}>"));
+        if doctype == "manpage" {
+            let title = doc
+                .header
+                .as_ref()
+                .map_or(String::new(), |h| html.inlines(&h.title));
+            result.push(format!("<h1>{title} Manual Page</h1>"));
+            if toc_auto {
+                result.push(toc());
+            }
+            if let Some(name) = html.manname_section(doc) {
+                result.push(name);
+            }
+        } else if let Some(header) = &doc.header {
+            if attr("notitle").is_none() && !header.title.is_empty() {
+                result.push(format!("<h1>{}</h1>", html.inlines(&header.title)));
+            }
+            let details = header_details(html, header, br);
+            if !details.is_empty() {
+                result.push("<div class=\"details\">".to_owned());
+                result.extend(details);
+                result.push("</div>".to_owned());
+            }
+        }
+        if toc_auto && doctype != "manpage" {
+            result.push(toc());
+        }
+        result.push("</div>".to_owned());
+    }
+    result.push(format!(
+        "<div id=\"content\"{max_width}>\n{}\n</div>",
+        html.content(doc)
+    ));
+    if let Some(footnotes) = html.footnotes_section() {
+        result.push(footnotes.replacen(
+            "<div id=\"footnotes\">",
+            &format!("<div id=\"footnotes\"{max_width}>"),
+            1,
+        ));
+    }
+    if attr("nofooter").is_none() {
+        result.push(format!("<div id=\"footer\"{max_width}>"));
+        result.push("<div id=\"footer-text\">".to_owned());
+        if let Some(revnumber) = attr("revnumber") {
+            result.push(format!(
+                "{} {revnumber}{br}",
+                attr("version-label").unwrap_or_default()
+            ));
+        }
+        if let (Some(label), Some(datetime), false) =
+            (attr("last-update-label"), attr("docdatetime"), reproducible)
+        {
+            result.push(format!("{label} {datetime}"));
+        }
+        result.push("</div>".to_owned());
+        result.push("</div>".to_owned());
+    }
+    let cdn = format!("{asset_uri_scheme}//cdnjs.cloudflare.com/ajax/libs");
+    if let Some(footer) = html.highlighter_footer(&cdn) {
+        result.push(footer);
+    }
+    match html.highlighter_head(&cdn) {
+        Some(head) => result[highlighter_head_index] = head,
+        None => {
+            result.remove(highlighter_head_index);
+        }
+    }
+    // read once the content is converted, with the attribute entries of the body
+    if html.parse.attributes.get("stem", usize::MAX).is_some() {
+        result.push(mathjax(html, &asset_uri_scheme));
+    }
+    result.extend(docinfo(html, "footer"));
+    result.push("</body>".to_owned());
+    result.push("</html>".to_owned());
+    result.join(LF)
+}
+
+/// The `<meta>` elements and the icon of the `<head>`.
+fn metadata(html: &Html5, reproducible: bool, result: &mut Vec<String>) {
+    let attr = |name: &str| html.doc_attr(name);
+    let slash = html.slash;
     if !reproducible {
         result.push(format!(
             "<meta name=\"generator\" content=\"Asciidoctor {}\"{slash}>",
@@ -87,7 +204,14 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
             "<link rel=\"icon\" type=\"{kind}\" href=\"{href}\"{slash}>"
         ));
     }
-    result.push(format!("<title>{}</title>", doctitle(html, doc)));
+}
+
+/// The stylesheets of the `<head>`: the document's (embedded unless `linkcss`), the web fonts
+/// of the default one, and the icon font.
+fn stylesheets(html: &Html5, asset_uri_scheme: &str, result: &mut Vec<String>) {
+    let attr = |name: &str| html.doc_attr(name);
+    let slash = html.slash;
+    let linkcss = attr("linkcss").is_some();
     match attr("stylesheet") {
         // unset (`stylesheet!`): none, nor the web fonts it uses
         None => {}
@@ -147,154 +271,54 @@ pub(super) fn document(html: &Html5, doc: &model::Document) -> String {
         };
         result.push(format!("<link rel=\"stylesheet\" href=\"{href}\"{slash}>"));
     }
-    // filled once the content is converted: whether a block was highlighted
-    let highlighter_head_index = result.len();
-    result.push(String::new());
-    result.extend(docinfo(html, "head"));
-    result.push("</head>".to_owned());
-    let sectioned = doc.blocks.iter().any(|b| b.name == "section");
-    let doctype = attr("doctype").unwrap_or("article");
-    let toc_settings = html.toc_settings();
-    let toc_auto = sectioned && toc_settings.as_ref().is_some_and(|(p, _, _)| p == "auto");
-    let toc_class = toc_settings.as_ref().and_then(|(_, _, c)| c.clone());
-    let mut classes = vec![doctype.to_owned()];
-    if toc_auto && let Some(toc_class) = &toc_class {
-        classes.push(toc_class.clone());
-        let position = toc_settings.as_ref().and_then(|(_, p, _)| p.clone());
-        classes.push(format!("toc-{}", position.as_deref().unwrap_or("header")));
-    }
-    // the role of the document (`role` attribute, or the roles above its title)
-    match attr("role") {
-        Some(role) => classes.extend(role.split_whitespace().map(str::to_owned)),
-        None => {
-            if let Some(header) = &doc.header {
-                classes.extend(header.roles.iter().cloned());
-            }
-        }
-    }
-    let body_id = doc
-        .header
-        .as_ref()
-        .and_then(|h| h.id.as_ref())
-        .map_or(String::new(), |id| format!(" id=\"{id}\""));
-    result.push(format!("<body{body_id} class=\"{}\">", classes.join(" ")));
-    result.extend(docinfo(html, "header"));
-    let toc = || {
-        format!(
-            "<div id=\"toc\" class=\"{}\">\n<div id=\"toctitle\">{}</div>\n{}\n</div>",
-            toc_class.as_deref().unwrap_or("toc"),
-            attr("toc-title").unwrap_or_default(),
-            html.outline(&doc.blocks, None).unwrap_or_default()
-        )
-    };
-    if attr("noheader").is_none() {
-        result.push(format!("<div id=\"header\"{max_width}>"));
-        if doctype == "manpage" {
-            let title = doc
-                .header
-                .as_ref()
-                .map_or(String::new(), |h| html.inlines(&h.title));
-            result.push(format!("<h1>{title} Manual Page</h1>"));
-            if toc_auto {
-                result.push(toc());
-            }
-            if let Some(name) = html.manname_section(doc) {
-                result.push(name);
-            }
-        } else if let Some(header) = &doc.header {
-            if attr("notitle").is_none() && !header.title.is_empty() {
-                result.push(format!("<h1>{}</h1>", html.inlines(&header.title)));
-            }
-            let mut details = Vec::new();
-            for (k, author) in header.authors.iter().enumerate() {
-                let n = if k > 0 {
-                    (k + 1).to_string()
-                } else {
-                    String::new()
-                };
-                details.push(format!(
-                    "<span id=\"author{n}\" class=\"author\">{}</span>{br}",
-                    escape(author.name.as_deref().unwrap_or_default())
-                ));
-                if let Some(email) = &author.email {
-                    // `sub_macros author.email`: an address or a URL becomes a link
-                    let attributes = html.parse.attributes.at(html.body_start.get());
-                    let link = html.inlines(&model::text(email, attributes));
-                    details.push(format!(
-                        "<span id=\"email{n}\" class=\"email\">{link}</span>{br}"
-                    ));
-                }
-            }
-            if let Some(revnumber) = attr("revnumber") {
-                details.push(format!(
-                    "<span id=\"revnumber\">{} {revnumber}{}</span>",
-                    attr("version-label").unwrap_or_default().to_lowercase(),
-                    if attr("revdate").is_some() { "," } else { "" }
-                ));
-            }
-            if let Some(revdate) = attr("revdate") {
-                details.push(format!("<span id=\"revdate\">{revdate}</span>"));
-            }
-            if let Some(revremark) = attr("revremark") {
-                details.push(format!("{br}<span id=\"revremark\">{revremark}</span>"));
-            }
-            if !details.is_empty() {
-                result.push("<div class=\"details\">".to_owned());
-                result.extend(details);
-                result.push("</div>".to_owned());
-            }
-        }
-        if toc_auto && doctype != "manpage" {
-            result.push(toc());
-        }
-        result.push("</div>".to_owned());
-    }
-    result.push(format!(
-        "<div id=\"content\"{max_width}>\n{}\n</div>",
-        html.content(doc)
-    ));
-    if let Some(footnotes) = html.footnotes_section() {
-        result.push(footnotes.replacen(
-            "<div id=\"footnotes\">",
-            &format!("<div id=\"footnotes\"{max_width}>"),
-            1,
+}
+
+/// The lines of the details under the title: the authors, their addresses and the revision.
+fn header_details(html: &Html5, header: &model::Header, br: &str) -> Vec<String> {
+    let attr = |name: &str| html.doc_attr(name);
+    let mut details = Vec::new();
+    for (k, author) in header.authors.iter().enumerate() {
+        let n = if k > 0 {
+            (k + 1).to_string()
+        } else {
+            String::new()
+        };
+        details.push(format!(
+            "<span id=\"author{n}\" class=\"author\">{}</span>{br}",
+            escape(author.name.as_deref().unwrap_or_default())
         ));
-    }
-    if attr("nofooter").is_none() {
-        result.push(format!("<div id=\"footer\"{max_width}>"));
-        result.push("<div id=\"footer-text\">".to_owned());
-        if let Some(revnumber) = attr("revnumber") {
-            result.push(format!(
-                "{} {revnumber}{br}",
-                attr("version-label").unwrap_or_default()
+        if let Some(email) = &author.email {
+            // `sub_macros author.email`: an address or a URL becomes a link
+            let link = html.inlines(&model::text(email, html.header_attributes()));
+            details.push(format!(
+                "<span id=\"email{n}\" class=\"email\">{link}</span>{br}"
             ));
         }
-        if let (Some(label), Some(datetime), false) =
-            (attr("last-update-label"), attr("docdatetime"), reproducible)
-        {
-            result.push(format!("{label} {datetime}"));
-        }
-        result.push("</div>".to_owned());
-        result.push("</div>".to_owned());
     }
-    let cdn = format!("{asset_uri_scheme}//cdnjs.cloudflare.com/ajax/libs");
-    if let Some(footer) = html.highlighter_footer(&cdn) {
-        result.push(footer);
+    if let Some(revnumber) = attr("revnumber") {
+        details.push(format!(
+            "<span id=\"revnumber\">{} {revnumber}{}</span>",
+            attr("version-label").unwrap_or_default().to_lowercase(),
+            if attr("revdate").is_some() { "," } else { "" }
+        ));
     }
-    match html.highlighter_head(&cdn) {
-        Some(head) => result[highlighter_head_index] = head,
-        None => {
-            result.remove(highlighter_head_index);
-        }
+    if let Some(revdate) = attr("revdate") {
+        details.push(format!("<span id=\"revdate\">{revdate}</span>"));
     }
-    // read once the content is converted, with the attribute entries of the body
-    if html.parse.attributes.get("stem", usize::MAX).is_some() {
-        let eqnums = match attr("eqnums").unwrap_or("none") {
-            "" => "AMS",
-            v => v,
-        };
-        result.push(format!(
-            r#"<script type="text/x-mathjax-config">
+    if let Some(revremark) = attr("revremark") {
+        details.push(format!("{br}<span id=\"revremark\">{revremark}</span>"));
+    }
+    details
+}
+
+/// The scripts that load and configure MathJax.
+fn mathjax(html: &Html5, asset_uri_scheme: &str) -> String {
+    let eqnums = match html.doc_attr("eqnums").unwrap_or("none") {
+        "" => "AMS",
+        v => v,
+    };
+    format!(
+        r#"<script type="text/x-mathjax-config">
 MathJax.Hub.Config({{
   messageStyle: "none",
   tex2jax: {{
@@ -318,12 +342,7 @@ MathJax.Hub.Register.StartupHook("AsciiMath Jax Ready", function () {{
 }})
 </script>
 <script src="{asset_uri_scheme}//cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.9/MathJax.js?config=TeX-MML-AM_CHTML"></script>"#
-        ));
-    }
-    result.extend(docinfo(html, "footer"));
-    result.push("</body>".to_owned());
-    result.push("</html>".to_owned());
-    result.join(LF)
+    )
 }
 
 /// A title without its tags, its spaces squeezed and stripped (`sanitize: true`).

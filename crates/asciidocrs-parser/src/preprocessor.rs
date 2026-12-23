@@ -238,11 +238,7 @@ pub(crate) fn run<'s>(
     // the attribute entry whose value goes on in the next line
     let mut open: Option<OpenEntry> = None;
     let mut pos = 0;
-    let mut lineno = 0;
-    // The inclusions the current line is in, innermost last, with the line number to go
-    // back to after each one.
-    let mut within: Vec<(usize, usize)> = Vec::new();
-    let mut next_inclusion = 0;
+    let mut tracker = include::LineTracker::new(map);
     if src.starts_with('\u{FEFF}') {
         out.trivia.push(Trivia {
             range: 0..3,
@@ -251,31 +247,11 @@ pub(crate) fn run<'s>(
         pos = 3;
     }
     while pos < src.len() {
-        while let Some(&(i, saved)) = within.last() {
-            if map.inclusions[i].range.end > pos {
-                break;
-            }
-            lineno = saved;
-            within.pop();
-        }
-        while let Some(inc) = map.inclusions.get(next_inclusion)
-            && inc.range.start <= pos
-        {
-            if inc.range.start == pos && inc.range.end > pos {
-                within.push((next_inclusion, lineno));
-                lineno = inc.lineno - 1;
-            }
-            next_inclusion += 1;
-        }
-        lineno += 1;
-        let current = within.last().map(|&(i, _)| &map.inclusions[i]);
+        let lineno = tracker.advance(pos);
+        let current = tracker.inclusions().next_back();
         let asciidoc = current.is_none_or(|inc| inc.asciidoc);
         // The file the line is in: generated lines are in the file of their directive.
-        let file = within
-            .iter()
-            .rev()
-            .map(|&(i, _)| &map.inclusions[i])
-            .find(|inc| inc.path.is_some());
+        let file = tracker.inclusions().rfind(|inc| inc.path.is_some());
         let (content_end, term_end) = match src[pos..].find('\n') {
             Some(nl) => {
                 let nl = pos + nl;
@@ -293,10 +269,27 @@ pub(crate) fn run<'s>(
         let text_end = pos + text.len();
         let skipping = stack.last().is_some_and(|f| f.skipping);
         let diagnostics_before = out.diagnostics.len();
+        // keeps the line, from `start` to `text_end` (what follows is trivia)
+        let keep = |out: &mut Preprocessed<'s>, start: usize, text_end: usize| {
+            out.lines.push(Line {
+                text: &src[start..text_end],
+                offset: start,
+                lineno,
+            });
+            push_line_end(out, text_end, content_end, term_end);
+        };
+        // an escaped directive is kept, without its backslash
+        let keep_unescaped = |out: &mut Preprocessed<'s>| {
+            out.trivia.push(Trivia {
+                range: pos..pos + 1,
+                kind: SyntaxKind::BACKSLASH,
+            });
+            keep(out, pos + 1, text_end);
+        };
 
-        if map.nested && within.is_empty() && lineno > 1 {
+        if map.nested && current.is_none() && lineno > 1 {
             // a nested document's own lines after the first were preprocessed already
-            push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
+            keep(&mut out, pos, text_end);
             pos = term_end;
             continue;
         }
@@ -305,18 +298,10 @@ pub(crate) fn run<'s>(
             // preprocessed.
             if asciidoc {
                 blocks.line(text);
-                push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
+                keep(&mut out, pos, text_end);
             } else {
                 // the lines of another file keep their trailing blanks (`normalize: :chomp`)
-                push_line(
-                    &mut out,
-                    src,
-                    pos,
-                    content_end,
-                    content_end,
-                    term_end,
-                    lineno,
-                );
+                keep(&mut out, pos, content_end);
             }
             pos = term_end;
             continue;
@@ -333,20 +318,7 @@ pub(crate) fn run<'s>(
                 continue;
             }
             if escaped {
-                // An escaped directive is kept, without its backslash.
-                out.trivia.push(Trivia {
-                    range: pos..pos + 1,
-                    kind: SyntaxKind::BACKSLASH,
-                });
-                push_line(
-                    &mut out,
-                    src,
-                    pos + 1,
-                    text_end,
-                    content_end,
-                    term_end,
-                    lineno,
-                );
+                keep_unescaped(&mut out);
                 pos = term_end;
                 continue;
             }
@@ -369,20 +341,7 @@ pub(crate) fn run<'s>(
         if let Some(d) = directive(text) {
             if d.escaped {
                 if !skipping {
-                    // An escaped directive is kept, without its backslash.
-                    out.trivia.push(Trivia {
-                        range: pos..pos + 1,
-                        kind: SyntaxKind::BACKSLASH,
-                    });
-                    push_line(
-                        &mut out,
-                        src,
-                        pos + 1,
-                        text_end,
-                        content_end,
-                        term_end,
-                        lineno,
-                    );
+                    keep_unescaped(&mut out);
                 } else {
                     out.trivia.push(Trivia {
                         range: pos..term_end,
@@ -449,7 +408,7 @@ pub(crate) fn run<'s>(
                 }
             }
             blocks.line(text);
-            push_line(&mut out, src, pos, text_end, content_end, term_end, lineno);
+            keep(&mut out, pos, text_end);
         }
         pos = term_end;
     }
@@ -459,7 +418,7 @@ pub(crate) fn run<'s>(
     for frame in &stack {
         out.diagnostics.push(Diagnostic {
             severity: Severity::Error,
-            line: lineno.max(1),
+            line: tracker.lineno.max(1),
             path: None,
             message: format!(
                 "detected unterminated preprocessor conditional directive: {}",
@@ -523,23 +482,6 @@ impl OpenEntry {
         }
         attributes.set_from_document(&self.name, value.as_deref());
     }
-}
-
-fn push_line<'s>(
-    out: &mut Preprocessed<'s>,
-    src: &'s str,
-    start: usize,
-    text_end: usize,
-    content_end: usize,
-    term_end: usize,
-    lineno: usize,
-) {
-    out.lines.push(Line {
-        text: &src[start..text_end],
-        offset: start,
-        lineno,
-    });
-    push_line_end(out, text_end, content_end, term_end);
 }
 
 fn push_line_end(out: &mut Preprocessed<'_>, text_end: usize, content_end: usize, term_end: usize) {

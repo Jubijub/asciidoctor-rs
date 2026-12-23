@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use asciidocrs_format::tree::child_token;
 use asciidocrs_html::{Options, SafeMode};
-use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
+use asciidocrs_parser::syntax::SyntaxKind::*;
 use asciidocrs_parser::{Attributes, Parse, SyntaxNode, parse_document};
 use serde_json::Value;
 
@@ -66,12 +67,6 @@ pub fn json_attributes(object: &Value) -> Vec<Attribute> {
             }
         })
         .collect()
-}
-
-pub fn is_asciidoc(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e, "adoc" | "asciidoc" | "asc" | "ad"))
 }
 
 impl Workspace {
@@ -275,7 +270,7 @@ impl Workspace {
         let mut paths = BTreeSet::new();
         for folder in &self.folders {
             antora::walk(folder, &mut |file| {
-                if is_asciidoc(file) {
+                if asciidocrs_format::config::is_document(file) {
                     paths.insert(file.to_path_buf());
                 }
             });
@@ -328,12 +323,7 @@ impl Defines {
 pub fn entry_names(root: &SyntaxNode) -> Vec<String> {
     root.descendants()
         .filter(|n| n.kind() == ATTRIBUTE_ENTRY)
-        .filter_map(|e| {
-            e.children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .find(|t| t.kind() == ATTRIBUTE_NAME)
-                .map(|t| t.text().to_owned())
-        })
+        .filter_map(|e| child_token(&e, ATTRIBUTE_NAME).map(|t| t.text().to_owned()))
         .collect()
 }
 

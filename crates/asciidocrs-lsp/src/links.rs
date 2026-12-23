@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use asciidocrs_format::tree::child_token;
 use asciidocrs_parser::Parse;
 use asciidocrs_parser::model::{Block, CellContent, Content, Inline, RefVariant};
-use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
+use asciidocrs_parser::syntax::SyntaxKind::*;
 use serde_json::{Value, json};
 
 use crate::antora::Target;
@@ -233,11 +234,9 @@ fn references(text: &str, context: &Context) -> Vec<Reference> {
         at += line.len();
     }
     for node in parse.syntax().descendants() {
-        let target = node
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .find(|t| t.kind() == MACRO_TARGET);
-        let Some(target) = target else { continue };
+        let Some(target) = child_token(&node, MACRO_TARGET) else {
+            continue;
+        };
         let range = target.text_range();
         let range = (usize::from(range.start()), usize::from(range.end()));
         let mut written = target.text().to_owned();

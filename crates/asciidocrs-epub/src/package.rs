@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 
 use asciidocrs_html::html5::epub3::Publication;
-use asciidocrs_parser::Attributes;
 
 /// A file of the publication.
 #[derive(Debug, Clone)]
@@ -133,7 +132,6 @@ impl Package {
     /// The package document, and what there is to say about its metadata.
     pub fn opf(&mut self, publication: &Publication) -> (String, Vec<String>) {
         self.ids();
-        let attributes = &publication.attributes;
         let mut warnings = Vec::new();
         let mut out = String::from(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"pub-identifier\"",
@@ -148,7 +146,7 @@ impl Package {
         out.push_str(
             ">\n  <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:opf=\"http://www.idpf.org/2007/opf\">\n",
         );
-        for line in metadata(publication, attributes, &mut warnings) {
+        for line in metadata(publication, &mut warnings) {
             out.push_str(&format!("    {line}\n"));
         }
         if let Some(cover) = self
@@ -192,11 +190,8 @@ impl Package {
 }
 
 /// The lines of the metadata.
-fn metadata(
-    publication: &Publication,
-    attributes: &Attributes,
-    warnings: &mut Vec<String>,
-) -> Vec<String> {
+fn metadata(publication: &Publication, warnings: &mut Vec<String>) -> Vec<String> {
+    let attributes = &publication.attributes;
     let attr = |name: &str| attributes.get(name).filter(|v| !v.is_empty());
     // attribute values are in the text form of the source, with the special characters of
     // the header replaced
@@ -290,6 +285,7 @@ fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// A time as the package document writes it.
 fn now(timestamp: jiff::Timestamp) -> String {
     timestamp.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }

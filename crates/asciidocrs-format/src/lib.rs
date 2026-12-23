@@ -34,6 +34,7 @@ mod blocks;
 pub mod config;
 pub mod fences;
 pub mod rules;
+pub mod tree;
 mod verify;
 mod wrap;
 
@@ -41,8 +42,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
-use asciidocrs_parser::{Attributes, SyntaxKind, SyntaxNode, SyntaxToken, lines, parse_document};
+use asciidocrs_parser::{Attributes, SyntaxNode, SyntaxToken, lines, parse_document};
 
+use tree::{child_token, is_block, is_callout_list, is_compound};
 pub use verify::equivalent;
 
 /// How the formatter lays out prose (the text of paragraphs and list items).
@@ -277,52 +279,6 @@ fn toggle(comment: &str) -> Option<bool> {
     }
 }
 
-/// Whether a node is a callout list (`<1> ...`), which sits right under its verbatim block.
-fn is_callout_list(node: &SyntaxNode) -> bool {
-    node.kind() == LIST
-        && node
-            .descendants_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .find(|t| t.kind() == LIST_MARKER)
-            .is_some_and(|m| m.text().starts_with('<'))
-}
-
-/// Whether a node is a block in a list of blocks.
-fn is_block(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        PARAGRAPH
-            | LITERAL_PARAGRAPH
-            | MARKDOWN_QUOTE
-            | QUOTED_PARAGRAPH
-            | DELIMITED_BLOCK
-            | LIST
-            | THEMATIC_BREAK
-            | PAGE_BREAK
-            | BLOCK_MACRO
-            | SECTION
-            | DISCRETE_HEADING
-    )
-}
-
-/// Whether a delimited block holds blocks (example, sidebar, quote, open, admonition), not
-/// verbatim lines or table cells.
-fn is_compound(node: &SyntaxNode) -> bool {
-    let delimiter = node
-        .children_with_tokens()
-        .filter_map(SyntaxElement::into_token)
-        .find(|t| t.kind() == DELIMITER);
-    let Some(delimiter) = delimiter else {
-        return false;
-    };
-    let text = delimiter.text().trim_end_matches(lines::is_rstrip_char);
-    let compound = text == "--" || text.starts_with(['=', '*', '_']);
-    compound
-        && !node
-            .children()
-            .any(|c| matches!(c.kind(), VERBATIM_CONTENT | TABLE_CELL))
-}
-
 struct Printer<'o> {
     root: SyntaxNode,
     out: String,
@@ -525,16 +481,10 @@ impl Printer<'_> {
 
     /// A title in the `=` form: the marker for its level, one space, the title.
     fn heading(&mut self, node: &SyntaxNode) {
-        let tokens = || {
-            node.children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-        };
-        let underline = tokens().find(|t| t.kind() == HEADING_UNDERLINE);
+        let underline = child_token(node, HEADING_UNDERLINE);
         let level = match &underline {
             Some(underline) => lines::setext_level(underline.text()),
-            None => tokens()
-                .find(|t| t.kind() == HEADING_MARKER)
-                .map(|m| m.text().len() - 1),
+            None => child_token(node, HEADING_MARKER).map(|m| m.text().len() - 1),
         };
         let title = node.children().find(|c| c.kind() == INLINES);
         let (Some(level), Some(title)) = (level, title) else {
@@ -659,10 +609,7 @@ fn wrappable(paragraph: &SyntaxNode) -> bool {
         .children()
         .filter(|c| c.kind() == BLOCK_ATTRIBUTE_LINE)
         .all(|line| {
-            let attrlist = line
-                .children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .find(|t| t.kind() == ATTRLIST)
+            let attrlist = child_token(&line, ATTRLIST)
                 .map(|t| t.text().to_string())
                 .unwrap_or_default();
             let first = attrlist.split(',').next().unwrap_or("").trim();

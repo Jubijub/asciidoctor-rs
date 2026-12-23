@@ -1,7 +1,8 @@
 //! The style rules (`AD0xx`), on the syntax tree of the file alone.
 
+use asciidocrs_format::tree::{child_tokens, is_block, is_callout_list, is_compound};
 use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
-use asciidocrs_parser::{Attributes, SyntaxKind, SyntaxNode, lines, parse_document};
+use asciidocrs_parser::{Attributes, SyntaxNode, lines, parse_document};
 use rowan::TextSize;
 
 use crate::{Finding, Settings};
@@ -110,50 +111,6 @@ fn edges(src: &str, found: &mut Vec<Finding>) {
     }
 }
 
-/// Whether a delimited block holds blocks (example, sidebar, quote, open), not verbatim
-/// lines or table cells.
-fn is_compound(node: &SyntaxNode) -> bool {
-    let Some(delimiter) = node
-        .children_with_tokens()
-        .filter_map(SyntaxElement::into_token)
-        .find(|t| t.kind() == DELIMITER)
-    else {
-        return false;
-    };
-    let text = delimiter.text().trim_end_matches(lines::is_rstrip_char);
-    (text == "--" || text.starts_with(['=', '*', '_']))
-        && !node
-            .children()
-            .any(|c| matches!(c.kind(), VERBATIM_CONTENT | TABLE_CELL))
-}
-
-/// Whether a node is a callout list (`<1> ...`), which sits right under its verbatim block.
-fn is_callout_list(node: &SyntaxNode) -> bool {
-    node.kind() == LIST
-        && node
-            .descendants_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .find(|t| t.kind() == LIST_MARKER)
-            .is_some_and(|m| m.text().starts_with('<'))
-}
-
-fn is_block(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        PARAGRAPH
-            | LITERAL_PARAGRAPH
-            | MARKDOWN_QUOTE
-            | QUOTED_PARAGRAPH
-            | DELIMITED_BLOCK
-            | LIST
-            | THEMATIC_BREAK
-            | PAGE_BREAK
-            | BLOCK_MACRO
-            | SECTION
-            | DISCRETE_HEADING
-    )
-}
-
 /// AD002 and AD003: in a node holding blocks, blank lines in a row, and (with `separate`)
 /// blocks that touch.
 fn blocks(src: &str, node: &SyntaxNode, separate: bool, found: &mut Vec<Finding>) {
@@ -211,10 +168,7 @@ fn blocks(src: &str, node: &SyntaxNode, separate: bool, found: &mut Vec<Finding>
 
 /// AD004: a title not in the `== Title` form.
 fn heading(node: &SyntaxNode, found: &mut Vec<Finding>) {
-    let tokens: Vec<_> = node
-        .children_with_tokens()
-        .filter_map(SyntaxElement::into_token)
-        .collect();
+    let tokens: Vec<_> = child_tokens(node).collect();
     let markers: Vec<_> = tokens
         .iter()
         .filter(|t| t.kind() == HEADING_MARKER)

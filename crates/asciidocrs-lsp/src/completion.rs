@@ -74,30 +74,27 @@ impl Items {
         }
     }
 
-    fn add(&mut self, text: &str, kind: u32, detail: Option<&str>) {
+    /// An item, once: `text` is written as `new_text`.
+    fn push(&mut self, text: &str, kind: u32, detail: Option<&str>, new_text: &str) {
         if self.seen.insert(text.to_owned()) {
             self.out.push(json!({
                 "label": text,
                 "kind": kind,
                 "detail": detail,
                 "filterText": text,
-                "textEdit": { "range": self.range, "newText": text },
+                "textEdit": { "range": self.range, "newText": new_text },
             }));
         }
     }
 
+    fn add(&mut self, text: &str, kind: u32, detail: Option<&str>) {
+        self.push(text, kind, detail, text);
+    }
+
     /// A macro's target, with its brackets unless they are written.
     fn target(&mut self, text: &str, kind: u32, detail: Option<&str>) {
-        if self.seen.insert(text.to_owned()) {
-            let brackets = if self.brackets { "" } else { "[]" };
-            self.out.push(json!({
-                "label": text,
-                "kind": kind,
-                "detail": detail,
-                "filterText": text,
-                "textEdit": { "range": self.range, "newText": format!("{text}{brackets}") },
-            }));
-        }
+        let brackets = if self.brackets { "" } else { "[]" };
+        self.push(text, kind, detail, &format!("{text}{brackets}"));
     }
 }
 
@@ -116,6 +113,7 @@ pub fn relative(dir: &Path, file: &Path) -> String {
     out.to_string_lossy().replace('\\', "/")
 }
 
+/// The items to offer at `offset` of a document.
 pub fn complete(
     text: &str,
     context: &Context,
@@ -133,72 +131,15 @@ pub fn complete(
     if let Some(name) = before.strip_prefix(':')
         && name.chars().all(word)
     {
-        let known: Value = serde_json::from_str(ATTRIBUTES).unwrap_or_default();
-        let range = index.range(line_start + 1, offset);
-        return known
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, item)| {
-                json!({
-                    "label": item["label"],
-                    "kind": ATTRIBUTE,
-                    "documentation": item["description"],
-                    "filterText": name,
-                    "insertTextFormat": 2,
-                    "textEdit": { "range": range, "newText": item["insertText"] },
-                })
-            })
-            .collect();
+        return attribute_entries(index.range(line_start + 1, offset));
     }
 
     // `{name`: the attributes set in the document (and given to it), those Asciidoctor knows
     if let Some(k) = before.rfind('{')
         && before[k + 1..].chars().all(word)
     {
-        let mut items = Items::new(index, line_start + k + 1, offset, true);
-        let document = context.read(text);
-        let at = document.attributes(offset);
-        for (names, whence) in [
-            (entry_names(&document.0.syntax()), "set in this document"),
-            (
-                context.attributes.iter().map(|(n, _)| n.clone()).collect(),
-                "given to this document",
-            ),
-        ] {
-            let names: BTreeSet<String> = names
-                .iter()
-                .map(|n| n.trim_matches(['!', '@']).to_owned())
-                .collect();
-            for name in names {
-                let value = at.reference(&name).filter(|v| !v.is_empty());
-                items.add(&name, ATTRIBUTE, Some(value.unwrap_or(whence)));
-            }
-        }
-        for name in BUILT_IN {
-            items.add(name, CONSTANT, Some("built in"));
-        }
-        for name in [
-            "docname",
-            "docdir",
-            "docfile",
-            "docdate",
-            "doctime",
-            "docdatetime",
-            "localdate",
-            "localtime",
-            "localdatetime",
-            "doctitle",
-            "author",
-            "email",
-            "revnumber",
-            "revdate",
-            "revremark",
-        ] {
-            let value = at.reference(name).filter(|v| !v.is_empty());
-            items.add(name, CONSTANT, Some(value.unwrap_or("built in")));
-        }
-        return Value::Array(items.out);
+        let items = Items::new(index, line_start + k + 1, offset, true);
+        return attribute_references(text, context, offset, items);
     }
 
     // `citenp:[key`: the keys of the bibliographies of the workspace
@@ -304,7 +245,6 @@ pub fn complete(
     if name != "xref:"
         && let Some(dir) = dir
     {
-        let (sub, _) = written.rsplit_once('/').unwrap_or(("", written));
         let document = context.read(text);
         let attributes = document.attributes(offset);
         let mut base = context
@@ -318,38 +258,112 @@ pub fn complete(
         {
             base = base.join(images);
         }
+        let (sub, _) = written.rsplit_once('/').unwrap_or(("", written));
         let folder = base.join(attributes.substitute(sub));
-        let prefix = &written[..written.rfind('/').map_or(0, |k| k + 1)];
-        let mut entries: Vec<_> = std::fs::read_dir(&folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .collect();
-        entries.sort_by_key(std::fs::DirEntry::file_name);
-        for entry in entries {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || Some(&entry.path()) == context.path.as_ref() {
-                continue;
-            }
-            // the label is the name, what is written before stays
-            let is_dir = entry.path().is_dir();
-            let label = if is_dir { format!("{name}/") } else { name };
-            let written = format!("{prefix}{label}");
-            if !items.seen.insert(written.clone()) {
-                continue;
-            }
-            let brackets = if is_dir || items.brackets { "" } else { "[]" };
-            items.out.push(json!({
-                "label": label,
-                "kind": if is_dir { FOLDER } else { FILE },
-                "filterText": written,
-                "textEdit": { "range": items.range, "newText": format!("{written}{brackets}") },
-            }));
-        }
+        directory_entries(&folder, written, context, &mut items);
     }
     // `image:` can go on as `image::`
     items.out.extend(names);
     Value::Array(items.out)
+}
+
+/// `:name`: the attributes an entry can set.
+fn attribute_entries(range: Value) -> Value {
+    let known: Value = serde_json::from_str(ATTRIBUTES).unwrap_or_default();
+    known
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, item)| {
+            json!({
+                "label": item["label"],
+                "kind": ATTRIBUTE,
+                "documentation": item["description"],
+                "filterText": name,
+                "insertTextFormat": 2,
+                "textEdit": { "range": range, "newText": item["insertText"] },
+            })
+        })
+        .collect()
+}
+
+/// `{name`: the attributes set in the document (and given to it), with their values at
+/// `offset`, and those Asciidoctor knows.
+fn attribute_references(text: &str, context: &Context, offset: usize, mut items: Items) -> Value {
+    let document = context.read(text);
+    let at = document.attributes(offset);
+    for (names, whence) in [
+        (entry_names(&document.0.syntax()), "set in this document"),
+        (
+            context.attributes.iter().map(|(n, _)| n.clone()).collect(),
+            "given to this document",
+        ),
+    ] {
+        let names: BTreeSet<String> = names
+            .iter()
+            .map(|n| n.trim_matches(['!', '@']).to_owned())
+            .collect();
+        for name in names {
+            let value = at.reference(&name).filter(|v| !v.is_empty());
+            items.add(&name, ATTRIBUTE, Some(value.unwrap_or(whence)));
+        }
+    }
+    for name in BUILT_IN {
+        items.add(name, CONSTANT, Some("built in"));
+    }
+    for name in [
+        "docname",
+        "docdir",
+        "docfile",
+        "docdate",
+        "doctime",
+        "docdatetime",
+        "localdate",
+        "localtime",
+        "localdatetime",
+        "doctitle",
+        "author",
+        "email",
+        "revnumber",
+        "revdate",
+        "revremark",
+    ] {
+        let value = at.reference(name).filter(|v| !v.is_empty());
+        items.add(name, CONSTANT, Some(value.unwrap_or("built in")));
+    }
+    Value::Array(items.out)
+}
+
+/// The files and the directories of `folder`, after what is `written` of a path up to its
+/// last `/`.
+fn directory_entries(folder: &Path, written: &str, context: &Context, items: &mut Items) {
+    let prefix = &written[..written.rfind('/').map_or(0, |k| k + 1)];
+    let mut entries: Vec<_> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || Some(&entry.path()) == context.path.as_ref() {
+            continue;
+        }
+        // the label is the name, what is written before stays
+        let is_dir = entry.path().is_dir();
+        let label = if is_dir { format!("{name}/") } else { name };
+        let written = format!("{prefix}{label}");
+        if !items.seen.insert(written.clone()) {
+            continue;
+        }
+        let brackets = if is_dir || items.brackets { "" } else { "[]" };
+        items.out.push(json!({
+            "label": label,
+            "kind": if is_dir { FOLDER } else { FILE },
+            "filterText": written,
+            "textEdit": { "range": items.range, "newText": format!("{written}{brackets}") },
+        }));
+    }
 }
 
 /// The citation keys of the `.bib` files of the workspace (or of the document's directory).

@@ -24,7 +24,7 @@ use serde::Deserialize;
 use crate::{Options, ProseWrap};
 
 /// The names of a configuration file, in the order they are looked for.
-pub const FILE_NAMES: &[&str] = &["asciidoc.toml", ".asciidoc.toml"];
+const FILE_NAMES: &[&str] = &["asciidoc.toml", ".asciidoc.toml"];
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -131,9 +131,15 @@ impl Config {
     }
 }
 
-/// The AsciiDoc documents under `path`: the file itself, or the `.adoc`, `.asciidoc`, `.asc`
-/// and `.ad` files in the directory and below, hidden directories, `target` and
-/// `node_modules` aside; sorted.
+/// Whether a file is an AsciiDoc document, by its extension: `.adoc`, `.asciidoc`, `.asc` or
+/// `.ad`.
+pub fn is_document(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| matches!(e.to_str(), Some("adoc" | "asciidoc" | "asc" | "ad")))
+}
+
+/// The AsciiDoc documents under `path`: the file itself, or the documents ([`is_document`])
+/// in the directory and below, hidden directories, `target` and `node_modules` aside; sorted.
 pub fn documents(path: &Path) -> Vec<PathBuf> {
     if !path.is_dir() {
         return vec![path.to_path_buf()];
@@ -151,10 +157,7 @@ pub fn documents(path: &Path) -> Vec<PathBuf> {
                 if !name.starts_with('.') && name != "target" && name != "node_modules" {
                     dirs.push(p);
                 }
-            } else if p
-                .extension()
-                .is_some_and(|e| matches!(e.to_str(), Some("adoc" | "asciidoc" | "asc" | "ad")))
-            {
+            } else if is_document(&p) {
                 found.push(p);
             }
         }

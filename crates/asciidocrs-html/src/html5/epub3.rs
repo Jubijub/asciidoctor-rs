@@ -20,7 +20,7 @@ use asciidocrs_parser::{Attributes, Parse};
 
 use super::document::docinfo_with_suffix;
 use super::{Html5, LF, collect_anchors, drop_anchors, escape, quoted_text_attributes};
-use super::{encode_attribute_value, is_uriish, leading_anchor, ruby_to_i};
+use super::{encode_attribute_value, is_uriish, leading_anchor, ruby_to_i, time_anchor};
 
 /// The names of the documents every publication has, which a chapter can't take.
 const RESERVED: &[&str] = &["back-cover", "front-cover", "nav", "toc"];
@@ -1257,14 +1257,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
 
     fn ep_admonition(&self, block: &Block) -> String {
         let name = block.variant.as_deref().unwrap_or("note");
-        let label = block
-            .caption
-            .clone()
-            .or_else(|| {
-                self.attr(block, &format!("{name}-caption"))
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
+        let label = self.admonition_label(block, name);
         let (title, heading) = match self.title(block) {
             Some(title) => (
                 format!("{label}: {}", attribute_text(&title)),
@@ -1734,19 +1727,6 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
         )
     }
 
-    /// The part of a sound or a video to play.
-    fn ep_time(block: &Block) -> String {
-        let (start, end) = (block.metadata.attr("start"), block.metadata.attr("end"));
-        if start.is_none() && end.is_none() {
-            return String::new();
-        }
-        format!(
-            "#t={}{}",
-            start.unwrap_or_default(),
-            end.map_or(String::new(), |e| format!(",{e}"))
-        )
-    }
-
     fn ep_flag(block: &Block, option: &str, on: bool, name: &str) -> String {
         if block.metadata.has_option(option) == on {
             format!(" {name}=\"{name}\"")
@@ -1767,7 +1747,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
             "<figure{} class=\"audioblock{}\">{caption}\n<div class=\"content\">\n<audio src=\"{target}{}\"{}{}{}>\n<div>Your Reading System does not support (this) audio.</div>\n</audio>\n</div>\n</figure>",
             Self::ep_id(block),
             spaced(self.role(block).as_deref()),
-            Self::ep_time(block),
+            time_anchor(block),
             Self::ep_flag(block, "autoplay", true, "autoplay"),
             Self::ep_flag(block, "nocontrols", false, "controls"),
             Self::ep_flag(block, "loop", true, "loop"),
@@ -1799,7 +1779,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
             Self::ep_id(block),
             spaced(self.role(block).as_deref()),
             spaced(m.attr("float")),
-            Self::ep_time(block),
+            time_anchor(block),
             size("width"),
             size("height"),
             Self::ep_flag(block, "autoplay", true, "autoplay"),
@@ -1921,9 +1901,7 @@ document.addEventListener('DOMContentLoaded', function(event, reader) {{
                 return format!("<div class=\"embed\">{content}</div>");
             }
             CellContent::Literal(text) => {
-                let before = self.verbatim.replace(true);
-                let text = self.inlines(text);
-                self.verbatim.set(before);
+                let text = self.verbatim_inlines(text);
                 return format!("<div class=\"literal\"><pre>{text}</pre></div>");
             }
             CellContent::Text(text) => vec![self.inlines(text)],

@@ -12,7 +12,7 @@ use asciidocrs_parser::model::{self, Block, CellContent, Content, Inline, RefVar
 use asciidocrs_parser::{Parse, subs};
 
 use super::document::docinfo;
-use super::{Html5, LF, escape, escape_into, quoted_text_attributes, ruby_to_i};
+use super::{Html5, LF, escape, escape_into, quoted_text_attributes, ruby_to_i, time_anchor};
 
 /// Converts a parsed document to DocBook 5; `standalone` for a whole document, else its body
 /// (`convert_embedded`). The document must be parsed with the attributes of the backend
@@ -1067,16 +1067,7 @@ impl Html5<'_> {
             return String::new();
         }
         let poster = m.attr("poster").unwrap_or_default();
-        let (start, end) = (m.attr("start"), m.attr("end"));
-        let anchor = if start.is_some() || end.is_some() {
-            format!(
-                "#t={}{}",
-                start.unwrap_or_default(),
-                end.map_or(String::new(), |e| format!(",{e}"))
-            )
-        } else {
-            String::new()
-        };
+        let anchor = time_anchor(block);
         let align = m
             .attr("align")
             .map_or(String::new(), |a| format!(" align=\"{a}\""));
@@ -1228,9 +1219,7 @@ impl Html5<'_> {
                 };
             }
             CellContent::Literal(text) => {
-                let before = self.verbatim.replace(true);
-                let text = self.inlines(text);
-                self.verbatim.set(before);
+                let text = self.verbatim_inlines(text);
                 return format!("<literallayout class=\"monospaced\">{text}</literallayout>");
             }
             CellContent::Text(text) => vec![self.inlines(text)],

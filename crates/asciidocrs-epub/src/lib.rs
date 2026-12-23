@@ -448,12 +448,14 @@ body > svg {{
     /// `add_theme_assets`: the stylesheets, from `epub3-stylesdir` if it is set, and the fonts
     /// of the `scripts` of the document.
     fn theme(&mut self) -> Result<(), String> {
-        let custom = self.attr("epub3-stylesdir").map(|dir| self.dir.join(dir));
-        if custom.is_some() && self.safe >= SafeMode::Safe {
-            let dir = self.attr("epub3-stylesdir").unwrap_or_default();
-            self.read(&Path::new(&dir).join("epub3.scss"))
+        let stylesdir = self.attr("epub3-stylesdir");
+        if let Some(dir) = &stylesdir
+            && self.safe >= SafeMode::Safe
+        {
+            self.read(&Path::new(dir).join("epub3.scss"))
                 .map_err(|e| format!("epub3-stylesdir: {e}"))?;
         }
+        let custom = stylesdir.map(|dir| self.dir.join(dir));
         for name in ["epub3", "epub3-css3-only"] {
             let css = compile(&format!("{name}.scss"), custom.as_deref())?;
             self.package

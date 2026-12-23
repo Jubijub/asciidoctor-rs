@@ -8,6 +8,8 @@ use asciidocrs_parser::attrlist::AttrList;
 use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
 use asciidocrs_parser::{SyntaxNode, SyntaxToken, lines};
 
+use crate::tree::{child_token, child_tokens, item_markers};
+
 /// The widest a table may get by aligning its cells; wider, its lines stay as written.
 pub(crate) const TABLE_MAX_WIDTH: usize = 120;
 
@@ -16,9 +18,7 @@ fn start(token: &SyntaxToken) -> usize {
 }
 
 fn delimiter_tokens(block: &SyntaxNode) -> Vec<SyntaxToken> {
-    block
-        .children_with_tokens()
-        .filter_map(SyntaxElement::into_token)
+    child_tokens(block)
         .filter(|t| t.kind() == DELIMITER)
         .collect()
 }
@@ -115,18 +115,6 @@ fn arabic(marker: &str) -> Option<usize> {
     marker.strip_suffix('.')?.parse().ok()
 }
 
-/// The markers of the items of a list (their tokens).
-fn item_markers(list: &SyntaxNode) -> Vec<SyntaxToken> {
-    list.children()
-        .filter(|c| c.kind() == LIST_ITEM)
-        .filter_map(|item| {
-            item.children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .find(|t| t.kind() == LIST_MARKER)
-        })
-        .collect()
-}
-
 /// The lists a list is nested in, up to the block holding it (a delimited block or a
 /// Markdown blockquote starts afresh).
 fn enclosing_lists(list: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
@@ -141,11 +129,7 @@ fn enclosing_lists(list: &SyntaxNode) -> impl Iterator<Item = SyntaxNode> {
 fn has_start(list: &SyntaxNode) -> bool {
     list.children()
         .filter(|c| c.kind() == BLOCK_ATTRIBUTE_LINE)
-        .filter_map(|line| {
-            line.children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .find(|t| t.kind() == ATTRLIST)
-        })
+        .filter_map(|line| child_token(&line, ATTRLIST))
         .any(|list| AttrList::parse(list.text()).get("start").is_some())
 }
 
@@ -209,10 +193,7 @@ pub(crate) fn align_table(block: &SyntaxNode) -> Option<String> {
         .children()
         .filter(|c| c.kind() == BLOCK_ATTRIBUTE_LINE)
     {
-        let list = line
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .find(|t| t.kind() == ATTRLIST)?;
+        let list = child_token(&line, ATTRLIST)?;
         let list = AttrList::parse(list.text());
         if list.get("separator").is_some() || list.get("format").is_some() {
             return None;

@@ -57,7 +57,10 @@ use workspace::{Workspace, json_attributes};
 
 /// A server at work: its state from one message to the next.
 pub struct Session {
-    server: Server,
+    /// The text of each open document, by URI.
+    documents: HashMap<String, String>,
+    workspace: Workspace,
+    utf8: bool,
 }
 
 impl Session {
@@ -90,32 +93,25 @@ impl Session {
             "capabilities": capabilities,
             "serverInfo": { "name": "asciidocrs-lsp", "version": env!("CARGO_PKG_VERSION") },
         });
-        let server = Server {
+        let session = Session {
             documents: HashMap::new(),
             workspace: Workspace::new(params),
             utf8,
         };
-        (Session { server }, result)
+        (session, result)
     }
 
     /// What a message is answered with, in order.
     pub fn handle(&mut self, message: Message) -> Vec<Message> {
         match message {
-            Message::Request(request) => vec![self.server.request(request).into()],
+            Message::Request(request) => vec![self.request(request).into()],
             Message::Notification(notification) => {
-                let answers = self.server.notification(notification);
+                let answers = self.notification(notification);
                 answers.into_iter().map(Message::from).collect()
             }
             Message::Response(_) => Vec::new(),
         }
     }
-}
-
-struct Server {
-    /// The text of each open document, by URI.
-    documents: HashMap<String, String>,
-    workspace: Workspace,
-    utf8: bool,
 }
 
 /// The settings for a document: those of its file's configuration, or the defaults (a
@@ -125,7 +121,23 @@ fn settings(path: Option<&Path>) -> (asciidocrs_lint::Settings, asciidocrs_forma
         .unwrap_or_default()
 }
 
-impl Server {
+/// The `textDocument/publishDiagnostics` notification of a document.
+fn publish(uri: &str, diagnostics: Vec<Value>) -> Notification {
+    Notification::new(
+        "textDocument/publishDiagnostics".to_owned(),
+        json!({ "uri": uri, "diagnostics": diagnostics }),
+    )
+}
+
+fn unsupported(request: Request) -> Response {
+    Response::new_err(
+        request.id,
+        ErrorCode::MethodNotFound as i32,
+        format!("unsupported request {}", request.method),
+    )
+}
+
+impl Session {
     fn notification(&mut self, notification: Notification) -> Vec<Notification> {
         let params = &notification.params;
         let uri = params["textDocument"]["uri"]
@@ -153,10 +165,7 @@ impl Server {
             "textDocument/didSave" => vec![self.diagnostics(&uri)],
             "textDocument/didClose" => {
                 self.documents.remove(&uri);
-                vec![Notification::new(
-                    "textDocument/publishDiagnostics".to_owned(),
-                    json!({ "uri": uri, "diagnostics": [] }),
-                )]
+                vec![publish(&uri, Vec::new())]
             }
             "workspace/didChangeConfiguration" => {
                 self.workspace.configure(&params["settings"]);
@@ -208,11 +217,7 @@ impl Server {
                 | "textDocument/documentSymbol"
                 | "textDocument/hover"
                 | "textDocument/definition" => Response::new_ok(request.id, Value::Null),
-                _ => Response::new_err(
-                    request.id,
-                    ErrorCode::MethodNotFound as i32,
-                    format!("unsupported request {}", request.method),
-                ),
+                _ => unsupported(request),
             };
         };
         let path = uri_to_path(&uri);
@@ -277,29 +282,20 @@ impl Server {
                 let offset = index.offset(&request.params["position"]);
                 links::hover(&text, &context, offset, &index)
             }
-            _ => {
-                return Response::new_err(
-                    request.id,
-                    ErrorCode::MethodNotFound as i32,
-                    format!("unsupported request {}", request.method),
-                );
-            }
+            _ => return unsupported(request),
         };
         Response::new_ok(request.id, result)
     }
 
     /// The diagnostics of an open document.
     fn diagnostics(&self, uri: &str) -> Notification {
+        if !self.workspace.diagnostics {
+            return publish(uri, Vec::new());
+        }
         let text = self.documents.get(uri).map_or("", String::as_str);
         let path = uri_to_path(uri);
         let (settings, _) = settings(path.as_deref());
         let index = LineIndex::new(text, self.utf8);
-        if !self.workspace.diagnostics {
-            return Notification::new(
-                "textDocument/publishDiagnostics".to_owned(),
-                json!({ "uri": uri, "diagnostics": [] }),
-            );
-        }
         let context = self.workspace.context(path.as_deref(), &[]);
         let resolve = |target: &str| context.include(target);
         let lint_context = asciidocrs_lint::Context {
@@ -326,10 +322,7 @@ impl Server {
                     })
                 })
                 .collect();
-        Notification::new(
-            "textDocument/publishDiagnostics".to_owned(),
-            json!({ "uri": uri, "diagnostics": diagnostics }),
-        )
+        publish(uri, diagnostics)
     }
 }
 

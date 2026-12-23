@@ -18,7 +18,7 @@ mod style;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use asciidocrs_format::config::LintConfig;
+use asciidocrs_format::config::{Config, LintConfig};
 
 pub use asciidocrs_format::rules::{RULES, Rule, find_rule};
 
@@ -281,11 +281,7 @@ impl Comments {
 
 /// Adds to `config` the rules its `per-file-ignores` turn off for `path`, the globs relative
 /// to the directory of `config_file` (the configuration file `config` was read from).
-pub fn apply_per_file_ignores(
-    config: &mut asciidocrs_format::config::Config,
-    config_file: Option<&Path>,
-    path: &Path,
-) {
+fn apply_per_file_ignores(config: &mut Config, config_file: Option<&Path>, path: &Path) {
     let Some(base) = config_file.and_then(Path::parent) else {
         return;
     };
@@ -305,15 +301,25 @@ pub fn apply_per_file_ignores(
     config.lint.ignore.extend(ignored);
 }
 
+/// The configuration for a document at `path`: that of `file`, else of the nearest
+/// `asciidoc.toml` above the document (or none), with its `per-file-ignores` applied.
+pub fn config_for(path: &Path, file: Option<&Path>) -> Result<Config, String> {
+    let file = match file {
+        Some(file) => Some(file.to_path_buf()),
+        None => Config::find(path),
+    };
+    let mut config = match &file {
+        Some(file) => Config::load(file)?,
+        None => Config::default(),
+    };
+    apply_per_file_ignores(&mut config, file.as_deref(), path);
+    Ok(config)
+}
+
 /// The settings of the linter and the formatting options for a document at `path`: the
 /// nearest `asciidoc.toml` above it (or none), with its `per-file-ignores`.
 pub fn settings_for(path: &Path) -> Result<(Settings, asciidocrs_format::Options), String> {
-    let file = asciidocrs_format::config::Config::find(path);
-    let mut config = match &file {
-        Some(file) => asciidocrs_format::config::Config::load(file)?,
-        None => asciidocrs_format::config::Config::default(),
-    };
-    apply_per_file_ignores(&mut config, file.as_deref(), path);
+    let config = config_for(path, None)?;
     let settings = Settings::from_config(&config.lint, config.lint_line_width())?;
     Ok((settings, config.format_options()?))
 }

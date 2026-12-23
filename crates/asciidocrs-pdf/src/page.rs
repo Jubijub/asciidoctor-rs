@@ -495,33 +495,14 @@ impl Pages {
                                     font
                                 }
                             };
-                            let size = run.size;
-                            let glyphs: Vec<KrillaGlyph> = run
-                                .glyphs
-                                .iter()
-                                .enumerate()
-                                .map(|(k, g)| {
-                                    // the offsets are relative to where the glyph would be
-                                    // without them: the advances of those before it
-                                    let pen: f32 = run.glyphs[..k].iter().map(|p| p.advance).sum();
-                                    KrillaGlyph::new(
-                                        GlyphId::new(g.id),
-                                        g.advance / size,
-                                        (g.x - pen) / size,
-                                        g.y / size,
-                                        0.0,
-                                        g.range.clone(),
-                                        None,
-                                    )
-                                })
-                                .collect();
+                            let glyphs = krilla_glyphs(run);
                             surface.set_fill(Some(fill(run.brush.color)));
                             surface.draw_glyphs(
                                 Point::from_xy(*x, *y),
                                 &glyphs,
                                 font,
                                 text,
-                                size,
+                                run.size,
                                 false,
                             );
                         }
@@ -535,49 +516,14 @@ impl Pages {
                             radius,
                             dash,
                         } => {
-                            let Some(rect) = Rect::from_xywh(*x, *y, w.max(0.01), h.max(0.01))
+                            let Some(path) = rect_path(*x, *y, *w, *h, *radius, dash.is_some())
                             else {
                                 continue;
                             };
-                            let mut path = PathBuilder::new();
-                            let r = radius.min(w / 2.0).min(h / 2.0);
-                            if r > 0.0 {
-                                // a rounded rectangle, its corners as quarter circles (cubic)
-                                let k = 0.552_284_8 * r;
-                                let (x0, y0, x1, y1) = (*x, *y, x + w, y + h);
-                                path.move_to(x0 + r, y0);
-                                path.line_to(x1 - r, y0);
-                                path.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
-                                path.line_to(x1, y1 - r);
-                                path.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
-                                path.line_to(x0 + r, y1);
-                                path.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
-                                path.line_to(x0, y0 + r);
-                                path.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
-                                path.close();
-                            } else if dash.is_some() {
-                                // from the bottom left corner, as Prawn's `re`, so the dashes
-                                // fall where its do
-                                let (x0, y0, x1, y1) = (*x, *y, x + w, y + h);
-                                path.move_to(x0, y1);
-                                path.line_to(x1, y1);
-                                path.line_to(x1, y0);
-                                path.line_to(x0, y0);
-                                path.close();
-                            } else {
-                                path.push_rect(rect);
-                            }
-                            let Some(path) = path.finish() else { continue };
                             surface.set_fill(f.map(fill));
-                            surface.set_stroke(stroke.map(|(color, width)| Stroke {
-                                paint: rgb::Color::new(color[0], color[1], color[2]).into(),
-                                width,
-                                dash: dash.map(|(on, off)| krilla::paint::StrokeDash {
-                                    array: vec![on, off],
-                                    offset: 0.0,
-                                }),
-                                ..Default::default()
-                            }));
+                            surface.set_stroke(
+                                stroke.map(|(color, width)| stroke_style(color, width, *dash)),
+                            );
                             surface.draw_path(&path);
                             surface.set_stroke(None);
                         }
@@ -595,15 +541,7 @@ impl Pages {
                             path.line_to(*x2, *y2);
                             let Some(path) = path.finish() else { continue };
                             surface.set_fill(None);
-                            surface.set_stroke(Some(Stroke {
-                                paint: rgb::Color::new(color[0], color[1], color[2]).into(),
-                                width: *width,
-                                dash: dash.map(|(on, off)| krilla::paint::StrokeDash {
-                                    array: vec![on, off],
-                                    offset: 0.0,
-                                }),
-                                ..Default::default()
-                            }));
+                            surface.set_stroke(Some(stroke_style(*color, *width, *dash)));
                             surface.draw_path(&path);
                             surface.set_stroke(None);
                         }
@@ -659,6 +597,81 @@ impl Pages {
             pdf_page.finish();
         }
         document.finish().map_err(describe)
+    }
+}
+
+/// The glyphs of a run for krilla, in ems.
+fn krilla_glyphs(run: &GlyphRun) -> Vec<KrillaGlyph> {
+    let size = run.size;
+    run.glyphs
+        .iter()
+        .enumerate()
+        .map(|(k, g)| {
+            // the offsets are relative to where the glyph would be without them: the advances
+            // of those before it
+            let pen: f32 = run.glyphs[..k].iter().map(|p| p.advance).sum();
+            KrillaGlyph::new(
+                GlyphId::new(g.id),
+                g.advance / size,
+                (g.x - pen) / size,
+                g.y / size,
+                0.0,
+                g.range.clone(),
+                None,
+            )
+        })
+        .collect()
+}
+
+/// The outline of a rectangle, with rounded corners for a `radius`.
+fn rect_path(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    dashed: bool,
+) -> Option<krilla::geom::Path> {
+    let rect = Rect::from_xywh(x, y, w.max(0.01), h.max(0.01))?;
+    let mut path = PathBuilder::new();
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    let (x0, y0, x1, y1) = (x, y, x + w, y + h);
+    if r > 0.0 {
+        // a rounded rectangle, its corners as quarter circles (cubic)
+        let k = 0.552_284_8 * r;
+        path.move_to(x0 + r, y0);
+        path.line_to(x1 - r, y0);
+        path.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+        path.line_to(x1, y1 - r);
+        path.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+        path.line_to(x0 + r, y1);
+        path.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
+        path.line_to(x0, y0 + r);
+        path.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
+        path.close();
+    } else if dashed {
+        // from the bottom left corner, as Prawn's `re`, so the dashes fall where its do
+        path.move_to(x0, y1);
+        path.line_to(x1, y1);
+        path.line_to(x1, y0);
+        path.line_to(x0, y0);
+        path.close();
+    } else {
+        path.push_rect(rect);
+    }
+    path.finish()
+}
+
+/// A stroke of a colour and a width, dashed (a dash and a gap) or not.
+fn stroke_style(color: Rgb, width: f32, dash: Option<(f32, f32)>) -> Stroke {
+    Stroke {
+        paint: rgb::Color::new(color[0], color[1], color[2]).into(),
+        width,
+        dash: dash.map(|(on, off)| krilla::paint::StrokeDash {
+            array: vec![on, off],
+            offset: 0.0,
+        }),
+        ..Default::default()
     }
 }
 

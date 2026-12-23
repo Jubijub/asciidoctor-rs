@@ -371,6 +371,69 @@ impl Loader {
         Ok(theme)
     }
 
+    /// The font catalog (`font_catalog`): for each family, the path of each of its styles (one
+    /// path is all four), over the catalog there is when it has `merge`.
+    fn font_catalog(&mut self, val: &YamlOwned, data: &Theme) -> Value {
+        match val {
+            YamlOwned::Mapping(map) => {
+                let merge = map
+                    .iter()
+                    .any(|(k, _)| yaml_str(k).as_deref() == Some("merge"));
+                let mut catalog = match (merge, data.get("font_catalog")) {
+                    (true, Some(Value::Map(existing))) => existing.clone(),
+                    _ => BTreeMap::new(),
+                };
+                for (name, styles) in map {
+                    let Some(name) = yaml_str(name) else { continue };
+                    if name == "merge" {
+                        continue;
+                    }
+                    let styles: Vec<(String, String)> = match styles {
+                        YamlOwned::Mapping(m) => m
+                            .iter()
+                            .filter_map(|(s, p)| match p {
+                                YamlOwned::Value(ScalarOwned::String(p)) => {
+                                    Some((yaml_str(s)?, p.clone()))
+                                }
+                                _ => {
+                                    // Ruby fails on a path that isn't a string
+                                    self.error.get_or_insert_with(|| {
+                                        format!("font catalog: the path of {name} is not a string")
+                                    });
+                                    None
+                                }
+                            })
+                            .collect(),
+                        other => match yaml_str(other) {
+                            Some(path) => vec![("*".to_owned(), path)],
+                            None => continue,
+                        },
+                    };
+                    let mut accum = BTreeMap::new();
+                    for (style, path) in styles {
+                        let path = self.expand_vars(&path, data).to_ruby_s();
+                        match style.as_str() {
+                            "*" => {
+                                for s in ["normal", "bold", "italic", "bold_italic"] {
+                                    accum.insert(s.to_owned(), Value::Str(path.clone()));
+                                }
+                            }
+                            "regular" => {
+                                accum.insert("normal".to_owned(), Value::Str(path));
+                            }
+                            other => {
+                                accum.insert(other.to_owned(), Value::Str(path));
+                            }
+                        }
+                    }
+                    catalog.insert(name, Value::Map(accum));
+                }
+                Value::Map(catalog)
+            }
+            _ => Value::Null,
+        }
+    }
+
     /// `process_entry`: a key and its value, flattened into the theme.
     fn process_entry(&mut self, key: &str, val: &YamlOwned, data: &mut Theme, normalize: bool) {
         let mut key = if normalize && key.contains('-') {
@@ -391,66 +454,7 @@ impl Loader {
             return;
         }
         if key == "font_catalog" {
-            let value = match val {
-                YamlOwned::Mapping(map) => {
-                    let merge = map
-                        .iter()
-                        .any(|(k, _)| yaml_str(k).as_deref() == Some("merge"));
-                    let mut catalog = match (merge, data.get("font_catalog")) {
-                        (true, Some(Value::Map(existing))) => existing.clone(),
-                        _ => BTreeMap::new(),
-                    };
-                    for (name, styles) in map {
-                        let Some(name) = yaml_str(name) else { continue };
-                        if name == "merge" {
-                            continue;
-                        }
-                        let styles: Vec<(String, String)> = match styles {
-                            YamlOwned::Mapping(m) => m
-                                .iter()
-                                .filter_map(|(s, p)| match p {
-                                    YamlOwned::Value(ScalarOwned::String(p)) => {
-                                        Some((yaml_str(s)?, p.clone()))
-                                    }
-                                    _ => {
-                                        // Ruby fails on a path that isn't a string
-                                        self.error.get_or_insert_with(|| {
-                                            format!(
-                                                "font catalog: the path of {name} is not a string"
-                                            )
-                                        });
-                                        None
-                                    }
-                                })
-                                .collect(),
-                            other => match yaml_str(other) {
-                                Some(path) => vec![("*".to_owned(), path)],
-                                None => continue,
-                            },
-                        };
-                        let mut accum = BTreeMap::new();
-                        for (style, path) in styles {
-                            let path = self.expand_vars(&path, data).to_ruby_s();
-                            match style.as_str() {
-                                "*" => {
-                                    for s in ["normal", "bold", "italic", "bold_italic"] {
-                                        accum.insert(s.to_owned(), Value::Str(path.clone()));
-                                    }
-                                }
-                                "regular" => {
-                                    accum.insert("normal".to_owned(), Value::Str(path));
-                                }
-                                other => {
-                                    accum.insert(other.to_owned(), Value::Str(path));
-                                }
-                            }
-                        }
-                        catalog.insert(name, Value::Map(accum));
-                    }
-                    Value::Map(catalog)
-                }
-                _ => Value::Null,
-            };
+            let value = self.font_catalog(val, data);
             data.set(&key, value);
             return;
         }

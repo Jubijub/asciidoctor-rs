@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use asciidocrs_format::config::{self, Config};
+use asciidocrs_format::config;
 use asciidocrs_lint::{Diagnostic, RULES, Settings, find_rule, lint};
 
 /// Lints AsciiDoc documents: the files given, and the .adoc, .asciidoc, .asc and .ad files of
@@ -53,7 +53,8 @@ struct Args {
     json: bool,
 }
 
-fn parse_args() -> Result<Args, String> {
+/// The arguments; `--completions` and `--list-rules` are answered here.
+fn parse_args() -> Args {
     use clap::{CommandFactory, Parser};
     let mut args = Args::parse();
     if let Some(shell) = args.completions {
@@ -99,21 +100,11 @@ fn parse_args() -> Result<Args, String> {
         })
         .collect();
     args.json = args.output_format == "json";
-    Ok(args)
+    args
 }
 
-const USAGE: &str = "Run asciidocrs-lint --help for the options.";
-
 fn settings(args: &Args, path: &Path) -> Result<(Settings, asciidocrs_format::Options), String> {
-    let file = match &args.config {
-        Some(file) => Some(file.clone()),
-        None => Config::find(path),
-    };
-    let mut config = match &file {
-        Some(file) => Config::load(file)?,
-        None => Config::default(),
-    };
-    asciidocrs_lint::apply_per_file_ignores(&mut config, file.as_deref(), path);
+    let mut config = asciidocrs_lint::config_for(path, args.config.as_deref())?;
     if let Some(select) = &args.select {
         config.lint.select = Some(select.clone());
     }
@@ -158,14 +149,112 @@ fn main() -> ExitCode {
     asciidocrs_parser::with_large_stack(run_cli)
 }
 
-fn run_cli() -> ExitCode {
-    let args = match parse_args() {
-        Ok(args) => args,
-        Err(e) => {
-            eprintln!("asciidocrs-lint: {e}\n\n{USAGE}");
-            return ExitCode::from(2);
+/// What was found so far: printed as it comes, or kept for the end (JSON).
+#[derive(Default)]
+struct Report {
+    json: bool,
+    count: usize,
+    fixable: usize,
+    errors: usize,
+    out: Vec<serde_json::Value>,
+}
+
+impl Report {
+    fn add(&mut self, file: &str, src: &str, diagnostics: Vec<Diagnostic>) {
+        for d in diagnostics {
+            self.count += 1;
+            self.fixable += usize::from(d.rule.fixable);
+            if self.json {
+                self.out.push(json(file, &d, src));
+            } else {
+                println!(
+                    "{file}:{}:{}: {} {}{}",
+                    d.line,
+                    d.column,
+                    d.rule.code,
+                    if d.rule.fixable { "[*] " } else { "" },
+                    d.message
+                );
+            }
         }
+    }
+
+    fn error(&mut self, message: impl std::fmt::Display) {
+        eprintln!("asciidocrs-lint: {message}");
+        self.errors += 1;
+    }
+
+    /// The end of the report, and the exit status.
+    fn finish(self) -> ExitCode {
+        let (count, fixable) = (self.count, self.fixable);
+        if self.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::Value::Array(self.out))
+                    .unwrap_or_default()
+            );
+        } else if count > 0 {
+            let plural = if count == 1 { "" } else { "s" };
+            if fixable > 0 {
+                println!(
+                    "Found {count} problem{plural} ({fixable} fixed by asciidocrs-format, marked [*])."
+                );
+            } else {
+                println!("Found {count} problem{plural}.");
+            }
+        }
+        if self.errors > 0 {
+            ExitCode::from(2)
+        } else if count > 0 {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+/// Lints the standard input.
+fn lint_stdin(args: &Args, report: &mut Report) {
+    if args.fix {
+        return report
+            .error("--fix works on files (asciidocrs-format - formats the standard input)");
+    }
+    let mut src = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut src) {
+        return report.error(format_args!("cannot read the standard input: {e}"));
+    }
+    match settings(args, Path::new(".")) {
+        Ok((settings, _)) => report.add("-", &src, lint(&src, None, &settings)),
+        Err(e) => report.error(e),
+    }
+}
+
+/// Lints a file, formatted first with `--fix`.
+fn lint_file(args: &Args, file: &Path, report: &mut Report) {
+    let mut src = match std::fs::read_to_string(file) {
+        Ok(src) => src,
+        Err(e) => return report.error(format_args!("{}: {e}", file.display())),
     };
+    let (settings, options) = match settings(args, file) {
+        Ok(found) => found,
+        Err(e) => return report.error(e),
+    };
+    if args.fix {
+        match asciidocrs_format::format(&src, &options) {
+            Ok(formatted) if formatted.text != src => match std::fs::write(file, &formatted.text) {
+                Ok(()) => src = formatted.text,
+                Err(e) => report.error(format_args!("{}: {e}", file.display())),
+            },
+            Ok(_) => {}
+            Err(e) => eprintln!("asciidocrs-lint: {}: {e}", file.display()),
+        }
+    }
+    let shown = file.display().to_string();
+    report.add(&shown, &src, lint(&src, Some(file), &settings));
+}
+
+fn run_cli() -> ExitCode {
+    let args = parse_args();
     // a rule named on the command line must exist
     for key in args
         .select
@@ -179,114 +268,23 @@ fn run_cli() -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let (mut count, mut fixable, mut errors) = (0, 0, 0);
-    let mut out = Vec::new();
-    let mut report = |file: &str, src: &str, diagnostics: Vec<Diagnostic>| {
-        for d in diagnostics {
-            count += 1;
-            fixable += usize::from(d.rule.fixable);
-            if args.json {
-                out.push(json(file, &d, src));
-            } else {
-                println!(
-                    "{file}:{}:{}: {} {}{}",
-                    d.line,
-                    d.column,
-                    d.rule.code,
-                    if d.rule.fixable { "[*] " } else { "" },
-                    d.message
-                );
-            }
-        }
+    let mut report = Report {
+        json: args.json,
+        ..Report::default()
     };
     for path in &args.paths {
         if path.as_os_str() == "-" {
-            if args.fix {
-                eprintln!(
-                    "asciidocrs-lint: --fix works on files (asciidocrs-format - formats the standard input)"
-                );
-                errors += 1;
-                continue;
-            }
-            let mut src = String::new();
-            if let Err(e) = std::io::stdin().read_to_string(&mut src) {
-                eprintln!("asciidocrs-lint: cannot read the standard input: {e}");
-                errors += 1;
-                continue;
-            }
-            match settings(&args, Path::new(".")) {
-                Ok((settings, _)) => report("-", &src, lint(&src, None, &settings)),
-                Err(e) => {
-                    eprintln!("asciidocrs-lint: {e}");
-                    errors += 1;
-                }
-            }
-            continue;
-        }
-        if !path.exists() {
-            eprintln!(
-                "asciidocrs-lint: {}: no such file or directory",
+            lint_stdin(&args, &mut report);
+        } else if !path.exists() {
+            report.error(format_args!(
+                "{}: no such file or directory",
                 path.display()
-            );
-            errors += 1;
-            continue;
-        }
-        for file in config::documents(path) {
-            let src = match std::fs::read_to_string(&file) {
-                Ok(src) => src,
-                Err(e) => {
-                    eprintln!("asciidocrs-lint: {}: {e}", file.display());
-                    errors += 1;
-                    continue;
-                }
-            };
-            match settings(&args, &file) {
-                Ok((settings, options)) => {
-                    let mut src = src;
-                    if args.fix {
-                        match asciidocrs_format::format(&src, &options) {
-                            Ok(formatted) if formatted.text != src => {
-                                if let Err(e) = std::fs::write(&file, &formatted.text) {
-                                    eprintln!("asciidocrs-lint: {}: {e}", file.display());
-                                    errors += 1;
-                                } else {
-                                    src = formatted.text;
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(e) => eprintln!("asciidocrs-lint: {}: {e}", file.display()),
-                        }
-                    }
-                    let shown = file.display().to_string();
-                    report(&shown, &src, lint(&src, Some(&file), &settings));
-                }
-                Err(e) => {
-                    eprintln!("asciidocrs-lint: {e}");
-                    errors += 1;
-                }
+            ));
+        } else {
+            for file in config::documents(path) {
+                lint_file(&args, &file, &mut report);
             }
         }
     }
-    if args.json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&serde_json::Value::Array(out)).unwrap_or_default()
-        );
-    } else if count > 0 {
-        let plural = if count == 1 { "" } else { "s" };
-        if fixable > 0 {
-            println!(
-                "Found {count} problem{plural} ({fixable} fixed by asciidocrs-format, marked [*])."
-            );
-        } else {
-            println!("Found {count} problem{plural}.");
-        }
-    }
-    if errors > 0 {
-        ExitCode::from(2)
-    } else if count > 0 {
-        ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
-    }
+    report.finish()
 }

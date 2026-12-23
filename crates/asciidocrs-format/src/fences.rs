@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
+use asciidocrs_parser::syntax::SyntaxKind::*;
 use asciidocrs_parser::{Attributes, SyntaxNode, lines, parse_document};
 
 /// Where the delimiters of a document get out of step.
@@ -44,9 +44,7 @@ pub fn out_of_step(src: &str) -> Vec<OutOfStep> {
         .descendants()
         .filter(|n| n.kind() == DELIMITED_BLOCK)
         .map(|n| {
-            let delimiters = n
-                .children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
+            let delimiters = crate::tree::child_tokens(&n)
                 .filter(|t| t.kind() == DELIMITER)
                 .map(|t| t.text_range().start().into()..t.text_range().end().into())
                 .collect();

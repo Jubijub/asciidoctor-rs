@@ -70,6 +70,57 @@ pub struct SourceMap {
     pub(crate) nested: bool,
 }
 
+/// Follows the lines of an expanded text, in order, through the inclusions of its
+/// [`SourceMap`]: the number of each line in its file, and the inclusions it is in.
+pub(crate) struct LineTracker<'m> {
+    map: &'m SourceMap,
+    /// The inclusions the current line is in, innermost last, with the line number to go
+    /// back to after each one.
+    within: Vec<(usize, usize)>,
+    next_inclusion: usize,
+    /// The number of the current line in its file (0 before the first line).
+    pub lineno: usize,
+}
+
+impl<'m> LineTracker<'m> {
+    pub fn new(map: &'m SourceMap) -> Self {
+        LineTracker {
+            map,
+            within: Vec::new(),
+            next_inclusion: 0,
+            lineno: 0,
+        }
+    }
+
+    /// Moves on to the line that starts at `pos`, and gives its number in its file.
+    pub fn advance(&mut self, pos: usize) -> usize {
+        let inclusions = &self.map.inclusions;
+        while let Some(&(i, saved)) = self.within.last() {
+            if inclusions[i].range.end > pos {
+                break;
+            }
+            self.lineno = saved;
+            self.within.pop();
+        }
+        while let Some(inc) = inclusions.get(self.next_inclusion)
+            && inc.range.start <= pos
+        {
+            if inc.range.start == pos && inc.range.end > pos {
+                self.within.push((self.next_inclusion, self.lineno));
+                self.lineno = inc.lineno - 1;
+            }
+            self.next_inclusion += 1;
+        }
+        self.lineno += 1;
+        self.lineno
+    }
+
+    /// The inclusions the current line is in, outermost first.
+    pub fn inclusions(&self) -> impl DoubleEndedIterator<Item = &'m Inclusion> + '_ {
+        self.within.iter().map(|&(i, _)| &self.map.inclusions[i])
+    }
+}
+
 impl SourceMap {
     pub(crate) fn handled(&self, offset: usize) -> Option<bool> {
         self.handled
@@ -186,14 +237,18 @@ impl FsLoader {
         let base = normalize(&self.base_dir);
         let jail = self.jail.then_some(&base);
         let target_path = Path::new(target);
+        // a path outside of the jail is moved into it
+        let jailed = |path: &Path, jail: &Path| {
+            jail.join(
+                path.components()
+                    .filter(|c| matches!(c, Component::Normal(_)))
+                    .collect::<PathBuf>(),
+            )
+        };
         if target_path.is_absolute() {
             let path = normalize(target_path);
             return match jail {
-                Some(jail) if !path.starts_with(jail) => jail.join(
-                    path.components()
-                        .filter(|c| matches!(c, Component::Normal(_)))
-                        .collect::<PathBuf>(),
-                ),
+                Some(jail) if !path.starts_with(jail) => jailed(&path, jail),
                 _ => path,
             };
         }
@@ -215,12 +270,7 @@ impl FsLoader {
             }
         }
         match jail {
-            Some(jail) if !resolved.starts_with(jail) => jail.join(
-                target_path
-                    .components()
-                    .filter(|c| matches!(c, Component::Normal(_)))
-                    .collect::<PathBuf>(),
-            ),
+            Some(jail) if !resolved.starts_with(jail) => jailed(target_path, jail),
             _ => resolved,
         }
     }
@@ -342,11 +392,11 @@ impl Piece {
     }
 }
 
-/// `ASCIIDOC_EXTENSIONS`: the files whose lines are preprocessed.
+/// `ASCIIDOC_EXTENSIONS`: the extensions of the files whose lines are preprocessed.
+pub(crate) const ASCIIDOC_EXTENSIONS: [&str; 5] = [".adoc", ".asciidoc", ".asc", ".ad", ".txt"];
+
 fn is_asciidoc(path: &str) -> bool {
-    [".adoc", ".asciidoc", ".asc", ".ad", ".txt"]
-        .iter()
-        .any(|ext| path.ends_with(ext))
+    ASCIIDOC_EXTENSIONS.iter().any(|ext| path.ends_with(ext))
 }
 
 /// `Helpers.uriish?`: `UriSniffRx = %r(\A\p{Alpha}[\p{Alnum}.+-]+:/{0,2})`.
@@ -434,11 +484,14 @@ fn resolve(
     } else {
         AttrList::parse(attrlist)
     };
-    let optional = ["opts", "options"].iter().any(|n| {
-        parsed
-            .get(n)
-            .is_some_and(|v| v.split(',').any(|o| o.trim() == "optional"))
-    });
+    let has_option = |option: &str| {
+        ["opts", "options"]
+            .iter()
+            .filter_map(|n| parsed.get(n))
+            .flat_map(|v| v.split(','))
+            .any(|o| o.trim() == option)
+    };
+    let optional = has_option("optional");
     let target = if p.target.contains('{') {
         attrs.substitute(&p.target)
     } else {
@@ -557,12 +610,7 @@ fn resolve(
     let Some((mut body, mut lineno, partial)) = selected else {
         return Action::Drop;
     };
-    let options = ["opts", "options"]
-        .iter()
-        .filter_map(|n| parsed.get(n))
-        .flat_map(|v| v.split(','))
-        .map(str::trim);
-    if options.clone().any(|o| o == "skip-front-matter") {
+    if has_option("skip-front-matter") {
         let (rest, skipped) = skip_front_matter(&body);
         lineno += skipped;
         body = rest.to_owned();

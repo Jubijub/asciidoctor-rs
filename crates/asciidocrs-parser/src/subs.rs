@@ -312,17 +312,15 @@ fn entity(chars: &[char], i: usize) -> Option<(usize, String)> {
 /// after a line comment `//`, `#`, `--` or `;;`) is `<n>`, as the reference adapters give it;
 /// `<.>` is numbered in order. An escaped one (`\<1>`) stays, without the backslash.
 pub fn callouts(text: &str) -> String {
-    callouts_found(text, None).0
+    callouts_found(text).0
 }
 
 /// [`callouts`], and the numbers of the callouts found, in order (escaped ones left out), as
-/// `catalog_callouts` registers them. With a `line_comment` (the `line-comment` attribute),
-/// a callout may follow that comment rather than `//`, `#`, `--` or `;;`, and has no XML
-/// guard (`CalloutExtractRxMap`).
-pub fn callouts_found(text: &str, line_comment: Option<&str>) -> (String, Vec<String>) {
+/// `catalog_callouts` registers them.
+pub fn callouts_found(text: &str) -> (String, Vec<String>) {
     let mut out = String::with_capacity(text.len());
     let mut found = Vec::new();
-    for piece in callout_pieces(text, line_comment) {
+    for piece in callout_pieces(text, None) {
         match piece {
             CalloutPiece::Text(t) => out.push_str(&t),
             CalloutPiece::Callout { number, .. } => {
@@ -349,7 +347,9 @@ pub enum CalloutPiece {
 }
 
 /// The pieces of verbatim text around its callouts (see [`callouts_found`]): an escaped
-/// callout is text, without its backslash.
+/// callout is text, without its backslash. With a `line_comment` (the `line-comment`
+/// attribute), a callout may follow that comment rather than `//`, `#`, `--` or `;;`, and
+/// has no XML guard (`CalloutExtractRxMap`).
 pub fn callout_pieces(text: &str, line_comment: Option<&str>) -> Vec<CalloutPiece> {
     let mut autonum = 0;
     let mut pieces: Vec<CalloutPiece> = Vec::new();

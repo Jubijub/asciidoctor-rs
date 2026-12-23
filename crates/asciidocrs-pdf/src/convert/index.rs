@@ -199,9 +199,10 @@ impl Layout<'_> {
         let term_spacing = self.num("description_list_term_spacing").unwrap_or(3.0);
         let line = self.lay_out(&Rich::plain("A"), &base, f32::MAX).height();
         for (name, terms) in &categories {
-            // `bounds.move_past_bottom` unless the category and two lines fit
+            // the next column or page (`bounds.move_past_bottom`) unless the category and two
+            // lines fit
             if self.y + term_spacing + 2.0 * line > self.bottom() {
-                self.next_column();
+                self.new_page();
             }
             let mut category_base = base.clone();
             category_base.align = Alignment::Left;
@@ -218,7 +219,7 @@ impl Layout<'_> {
             }
             let margin = self.prose_margin();
             if self.y + margin > self.bottom() {
-                self.next_column();
+                self.new_page();
             } else {
                 self.y += margin;
             }
@@ -286,24 +287,15 @@ impl Layout<'_> {
     /// whole width, the others `hang` in.
     fn hanging_text(&mut self, rich: &Rich, base: &Base, hang: f32) {
         let laid = self.lay_out(rich, base, self.width);
-        match laid.line_start(1) {
-            Some(end) if laid.lines.len() > 1 => {
-                let first = Laid {
-                    lines: laid.lines[..1].to_vec(),
-                    ..laid.clone()
-                };
+        match laid.first_line() {
+            Some((first, end)) => {
                 self.draw_text(&first, self.x);
                 let rest = rich_slice(rich, end..rich.text.len());
                 let rest = self.lay_out(&rest, base, self.width - hang);
                 self.draw_text(&rest, self.x + hang);
             }
-            _ => self.draw_text(&laid, self.x),
+            None => self.draw_text(&laid, self.x),
         }
-    }
-
-    /// The next column of a column flow, or the next page (`move_past_bottom`).
-    pub(super) fn next_column(&mut self) {
-        self.new_page();
     }
 }
 

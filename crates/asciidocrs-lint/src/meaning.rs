@@ -5,13 +5,18 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use asciidocrs_format::tree::{child_token, child_tokens, item_markers};
 use asciidocrs_parser::attrlist::AttrList;
 use asciidocrs_parser::include::SourceMap;
-use asciidocrs_parser::model::{self, Block, CellContent, Content, Inline, RefVariant};
 use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
 use asciidocrs_parser::{Parse, SyntaxNode};
+use rowan::TextRange;
 
 use crate::{Context, Finding, LineIndex, Settings};
+
+mod targets;
+
+use targets::Targets;
 
 /// Attributes Asciidoctor (or its CLI) sets that the parse may not know of, and the
 /// intrinsic ones (`INTRINSIC_ATTRIBUTES`), which a reference gives even when they're not set.
@@ -173,23 +178,39 @@ impl Lint<'_> {
         Some(Finding::new(code, start, end.min(self.src.len()), message))
     }
 
+    /// A finding at a node or a token (its range in the expanded text).
+    fn at_range(
+        &self,
+        code: &'static str,
+        range: TextRange,
+        message: impl Into<String>,
+    ) -> Option<Finding> {
+        self.at(code, range.start().into(), range.end().into(), message)
+    }
+
+    /// Where an offset of the expanded text is, for a message.
+    fn place(&self, offset: usize) -> String {
+        match to_source(&self.parse.source_map, offset) {
+            Some(o) => format!("line {}", self.index.position(o).0),
+            None => "an included file".to_owned(),
+        }
+    }
+
     /// AD101 and AD102: the levels of sections.
     fn sections(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
-        let level_of = |section: &SyntaxNode| -> Option<(usize, SyntaxNode)> {
-            let title = section.children().find(|c| c.kind() == SECTION_TITLE)?;
-            let line = title
-                .children_with_tokens()
-                .find(|e| matches!(e.kind(), HEADING_MARKER | INLINES))
-                .map_or(start(&title), |e| e.text_range().start().into());
-            let level = self.parse.section_levels.get(&line).copied().or_else(|| {
-                title
+        let level_of =
+            |section: &SyntaxNode| -> Option<(usize, SyntaxNode)> {
+                let title = section.children().find(|c| c.kind() == SECTION_TITLE)?;
+                let line = title
                     .children_with_tokens()
-                    .filter_map(SyntaxElement::into_token)
-                    .find(|t| t.kind() == HEADING_MARKER)
-                    .map(|m| m.text().len() - 1)
-            })?;
-            Some((level, title))
-        };
+                    .find(|e| matches!(e.kind(), HEADING_MARKER | INLINES))
+                    .map_or(start(&title), |e| e.text_range().start().into());
+                let level =
+                    self.parse.section_levels.get(&line).copied().or_else(|| {
+                        child_token(&title, HEADING_MARKER).map(|m| m.text().len() - 1)
+                    })?;
+                Some((level, title))
+            };
         for section in root.descendants().filter(|n| n.kind() == SECTION) {
             let Some((level, title)) = level_of(&section) else {
                 continue;
@@ -201,22 +222,19 @@ impl Lint<'_> {
                 .and_then(|p| level_of(&p))
                 .map(|(l, _)| l);
             let range = title.text_range();
-            let (s, e) = (range.start().into(), range.end().into());
             if level == 0 && self.parse.doctype != "book" {
-                found.extend(self.at(
+                found.extend(self.at_range(
                     "AD102",
-                    s,
-                    e,
+                    range,
                     "Level-0 section in a document that isn't a book (doctype `book`)",
                 ));
                 continue;
             }
             let expected = parent.map_or(1, |p| p + 1);
             if level > expected {
-                found.extend(self.at(
+                found.extend(self.at_range(
                     "AD101",
-                    s,
-                    e,
+                    range,
                     format!("Section title out of sequence: expected level {expected}, got level {level}"),
                 ));
             }
@@ -228,20 +246,12 @@ impl Lint<'_> {
     fn explicit_ids(&self, root: &SyntaxNode) -> Vec<(String, usize, usize)> {
         let mut ids = Vec::new();
         for node in root.descendants() {
-            let attrlist = || {
-                node.children_with_tokens()
-                    .filter_map(SyntaxElement::into_token)
-                    .find(|t| t.kind() == ATTRLIST)
-            };
+            let attrlist = || child_token(&node, ATTRLIST);
             let id = match node.kind() {
                 BLOCK_ANCHOR | INLINE_ANCHOR => match attrlist() {
                     Some(list) => list.text().split(',').next().map(|s| s.trim().to_owned()),
                     // `anchor:id[]`
-                    None => node
-                        .children_with_tokens()
-                        .filter_map(SyntaxElement::into_token)
-                        .find(|t| t.kind() == MACRO_TARGET)
-                        .map(|t| t.text().to_owned()),
+                    None => child_token(&node, MACRO_TARGET).map(|t| t.text().to_owned()),
                 },
                 BLOCK_ATTRIBUTE_LINE => attrlist().and_then(|list| {
                     let list = AttrList::parse(list.text());
@@ -263,10 +273,7 @@ impl Lint<'_> {
         for (id, s, e) in self.explicit_ids(root) {
             match first.get(&id) {
                 Some(&at) => {
-                    let place = match to_source(&self.parse.source_map, at) {
-                        Some(o) => format!("line {}", self.index.position(o).0),
-                        None => "an included file".to_owned(),
-                    };
+                    let place = self.place(at);
                     found.extend(self.at(
                         "AD103",
                         s,
@@ -311,10 +318,7 @@ impl Lint<'_> {
         for (title, (s, e)) in &targets.sections {
             match seen.get(title.as_str()) {
                 Some(&first) => {
-                    let place = match to_source(&self.parse.source_map, first) {
-                        Some(o) => format!("line {}", self.index.position(o).0),
-                        None => "an included file".to_owned(),
-                    };
+                    let place = self.place(first);
                     found.extend(self.at(
                         "AD114",
                         *s,
@@ -408,9 +412,7 @@ impl Lint<'_> {
         }
         // the cells that hold AsciiDoc are documents of their own
         for cell in root.descendants().filter(|n| n.kind() == TABLE_CELL) {
-            let mut tokens = cell
-                .children_with_tokens()
-                .filter_map(SyntaxElement::into_token);
+            let mut tokens = child_tokens(&cell);
             if !tokens
                 .next()
                 .is_some_and(|t| t.kind() == CELL_SPEC && t.text().trim_end().ends_with('a'))
@@ -464,22 +466,15 @@ impl Lint<'_> {
     /// AD108: images without alt text.
     fn images(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
         for node in root.descendants() {
-            let name = node
-                .children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .find(|t| t.kind() == MACRO_NAME)
-                .map(|t| t.text().to_owned());
+            let name = child_token(&node, MACRO_NAME).map(|t| t.text().to_owned());
             let missing = match node.kind() {
-                BLOCK_MACRO if name.as_deref() == Some("image::") => node
-                    .children_with_tokens()
-                    .filter_map(SyntaxElement::into_token)
-                    .find(|t| t.kind() == ATTRLIST)
+                BLOCK_MACRO if name.as_deref() == Some("image::") => child_token(&node, ATTRLIST)
                     .is_none_or(|list| {
-                        AttrList::parse(list.text())
-                            .positional
+                        let list = AttrList::parse(list.text());
+                        list.positional
                             .first()
                             .is_none_or(|alt| alt.as_deref().is_none_or(|a| a.trim().is_empty()))
-                            && AttrList::parse(list.text()).get("alt").is_none()
+                            && list.get("alt").is_none()
                     }),
                 INLINE_IMAGE if name.as_deref() == Some("image:") => {
                     !node.children().any(|c| c.kind() == LINK_TEXT)
@@ -488,196 +483,17 @@ impl Lint<'_> {
                 _ => false,
             };
             if missing {
-                let range = node.text_range();
-                found.extend(self.at(
-                    "AD108",
-                    range.start().into(),
-                    range.end().into(),
-                    "Image without alt text",
-                ));
+                found.extend(self.at_range("AD108", node.text_range(), "Image without alt text"));
             }
         }
     }
 }
 
-/// What cross references can point to, and the cross references, gathered from a model.
-#[derive(Default)]
-struct Targets {
-    ids: HashSet<String>,
-    /// Titles and reference texts (`<<Section Title>>` resolves by them).
-    titles: HashSet<String>,
-    /// The fragment of each cross reference inside the document, and where it is.
-    xrefs: Vec<(String, (usize, usize))>,
-    /// The references to footnotes that don't exist, and where they are.
-    unresolved_footnotes: Vec<(String, (usize, usize))>,
-    /// The callouts of verbatim blocks since the last callout list: their number, where.
-    pending_callouts: Vec<(usize, (usize, usize))>,
-    /// What is wrong with callouts, and where.
-    callout_problems: Vec<(String, (usize, usize))>,
-    /// The titles of the sections, and where they are.
-    sections: Vec<(String, (usize, usize))>,
-}
-
-impl Targets {
-    /// `nested`: in an AsciiDoc table cell, whose locations aren't in the source.
-    fn blocks(&mut self, blocks: &[Block], nested: bool) {
-        for block in blocks {
-            if block.name == "section"
-                && !nested
-                && let (Some(title), Some(location)) = (&block.title, block.location)
-            {
-                self.sections.push((model::plain_text(title), location));
-            }
-            if let Some(id) = &block.id {
-                self.ids.insert(id.clone());
-            }
-            if let Some(reftext) = &block.reftext {
-                self.titles.insert(reftext.clone());
-            }
-            if let Some(title) = &block.title {
-                self.titles.insert(model::plain_text(title));
-                self.inlines(title, nested);
-            }
-            match &block.content {
-                Content::Inlines(inlines) => self.inlines(inlines, nested),
-                Content::Blocks(blocks) => self.blocks(blocks, nested),
-                Content::Items(items) => {
-                    if block.variant.as_deref() == Some("callout") && !nested {
-                        self.callout_list(items);
-                    }
-                    for item in items {
-                        for term in &item.terms {
-                            self.inlines(term, nested);
-                        }
-                        if let Some(principal) = &item.principal {
-                            self.inlines(principal, nested);
-                        }
-                        self.blocks(&item.blocks, nested);
-                    }
-                }
-                Content::Table(table) => {
-                    for cell in table
-                        .head
-                        .iter()
-                        .chain(&table.body)
-                        .chain(&table.foot)
-                        .flatten()
-                    {
-                        match &cell.content {
-                            CellContent::Text(inlines) | CellContent::Literal(inlines) => {
-                                self.inlines(inlines, nested)
-                            }
-                            CellContent::Paragraphs(paragraphs) => {
-                                for p in paragraphs {
-                                    self.inlines(p, nested);
-                                }
-                            }
-                            CellContent::Document(doc) => self.blocks(&doc.blocks, true),
-                        }
-                    }
-                }
-                Content::Empty => {}
-            }
-        }
-    }
-
-    fn inlines(&mut self, inlines: &[Inline], nested: bool) {
-        for inline in inlines {
-            match inline {
-                Inline::Anchor { id, reftext, .. } => {
-                    self.ids.insert(id.clone());
-                    if let Some(reftext) = reftext {
-                        self.titles.insert(reftext.clone());
-                    }
-                }
-                Inline::Ref {
-                    variant,
-                    inlines,
-                    xref,
-                    location,
-                    ..
-                } => {
-                    if *variant == RefVariant::Xref
-                        && !nested
-                        && let (Some(xref), Some(location)) = (xref, location)
-                        && xref.path.is_none()
-                        && let Some(fragment) = &xref.fragment
-                        && !fragment.contains('{')
-                    {
-                        self.xrefs.push((fragment.clone(), *location));
-                    }
-                    self.inlines(inlines, nested);
-                }
-                Inline::Footnote {
-                    id: Some(id),
-                    unresolved: true,
-                    location: Some(location),
-                    ..
-                } if !nested => self.unresolved_footnotes.push((id.clone(), *location)),
-                Inline::Span { inlines, .. }
-                | Inline::Pass { inlines, .. }
-                | Inline::Footnote { inlines, .. }
-                | Inline::IndexTerm { inlines, .. }
-                | Inline::Button { inlines } => self.inlines(inlines, nested),
-                Inline::Image { alt, .. } => self.inlines(alt, nested),
-                Inline::Menu { items, .. } => {
-                    for item in items {
-                        self.inlines(item, nested);
-                    }
-                }
-                Inline::Callout {
-                    number,
-                    location: Some(location),
-                    ..
-                } if !nested => {
-                    if let Ok(number) = number.parse() {
-                        self.pending_callouts.push((number, *location));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-impl Targets {
-    /// A callout list: each item has its callouts (`no callout found for <N>`), and each
-    /// callout since the last list has its item.
-    fn callout_list(&mut self, items: &[model::ListItem]) {
-        for (k, item) in items.iter().enumerate() {
-            if !item.metadata.attributes.contains_key("coids")
-                && let Some(location) = item.location
-            {
-                self.callout_problems
-                    .push((format!("No callout found for <{}>", k + 1), location));
-            }
-        }
-        for (number, location) in std::mem::take(&mut self.pending_callouts) {
-            if number > items.len() {
-                self.callout_problems.push((
-                    format!("Callout <{number}> has no item in the callout list after it"),
-                    location,
-                ));
-            }
-        }
-    }
-
-    /// The callouts no callout list follows.
-    fn finish(&mut self) {
-        for (number, location) in std::mem::take(&mut self.pending_callouts) {
-            self.callout_problems.push((
-                format!("Callout <{number}> has no callout list after it"),
-                location,
-            ));
-        }
-    }
-}
-
-/// The value of an ordered list marker (`3.` 3, `c.` 3, `iii)` 3) and how to write a value
-/// in its style; `None` for `.` markers, which have no value, and anything else.
 /// Writes a list item value in the style of a marker.
 type WriteValue = fn(usize) -> String;
 
+/// The value of an ordered list marker (`3.` 3, `c.` 3, `iii)` 3) and how to write a value
+/// in its style; `None` for `.` markers, which have no value, and anything else.
 fn ordered_value(marker: &str) -> Option<(usize, WriteValue)> {
     fn roman(n: usize) -> String {
         let mut n = n;
@@ -739,22 +555,11 @@ fn ordered_value(marker: &str) -> Option<(usize, WriteValue)> {
 }
 
 impl Lint<'_> {
-    fn markers(list: &SyntaxNode) -> Vec<asciidocrs_parser::SyntaxToken> {
-        list.children()
-            .filter(|c| c.kind() == LIST_ITEM)
-            .filter_map(|item| {
-                item.children_with_tokens()
-                    .filter_map(SyntaxElement::into_token)
-                    .find(|t| t.kind() == LIST_MARKER)
-            })
-            .collect()
-    }
-
     /// AD109 and the index part of AD110: items numbered out of sequence
     /// (`resolve_ordered_list_marker`, `parse_callout_list`).
     fn list_indexes(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
         for list in root.descendants().filter(|n| n.kind() == LIST) {
-            let markers = Self::markers(&list);
+            let markers = item_markers(&list);
             let Some(first) = markers.first() else {
                 continue;
             };
@@ -770,11 +575,9 @@ impl Lint<'_> {
                         body.to_owned()
                     };
                     if number != (k + 1).to_string() {
-                        let range = m.text_range();
-                        found.extend(self.at(
+                        found.extend(self.at_range(
                             "AD110",
-                            range.start().into(),
-                            range.end().into(),
+                            m.text_range(),
                             format!("Callout list item index: expected {}, got {number}", k + 1),
                         ));
                     }
@@ -787,11 +590,7 @@ impl Lint<'_> {
             let start = list
                 .children()
                 .filter(|c| c.kind() == BLOCK_ATTRIBUTE_LINE)
-                .filter_map(|line| {
-                    line.children_with_tokens()
-                        .filter_map(SyntaxElement::into_token)
-                        .find(|t| t.kind() == ATTRLIST)
-                })
+                .filter_map(|line| child_token(&line, ATTRLIST))
                 .find_map(|list| {
                     AttrList::parse(list.text())
                         .get("start")
@@ -808,11 +607,9 @@ impl Lint<'_> {
                 let expected = base + k;
                 if value != expected {
                     let got = m.text().trim_end_matches(['.', ')']);
-                    let range = m.text_range();
-                    found.extend(self.at(
+                    found.extend(self.at_range(
                         "AD109",
-                        range.start().into(),
-                        range.end().into(),
+                        m.text_range(),
                         format!("List item index: expected {}, got {got}", write(expected)),
                     ));
                 }
@@ -863,11 +660,7 @@ impl Lint<'_> {
             .descendants()
             .filter(|n| n.kind() == BLOCK_ATTRIBUTE_LINE)
         {
-            let Some(list) = line
-                .children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .find(|t| t.kind() == ATTRLIST)
-            else {
+            let Some(list) = child_token(&line, ATTRLIST) else {
                 continue;
             };
             let first = list.text().split(',').next().unwrap_or("");
@@ -908,8 +701,7 @@ impl Lint<'_> {
                 ));
             }
             if let Some(message) = problem {
-                let range = line.text_range();
-                found.extend(self.at("AD113", range.start().into(), range.end().into(), message));
+                found.extend(self.at_range("AD113", line.text_range(), message));
             }
         }
     }
@@ -929,21 +721,16 @@ impl Lint<'_> {
             }
             if let Some(title) = section.children().find(|c| c.kind() == SECTION_TITLE) {
                 // a part (level 0) holds chapters
-                let part = title
-                    .children_with_tokens()
-                    .filter_map(SyntaxElement::into_token)
-                    .any(|t| {
-                        (t.kind() == HEADING_MARKER && t.text().len() == 1)
-                            || (t.kind() == HEADING_UNDERLINE && t.text().starts_with('='))
-                    });
+                let part = child_tokens(&title).any(|t| {
+                    (t.kind() == HEADING_MARKER && t.text().len() == 1)
+                        || (t.kind() == HEADING_UNDERLINE && t.text().starts_with('='))
+                });
                 if part {
                     continue;
                 }
-                let range = title.text_range();
-                found.extend(self.at(
+                found.extend(self.at_range(
                     "AD115",
-                    range.start().into(),
-                    range.end().into(),
+                    title.text_range(),
                     "Section with no content before its first subsection or its end",
                 ));
             }
@@ -994,10 +781,7 @@ impl Lint<'_> {
             }
         }
         for entry in root.descendants().filter(|n| n.kind() == ATTRIBUTE_ENTRY) {
-            let tokens: Vec<_> = entry
-                .children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .collect();
+            let tokens: Vec<_> = child_tokens(&entry).collect();
             if tokens.iter().any(|t| t.kind() == BANG) {
                 continue;
             }
@@ -1008,11 +792,9 @@ impl Lint<'_> {
             if used.contains(&lower) || crate::builtin::is_builtin(&lower) {
                 continue;
             }
-            let range = entry.text_range();
-            found.extend(self.at(
+            found.extend(self.at_range(
                 "AD116",
-                range.start().into(),
-                range.end().into(),
+                entry.text_range(),
                 format!("Attribute `{}` is set but never used", name.text()),
             ));
         }
@@ -1021,24 +803,15 @@ impl Lint<'_> {
     /// AD117: `link:` and `mailto:` macros with empty text.
     fn empty_links(&self, root: &SyntaxNode, found: &mut Vec<Finding>) {
         for link in root.descendants().filter(|n| n.kind() == LINK) {
-            let name = link
-                .children_with_tokens()
-                .filter_map(SyntaxElement::into_token)
-                .find(|t| t.kind() == MACRO_NAME);
-            let Some(name) = name else {
+            let Some(name) = child_token(&link, MACRO_NAME) else {
                 continue;
             };
             let has_text = link.children().any(|c| c.kind() == LINK_TEXT)
-                || link
-                    .children_with_tokens()
-                    .filter_map(SyntaxElement::into_token)
-                    .any(|t| t.kind() == ATTRLIST && !t.text().trim().is_empty());
+                || child_tokens(&link).any(|t| t.kind() == ATTRLIST && !t.text().trim().is_empty());
             if !has_text {
-                let range = link.text_range();
-                found.extend(self.at(
+                found.extend(self.at_range(
                     "AD117",
-                    range.start().into(),
-                    range.end().into(),
+                    link.text_range(),
                     format!("`{}` link with no text: it shows its target", name.text()),
                 ));
             }
@@ -1115,9 +888,7 @@ impl Lint<'_> {
 fn unterminated_blocks(root: &SyntaxNode) -> Vec<(usize, usize, String)> {
     let mut found = Vec::new();
     for node in root.descendants().filter(|n| n.kind() == DELIMITED_BLOCK) {
-        let delimiters: Vec<_> = node
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
+        let delimiters: Vec<_> = child_tokens(&node)
             .filter(|t| t.kind() == DELIMITER)
             .collect();
         let [open] = &delimiters[..] else { continue };

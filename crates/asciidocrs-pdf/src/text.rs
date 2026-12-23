@@ -286,6 +286,13 @@ pub struct Line {
     pub runs: Vec<GlyphRun>,
 }
 
+impl Line {
+    /// The width of its runs.
+    pub fn width(&self) -> f32 {
+        self.runs.iter().map(|r| r.width).sum()
+    }
+}
+
 /// Makes room for the boxes of a line (keys, highlights): Prawn breaks lines without it, then
 /// draws each boxed fragment `offset` wider on each side (`Fragment#width`), the line as wide
 /// as its fragments (`Arranger#line_width`): what follows a box moves right, a centred or
@@ -463,7 +470,7 @@ pub fn lay_out_unnormalized(
     let Some(blank) = space.lines.first().cloned() else {
         return laid;
     };
-    let space_width: f32 = blank.runs.iter().map(|r| r.width).sum();
+    let space_width = blank.width();
     let mut k = 1;
     while k < laid.lines.len() {
         let Some(start) = laid.line_start(k) else {
@@ -515,6 +522,18 @@ impl Laid {
 
     pub fn height(&self) -> f32 {
         self.lines.iter().map(|l| l.height).sum()
+    }
+
+    /// The first line alone, and where the second one starts in the text laid out; `None` for
+    /// a single line.
+    pub fn first_line(&self) -> Option<(Laid, usize)> {
+        let rest = self.line_start(1)?;
+        let first = Laid {
+            text: self.text.clone(),
+            lines: self.lines[..1].to_vec(),
+            marks: self.marks.clone(),
+        };
+        Some((first, rest))
     }
 
     /// Where line `k` starts in the text laid out (not counting the marks).
@@ -702,6 +721,79 @@ fn lay_out_fragments(
     laid
 }
 
+fn weight(bold: bool) -> FontWeight {
+    FontWeight::new(if bold { 700.0 } else { 400.0 })
+}
+
+fn slant(italic: bool) -> FontStyle {
+    if italic {
+        FontStyle::Italic
+    } else {
+        FontStyle::Normal
+    }
+}
+
+/// The glyph runs of a line parley laid out, each glyph with the range of the text it stands
+/// for; their ascent, descent and rise are set by the caller.
+fn glyph_runs(line: &parley::layout::Line<'_, Brush>) -> Vec<GlyphRun> {
+    let mut runs: Vec<GlyphRun> = Vec::new();
+    // the clusters of each parley run consumed by the glyph runs before, in visual order
+    let mut consumed: std::collections::HashMap<usize, usize> = Default::default();
+    for item in line.items() {
+        let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+            continue;
+        };
+        let run = glyph_run.run();
+        let style = glyph_run.style();
+        let shaped: Vec<parley::Glyph> = glyph_run.glyphs().collect();
+        // the text range of each glyph, from the clusters that hold them
+        let cursor = consumed.entry(run.index()).or_insert(0);
+        let mut ranges: Vec<Range<usize>> = Vec::with_capacity(shaped.len());
+        for cluster in run.visual_clusters().skip(*cursor) {
+            if ranges.len() >= shaped.len() && !cluster.is_ligature_continuation() {
+                break;
+            }
+            *cursor += 1;
+            if cluster.is_ligature_continuation() {
+                if let Some(last) = ranges.last_mut() {
+                    let end = cluster.text_range().end.max(last.end);
+                    last.end = end;
+                }
+                continue;
+            }
+            for _ in cluster.glyphs() {
+                ranges.push(cluster.text_range());
+            }
+        }
+        let mut x = 0.0;
+        let mut glyphs = Vec::with_capacity(shaped.len());
+        for (k, glyph) in shaped.iter().enumerate() {
+            glyphs.push(Glyph {
+                id: glyph.id,
+                x: x + glyph.x,
+                y: glyph.y,
+                advance: glyph.advance,
+                range: ranges.get(k).cloned().unwrap_or(0..0),
+            });
+            x += glyph.advance;
+        }
+        runs.push(GlyphRun {
+            x: glyph_run.offset(),
+            font: run.font().clone(),
+            size: run.font_size(),
+            brush: style.brush.clone(),
+            glyphs,
+            width: glyph_run.advance(),
+            underline: style.underline.is_some(),
+            strikethrough: style.strikethrough.is_some(),
+            rise: 0.0,
+            ascent: 0.0,
+            descent: 0.0,
+        });
+    }
+    runs
+}
+
 /// [`lay_out`] with the breaks the text allows.
 fn lay_out_once(
     fonts: &mut Fonts,
@@ -742,16 +834,8 @@ fn lay_out_once(
         boxed: None,
         image: None,
     }));
-    builder.push_default(StyleProperty::FontWeight(FontWeight::new(if base.bold {
-        700.0
-    } else {
-        400.0
-    })));
-    builder.push_default(StyleProperty::FontStyle(if base.italic {
-        FontStyle::Italic
-    } else {
-        FontStyle::Normal
-    }));
+    builder.push_default(StyleProperty::FontWeight(weight(base.bold)));
+    builder.push_default(StyleProperty::FontStyle(slant(base.italic)));
     for ((range, style), span_stack) in rich.spans.iter().zip(&stacks) {
         let range = range.clone();
         if style.family.is_some() {
@@ -790,20 +874,10 @@ fn lay_out_once(
             );
         }
         if let Some(bold) = style.bold {
-            builder.push(
-                StyleProperty::FontWeight(FontWeight::new(if bold { 700.0 } else { 400.0 })),
-                range.clone(),
-            );
+            builder.push(StyleProperty::FontWeight(weight(bold)), range.clone());
         }
         if let Some(italic) = style.italic {
-            builder.push(
-                StyleProperty::FontStyle(if italic {
-                    FontStyle::Italic
-                } else {
-                    FontStyle::Normal
-                }),
-                range.clone(),
-            );
+            builder.push(StyleProperty::FontStyle(slant(italic)), range.clone());
         }
         if let Some(spacing) = style.spacing {
             builder.push(StyleProperty::LetterSpacing(spacing), range.clone());
@@ -845,20 +919,9 @@ fn lay_out_once(
                 }
             }
             if bold == Some(true) || italic == Some(true) || family {
-                let bold = bold == Some(true);
-                let italic = italic == Some(true);
-                builder.push(
-                    StyleProperty::FontWeight(FontWeight::new(if bold { 700.0 } else { 400.0 })),
-                    start..end,
-                );
-                builder.push(
-                    StyleProperty::FontStyle(if italic {
-                        FontStyle::Italic
-                    } else {
-                        FontStyle::Normal
-                    }),
-                    start..end,
-                );
+                let (bold, italic) = (bold == Some(true), italic == Some(true));
+                builder.push(StyleProperty::FontWeight(weight(bold)), start..end);
+                builder.push(StyleProperty::FontStyle(slant(italic)), start..end);
             }
         }
     }
@@ -895,64 +958,9 @@ fn lay_out_once(
     let mut lines = Vec::new();
     // whether each line ends its paragraph (Prawn's `paragraph_finished?`: a hard break)
     let mut finished = Vec::new();
-    let mut top = 0.0;
     for line in layout.lines() {
         let metrics = line.metrics();
-        let mut runs: Vec<GlyphRun> = Vec::new();
-        // the clusters of each parley run consumed by the glyph runs before, in visual order
-        let mut consumed: std::collections::HashMap<usize, usize> = Default::default();
-        for item in line.items() {
-            let parley::PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                continue;
-            };
-            let run = glyph_run.run();
-            let style = glyph_run.style();
-            let shaped: Vec<parley::Glyph> = glyph_run.glyphs().collect();
-            // the text range of each glyph, from the clusters that hold them
-            let cursor = consumed.entry(run.index()).or_insert(0);
-            let mut ranges: Vec<Range<usize>> = Vec::with_capacity(shaped.len());
-            for cluster in run.visual_clusters().skip(*cursor) {
-                if ranges.len() >= shaped.len() && !cluster.is_ligature_continuation() {
-                    break;
-                }
-                *cursor += 1;
-                if cluster.is_ligature_continuation() {
-                    if let Some(last) = ranges.last_mut() {
-                        let end = cluster.text_range().end.max(last.end);
-                        last.end = end;
-                    }
-                    continue;
-                }
-                for _ in cluster.glyphs() {
-                    ranges.push(cluster.text_range());
-                }
-            }
-            let mut x = 0.0;
-            let mut glyphs = Vec::with_capacity(shaped.len());
-            for (k, glyph) in shaped.iter().enumerate() {
-                glyphs.push(Glyph {
-                    id: glyph.id,
-                    x: x + glyph.x,
-                    y: glyph.y,
-                    advance: glyph.advance,
-                    range: ranges.get(k).cloned().unwrap_or(0..0),
-                });
-                x += glyph.advance;
-            }
-            runs.push(GlyphRun {
-                x: glyph_run.offset(),
-                font: run.font().clone(),
-                size: run.font_size(),
-                brush: style.brush.clone(),
-                glyphs,
-                width: glyph_run.advance(),
-                underline: style.underline.is_some(),
-                strikethrough: style.strikethrough.is_some(),
-                rise: 0.0,
-                ascent: 0.0,
-                descent: 0.0,
-            });
-        }
+        let mut runs = glyph_runs(&line);
         // Prawn's line: the height of its tallest font (`Font#height`, from the fonts'
         // typographic metrics, with their line gap), then the leading
         // `(line_height - 1) * size`; above the ascender, half the leading and the line gap
@@ -1026,7 +1034,6 @@ fn lay_out_once(
                 height = ascent + descent + gap;
             }
         }
-        let _ = top;
         lines.push(Line {
             height: height + leading,
             fit: ascent + leading / 2.0 + gap + (height - ascent - gap),
@@ -1035,7 +1042,6 @@ fn lay_out_once(
             baseline: ascent + leading / 2.0 + gap,
             runs,
         });
-        top += metrics.line_height;
     }
     // a hard break that ends the text ends its last line, without an empty line after it
     // (Prawn prints a line after a newline only when text follows)

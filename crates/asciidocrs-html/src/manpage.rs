@@ -703,34 +703,8 @@ impl<'p> ManPage<'p> {
                     } else {
                         cell_index + 1
                     };
-                    if row_header.len() <= target {
-                        row_header.resize(target + 1, Vec::new());
-                    }
-                    row_header[target].push(spec);
-                    let content = if body {
-                        match &cell.content {
-                            CellContent::Document(doc) => self.blocks(&doc.blocks),
-                            CellContent::Literal(inlines) => format!(
-                                ".nf\n{}\n.fi",
-                                manify(&self.inlines(inlines), Space::Preserve)
-                            ),
-                            CellContent::Paragraphs(paragraphs) => paragraphs
-                                .iter()
-                                .map(|p| manify(&self.inlines(p), Space::Normalize))
-                                .collect::<Vec<_>>()
-                                .join("\n.sp\n"),
-                            CellContent::Text(inlines) => {
-                                manify(&self.inlines(inlines), Space::Normalize)
-                            }
-                        }
-                    } else {
-                        let inlines: Vec<Inline> = match &cell.content {
-                            CellContent::Text(i) | CellContent::Literal(i) => i.clone(),
-                            CellContent::Paragraphs(p) => p.iter().flatten().cloned().collect(),
-                            CellContent::Document(_) => Vec::new(),
-                        };
-                        manify(&self.inlines(&inlines), Space::Normalize)
-                    };
+                    slot(row_header, target).push(spec);
+                    let content = self.cell_content(cell, body);
                     text[row_index].push(format!("{content}\n"));
                     let empty = row_header.is_empty() || row_header[cell_index].is_empty();
                     if let Some(span) = cell.colspan.filter(|&s| s > 1) {
@@ -740,19 +714,12 @@ impl<'p> ManPage<'p> {
                             } else {
                                 cell_index + 1 + i
                             };
-                            if row_header.len() <= at {
-                                row_header.resize(at + 1, Vec::new());
-                            }
-                            row_header[at].push("st".to_owned());
+                            slot(row_header, at).push("st".to_owned());
                         }
                     }
                     if let Some(span) = cell.rowspan.filter(|&s| s > 1) {
                         for i in 0..span - 1 {
-                            let r = row_index + 1 + i;
-                            if header.len() <= r {
-                                header.resize(r + 1, Vec::new());
-                            }
-                            let next = &mut header[r];
+                            let next = slot(&mut header, row_index + 1 + i);
                             let at = if next.is_empty()
                                 || next.get(cell_index).is_none_or(Vec::is_empty)
                             {
@@ -760,10 +727,7 @@ impl<'p> ManPage<'p> {
                             } else {
                                 cell_index + 1
                             };
-                            if next.len() <= at {
-                                next.resize(at + 1, Vec::new());
-                            }
-                            next[at].push("^t".to_owned());
+                            slot(next, at).push("^t".to_owned());
                         }
                     }
                     text[row_index].push(if remaining >= 1 {
@@ -796,6 +760,33 @@ impl<'p> ManPage<'p> {
         }
         result.push_str(".TE\n.sp");
         result
+    }
+
+    /// The content of a cell: of the body as its style has it, of the head or the foot as
+    /// text.
+    fn cell_content(&self, cell: &model::Cell, body: bool) -> String {
+        if body {
+            match &cell.content {
+                CellContent::Document(doc) => self.blocks(&doc.blocks),
+                CellContent::Literal(inlines) => format!(
+                    ".nf\n{}\n.fi",
+                    manify(&self.inlines(inlines), Space::Preserve)
+                ),
+                CellContent::Paragraphs(paragraphs) => paragraphs
+                    .iter()
+                    .map(|p| manify(&self.inlines(p), Space::Normalize))
+                    .collect::<Vec<_>>()
+                    .join("\n.sp\n"),
+                CellContent::Text(inlines) => manify(&self.inlines(inlines), Space::Normalize),
+            }
+        } else {
+            let inlines: Vec<Inline> = match &cell.content {
+                CellContent::Text(i) | CellContent::Literal(i) => i.clone(),
+                CellContent::Paragraphs(p) => p.iter().flatten().cloned().collect(),
+                CellContent::Document(_) => Vec::new(),
+            };
+            manify(&self.inlines(&inlines), Space::Normalize)
+        }
     }
 
     // ---------------------------------------------------------------------------------
@@ -996,6 +987,14 @@ impl<'p> ManPage<'p> {
             }
         }
     }
+}
+
+/// The element at `index` of a vector, grown with empty ones up to it.
+fn slot<T: Clone + Default>(vector: &mut Vec<T>, index: usize) -> &mut T {
+    if vector.len() <= index {
+        vector.resize(index + 1, T::default());
+    }
+    &mut vector[index]
 }
 
 /// The ids of a document's blocks and anchors, with what a cross reference to them shows.

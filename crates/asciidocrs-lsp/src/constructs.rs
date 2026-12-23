@@ -2,7 +2,8 @@
 //! `kbd:[]`), and the blocks, from their delimiters (`----`, `|===`) or an open bracket at
 //! the start of a line (`[source]`...). As snippets, with places to fill.
 
-use asciidocrs_parser::syntax::{SyntaxElement, SyntaxKind::*};
+use asciidocrs_format::tree::child_tokens;
+use asciidocrs_parser::syntax::SyntaxKind::*;
 use asciidocrs_parser::{Attributes, parse_document};
 use serde_json::{Value, json};
 
@@ -269,10 +270,7 @@ fn inside(text: &str, line_start: usize) -> Inside {
     let root = parse_document(&text[..line_start], Attributes::with_defaults()).syntax();
     let mut open = Vec::new();
     for node in root.descendants().filter(|n| n.kind() == DELIMITED_BLOCK) {
-        let mut delimiters = node
-            .children_with_tokens()
-            .filter_map(SyntaxElement::into_token)
-            .filter(|t| t.kind() == DELIMITER);
+        let mut delimiters = child_tokens(&node).filter(|t| t.kind() == DELIMITER);
         let (Some(first), None) = (delimiters.next(), delimiters.next()) else {
             continue;
         };

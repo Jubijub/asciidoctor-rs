@@ -170,28 +170,37 @@ impl Metrics {
     }
 }
 
+/// A big-endian number of a font file.
+fn u16_at(data: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?]))
+}
+
+fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Where a table of a font starts, from its table directory.
+fn table(data: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let tables = u16_at(data, 4)? as usize;
+    (0..tables).find_map(|k| {
+        let record = 12 + 16 * k;
+        (data.get(record..record + 4)? == tag)
+            .then(|| u32_at(data, record + 8).map(|o| o as usize))?
+    })
+}
+
 /// The advance of a glyph in ems (`hmtx`, the last advance for the glyphs past
 /// `numberOfHMetrics`), `None` if the font can't tell.
 fn glyph_advance(data: &[u8], glyph: u32) -> Option<f32> {
-    let u16_at =
-        |o: usize| -> Option<u16> { Some(u16::from_be_bytes([*data.get(o)?, *data.get(o + 1)?])) };
-    let u32_at = |o: usize| -> Option<u32> {
-        Some(u32::from_be_bytes(data.get(o..o + 4)?.try_into().ok()?))
-    };
-    let tables = u16_at(4)? as usize;
-    let table = |tag: &[u8; 4]| -> Option<usize> {
-        (0..tables).find_map(|k| {
-            let record = 12 + 16 * k;
-            (data.get(record..record + 4)? == tag)
-                .then(|| u32_at(record + 8).map(|o| o as usize))?
-        })
-    };
-    let units = u16_at(table(b"head")? + 18)?;
-    let metrics = u16_at(table(b"hhea")? + 34)? as u32;
+    let units = u16_at(data, table(data, b"head")? + 18)?;
+    let metrics = u16_at(data, table(data, b"hhea")? + 34)? as u32;
     if units == 0 || metrics == 0 {
         return None;
     }
-    let advance = u16_at(table(b"hmtx")? + 4 * glyph.min(metrics - 1) as usize)?;
+    let advance = u16_at(
+        data,
+        table(data, b"hmtx")? + 4 * glyph.min(metrics - 1) as usize,
+    )?;
     Some(f32::from(advance) / f32::from(units))
 }
 
@@ -204,23 +213,10 @@ fn glyph_advance(data: &[u8], glyph: u32) -> Option<f32> {
 /// font. `None` when the font has nothing to change, or isn't one TrueType font.
 fn prawn_metrics(data: &[u8]) -> Option<Vec<u8>> {
     let mut font = data.to_vec();
-    let u16_at = |d: &[u8], o: usize| -> Option<u16> {
-        Some(u16::from_be_bytes([*d.get(o)?, *d.get(o + 1)?]))
-    };
-    let u32_at = |o: usize| -> Option<u32> {
-        Some(u32::from_be_bytes(data.get(o..o + 4)?.try_into().ok()?))
-    };
-    if !matches!(u32_at(0)?, 0x0001_0000 | 0x7472_7565) {
+    if !matches!(u32_at(data, 0)?, 0x0001_0000 | 0x7472_7565) {
         return None; // a collection, or CFF outlines
     }
-    let tables = u16_at(data, 4)? as usize;
-    let table = |tag: &[u8; 4]| -> Option<usize> {
-        (0..tables).find_map(|k| {
-            let record = 12 + 16 * k;
-            (data.get(record..record + 4)? == tag)
-                .then(|| u32_at(record + 8).map(|o| o as usize))?
-        })
-    };
+    let table = |tag: &[u8; 4]| table(data, tag);
     let head = table(b"head")?;
     let units = u16_at(data, head + 18)?;
     if units == 0 {
@@ -320,29 +316,11 @@ fn with_metrics(data: &[u8], metrics: [i16; 3]) -> Option<Vec<u8>> {
 
 /// The metrics of a TrueType or OpenType font from its tables.
 fn read_metrics(data: &[u8]) -> Option<Metrics> {
-    let u16_at =
-        |o: usize| -> Option<u16> { Some(u16::from_be_bytes([*data.get(o)?, *data.get(o + 1)?])) };
-    let i16_at = |o: usize| -> Option<i16> { u16_at(o).map(|v| v as i16) };
-    let u32_at = |o: usize| -> Option<u32> {
-        Some(u32::from_be_bytes([
-            *data.get(o)?,
-            *data.get(o + 1)?,
-            *data.get(o + 2)?,
-            *data.get(o + 3)?,
-        ]))
-    };
-    let tables = u16_at(4)? as usize;
-    let table = |tag: &[u8; 4]| -> Option<usize> {
-        (0..tables).find_map(|k| {
-            let record = 12 + 16 * k;
-            (data.get(record..record + 4)? == tag)
-                .then(|| u32_at(record + 8).map(|o| o as usize))?
-        })
-    };
-    let head = table(b"head")?;
-    let units = u16_at(head + 18)? as f32;
-    let hhea = table(b"hhea");
-    let os2 = table(b"OS/2");
+    let i16_at = |o: usize| -> Option<i16> { u16_at(data, o).map(|v| v as i16) };
+    let head = table(data, b"head")?;
+    let units = u16_at(data, head + 18)? as f32;
+    let hhea = table(data, b"hhea");
+    let os2 = table(data, b"OS/2");
     let pick = |os2_offset: usize, hhea_offset: usize| -> Option<f32> {
         let typo = os2.and_then(|o| i16_at(o + os2_offset)).filter(|v| *v != 0);
         typo.or_else(|| hhea.and_then(|h| i16_at(h + hhea_offset)))

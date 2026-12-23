@@ -336,24 +336,18 @@ pub fn parse_with(
 ) -> asciidocrs_parser::Parse {
     let mut attributes = Attributes::with_defaults();
     // what `Document#initialize` sets for the API's `standalone` option
-    let mode: Vec<(&str, Option<&str>)> = if options.standalone {
-        vec![("embedded", None)]
-    } else {
-        vec![("embedded", Some(""))]
-    };
-    attributes.apply_api(mode);
     if options.standalone {
+        attributes.apply_api([("embedded", None)]);
         // defaults the document can change (`Document#initialize`)
         attributes.apply_api([
-            // the document may set it
             ("notitle@", None),
             ("copycss@", Some("")),
             ("iconfont-remote@", Some("")),
             ("stylesheet@", Some("")),
             ("webfonts@", Some("")),
         ]);
-    }
-    if !options.standalone {
+    } else {
+        attributes.apply_api([("embedded", Some(""))]);
         // `notitle` is set unless the API sets `showtitle`, but the document can change it
         attributes.apply_api([("notitle@", Some(""))]);
     }

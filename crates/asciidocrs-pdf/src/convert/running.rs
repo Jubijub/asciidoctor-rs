@@ -336,10 +336,10 @@ impl Layout<'_> {
             .get(&format!("{periphery}_sectlevels"))
             .and_then(Value::as_f64)
             .map_or(2, |n| n as usize);
-        let mut part_starts = std::collections::HashMap::new();
-        let mut chapter_starts = std::collections::HashMap::new();
-        let mut section_starts = std::collections::HashMap::new();
-        let mut trailing_starts = std::collections::HashMap::new();
+        let mut part_starts = HashMap::new();
+        let mut chapter_starts = HashMap::new();
+        let mut section_starts = HashMap::new();
+        let mut trailing_starts = HashMap::new();
         for (k, section) in self.sections.iter().enumerate() {
             if section.level > sectlevels {
                 continue;
@@ -457,7 +457,7 @@ impl Layout<'_> {
 
     /// Text converted with the normal substitutions and the document's attributes.
     fn text_rich(&mut self, text: &str) -> Rich {
-        let attributes = self.parse.attributes.at(self.parse.source.len() + 1);
+        let attributes = self.doc_attributes();
         let inlines = model::text(text, attributes);
         let base = self.base("base", None);
         self.rich(&inlines, &base)
@@ -558,21 +558,16 @@ impl Layout<'_> {
         let border_width = self
             .num(&format!("{periphery}_border_width"))
             .unwrap_or(0.0);
-        let border_color = (border_width > 0.0).then(|| {
-            self.color(&format!("{periphery}_border_color"))
-                .or(self.color("base_border_color"))
-                .unwrap_or([238, 238, 238])
-        });
+        let border_color =
+            (border_width > 0.0).then(|| self.border_color(&format!("{periphery}_border_color")));
         let rule_width = self
             .num(&format!("{periphery}_column_rule_width"))
             .unwrap_or(0.0);
         let rule_color = (rule_width > 0.0)
             .then(|| self.color(&format!("{periphery}_column_rule_color")))
             .flatten();
-        let border_style =
-            super::LineStyle::from_name(self.str(&format!("{periphery}_border_style")));
-        let rule_style =
-            super::LineStyle::from_name(self.str(&format!("{periphery}_column_rule_style")));
+        let border_style = LineStyle::from_name(self.str(&format!("{periphery}_border_style")));
+        let rule_style = LineStyle::from_name(self.str(&format!("{periphery}_column_rule_style")));
         let rule_spacing = self
             .num(&format!("{periphery}_column_rule_spacing"))
             .unwrap_or(0.0);
@@ -697,7 +692,7 @@ impl Layout<'_> {
                 section_title,
                 either,
             ];
-            let mut attributes = self.parse.attributes.at(self.parse.source.len() + 1);
+            let mut attributes = self.doc_attributes();
             attributes.set_from_document("attribute-missing", Some("skip"));
             for (k, name) in TITLES.iter().enumerate() {
                 let value = match (k, &title_values[k]) {
@@ -738,7 +733,7 @@ impl Layout<'_> {
                     } else {
                         layout.top
                     };
-                    for op in super::rule(
+                    for op in rule(
                         (layout.left, y, layout.left + layout.width, y),
                         color,
                         border_width,
@@ -801,12 +796,7 @@ impl Layout<'_> {
                 if let Some((path, attrlist)) = image_macro(content) {
                     let path = attributes.substitute(&path);
                     let list = asciidocrs_parser::attrlist::AttrList::parse(&attrlist);
-                    let attr = |n: &str| -> Option<&str> {
-                        list.get(n).or_else(|| {
-                            let k = ["alt", "width"].iter().position(|p| *p == n)?;
-                            list.positional.get(k)?.as_deref()
-                        })
-                    };
+                    let attr = |n: &str| macro_attr(&list, n);
                     let fitted = self.read_theme_image(&path).and_then(|data| {
                         self.fit_image(&data, &attr, (width, content_height))
                             .map(|size| (data, size))
@@ -819,11 +809,10 @@ impl Layout<'_> {
                                 Alignment::Right | Alignment::End => width - w,
                                 _ => 0.0,
                             };
-                        let top = layout.top + layout.padding[0] + content_offset;
                         let image_valign = self
                             .str(&format!("{periphery}_image_vertical_align"))
                             .map_or(valign.as_str(), |v| v);
-                        let y = top
+                        let y = content_top
                             + match image_valign {
                                 "middle" | "center" => (content_height - h) / 2.0,
                                 "bottom" => content_height - h,
@@ -897,10 +886,8 @@ impl Layout<'_> {
                     && let Some(color) = rule_color
                 {
                     let x = content_left + column.x;
-                    let y = layout.top + layout.padding[0] + content_offset;
-                    for op in
-                        super::rule((x, y, x, y + content_height), color, rule_width, rule_style)
-                    {
+                    let y = content_top;
+                    for op in rule((x, y, x, y + content_height), color, rule_width, rule_style) {
                         page.push(op);
                     }
                 }

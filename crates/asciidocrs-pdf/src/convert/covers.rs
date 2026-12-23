@@ -81,10 +81,7 @@ impl Layout<'_> {
             None => (value.clone(), String::new(), false),
         };
         let path = if from_theme {
-            self.parse
-                .attributes
-                .at(self.parse.source.len() + 1)
-                .substitute(&path)
+            self.doc_attributes().substitute(&path)
         } else {
             path
         };
@@ -103,12 +100,7 @@ impl Layout<'_> {
             return None;
         };
         let list = asciidocrs_parser::attrlist::AttrList::parse(&attrlist);
-        let attr = |n: &str| -> Option<&str> {
-            list.get(n).or_else(|| {
-                let k = ["alt", "width"].iter().position(|p| *p == n)?;
-                list.positional.get(k)?.as_deref()
-            })
-        };
+        let attr = |n: &str| macro_attr(&list, n);
         if crate::page::is_pdf(&data) {
             return Some(Some(PageImage {
                 data,
@@ -228,15 +220,15 @@ impl Layout<'_> {
         true
     }
 
-    /// What is behind the pages but the covers (`init_page`): the page background colour
+    /// What is behind the pages but the front cover (`init_page`): the page background colour
     /// (`page_background_color`, not white) and image (`page-background-image`, its `-recto`
     /// and `-verso`), the title page's own (`title_page_background_color`,
     /// `title-page-background-image`); and over them the foreground image
     /// (`page-foreground-image`).
-    pub(super) fn page_backgrounds(&mut self, covers: (bool, bool)) {
-        let count = self.pages.pages.len();
-        let first = usize::from(covers.0);
-        let last = count - usize::from(covers.1);
+    pub(super) fn page_backgrounds(&mut self) {
+        // the back cover comes after
+        let first = usize::from(self.has_front_cover);
+        let last = self.pages.pages.len();
         let color = self
             .color("page_background_color")
             .filter(|c| *c != [255, 255, 255]);
