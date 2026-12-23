@@ -121,6 +121,32 @@ cargo --version   # 1.99 or later
 `tck/run-tck.sh` runs with macOS's `/bin/bash` 3.2.
 It avoids the bash 4+ behaviour it would otherwise depend on (see the comment at its top), and it was checked on macOS on 2026-12-12.
 
+=== Windows
+
+In PowerShell:
+
+[source,powershell]
+----
+winget install Git.Git
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended" <1>
+----
+<1> Rust links with Microsoft's linker, and zstd and the TLS library are C: both need the C++ tools.
+Without `--override`, winget installs the Build Tools without them, and the build fails with ``linker `link.exe` not found``; add them then from the Visual Studio Installer (*Modify*, then *Desktop development with C++*).
+
+Open a new terminal, then install the commands from the clone:
+
+[source,powershell]
+----
+cargo install --locked --path crates/asciidocrs-html <1>
+asciidocrs --version
+----
+<1> the same for `asciidocrs-pdf`, `asciidocrs-epub`, `asciidocrs-format`, `asciidocrs-lint` and `asciidocrs-lsp`.
+
+Checked 2026-12-23 (Windows 11, `asciidocrs`): it builds and runs.
+Not checked yet there: the other commands, `cargo test`, the TCK, the VS Code extension.
+For commits signed with a FIDO2 key on Windows, see the user's `08.SSH-FIDO2` wiki page.
+
 === The extension for the browser
 
 `npm run web`, `npm run test:web` and `npm run package`, in `editors/vscode`, build the language server as WebAssembly.
