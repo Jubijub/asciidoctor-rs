@@ -1,4 +1,4 @@
-//! Syntax highlighting of source blocks, behind an interface of our own (`docs/converters.adoc`):
+//! Syntax highlighting of source blocks, behind an interface of our own (`docs/design.adoc`):
 //! today [giallo], which uses the TextMate grammars and themes of VS Code and Shiki.
 //!
 //! The output follows Shiki's markup inside Asciidoctor's: each line is a

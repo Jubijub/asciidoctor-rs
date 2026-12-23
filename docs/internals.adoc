@@ -1,0 +1,362 @@
+= asciidoctor-rs: how the converters and the tools work
+:toc:
+:toclevels: 2
+
+These are the implementation notes of the converters, the formatter, the linter, the language server and the VS Code extension: how each works, for someone who has to change the code.
+The goals, the decisions, the measures, the known differences and the open todo are in `docs/design.adoc`; the parser is in `docs/parser.adoc`.
+
+== HTML 5 (`crates/asciidocrs-html`, command `asciidocrs`)
+
+=== Structure
+
+* `html5.rs` and `html5/{prepare,document,inline,list,listing,table,media,embed}.rs` follow Ruby's `lib/asciidoctor/converter/html5.rb`, one function for each `convert_*` method.
+  `cli.rs` is the command line; the default stylesheet (`asciidoctor-default.css`, MIT) is embedded.
+* The converter reads the semantic model (`model.rs` of the parser).
+  Text there holds the characters a reader sees (`©`, not a character reference).
+  Text that no `specialchars` substitution escaped (passthroughs, blocks without it in `subs`) is kept apart as raw text, which is written as it is.
+* The first pass (`html5/prepare.rs`) works out the ids of the sections (generated ones too), their numbers and the captions, before anything is written.
+  The PDF converter, the linter (AD104) and the language server use it too.
+  Explicit ids of later blocks do not make a generated id unique, as in Ruby.
+* A title is converted once, as Ruby keeps `@converted_title`.
+  One converted by the first pass (for a generated id, or as the text of a cross reference in such a title) sees only the references registered before it, and keeps that text (`[forward]`) in the output.
+* The value of an attribute set with `\pass:subs[content]` stays as written in the attributes.
+  The references to it get these substitutions in the model (`reference_markup`), then those after the references: `\pass:[<u>x</u>]` gives HTML and `\pass:q[\_x_]` emphasis.
+* `html5/xrefstyle.rs` (`xrefstyle`) is shared by every converter.
+* A reference to an included document (`+<<chapter-b#id>>+`, with `include::chapter-b.adoc[]`) is one to this document, as Ruby's `catalog[:includes]` makes it, unless only some of its lines or tags are included (`SourceMap::includes`).
+* A document title with an attribute that is set below it is resolved late (`Lowering::late_title`).
+* Docinfo files are read below the `secure` mode, with the substitutions of `docinfosubs`: the attributes by default, other lists by converting the content as a passthrough block with these `subs`.
+* XHTML (`-b xhtml5`, or `htmlsyntax=xml`): void elements closed with `/>`, boolean attributes with a value (`checked="checked"`), `xmlns` on `<html>`.
+  `htmlsyntax` is `html` by default, as `update_backend_attributes` sets it; an `htmlsyntax` entry counts once a `backend` entry follows it.
+* The command writes files without a final line terminator, as `Document#write`, and copies the stylesheet next to the output with `linkcss` and `copycss`.
+* A footnote is numbered when it is converted: one converted twice, in the outline and in its section, keeps its number.
+
+=== The comparison with Ruby
+
+`scripts/compare-html-with-ruby.py` (`--standalone`, `--xhtml`, `--docbook`, `--tests`) writes the differences to `target/compare-html/`.
+
+* Character references are normalized before comparing (Ruby writes `+&#8217;+`, we write the character).
+* `doctime-localtime.adoc` differs when the two conversions run in different seconds.
+* With `--tests`, some differences are the comparison's own: two inputs on one source line share a label, XPath expressions are taken for inputs, the options a test passes to the API are missing, and one input makes Ruby fail.
+* The converter has few tests of its own: the corpus comparison is the check.
+
+=== Highlighting
+
+`highlight.rs` wraps giallo behind an interface of our own; `syntax_highlighted` in `html5/listing.rs` is Ruby's `SyntaxHighlighter#format`.
+What a user needs to know is in `docs/highlighting.adoc`.
+
+* `:source-highlighter: shiki` (or `giallo`) highlights while converting.
+* `shiki-theme`: the theme (default `github-light`), a name or the path of a VS Code theme file (`.json`, from the document's directory).
+  An unknown theme gives the default, with a warning.
+* A theme is looked for by name in the folder `shiki-themesdir` names, then in the user's (`~/.config/asciidocrs/themes`, on macOS too; under `%APPDATA%` on Windows), then among the built-in ones, then by the name a file gives itself.
+  `--list-shiki-themes` lists them.
+* Theme files are read as VS Code reads them (`highlight/themes.rs`): comments, trailing commas, `include`, no name, default colours, invalid colours left out.
+* `shiki-theme-dark`: a second theme for readers who prefer a dark scheme (HTML and EPUB).
+  It adds CSS variables (`--shiki-dark`, `--shiki-dark-bg`...), as Shiki's dual themes do.
+* `shiki-langs`: TextMate grammar files (JSON), separated by commas, for languages that are not built in, or to replace one that is.
+  `shiki-lang-alias`: other names for languages (`conf=ini, jsonc5=json`).
+* On the block, as for Rouge: the `linenums` option (with `start`), and `highlight=2..4` for the lines to highlight, in the theme's line highlight colour.
+* The markup: `<pre class="shiki highlight" style="...">` with the background and text colours, `<code data-lang="ruby">`, one `<span class="line">` for each line, one `<span style="color:...">` for each token, line numbers in `<span class="linenos">`.
+* Callouts are taken out of the lines before highlighting and put back at their end, as `highlight_source` does.
+* A standalone document with highlighted blocks gets a small stylesheet in its `<head>` (line numbers; with a dark theme, the `prefers-color-scheme: dark` rule), as Rouge's adapter adds its own.
+  An embedded document does not: the page must bring those rules.
+* `highlight.js`, `prettify` and `html-pipeline` highlight in the browser: their markup, scripts and stylesheets are Asciidoctor's.
+  `rouge`, `coderay` and `pygments` give the markup Asciidoctor gives without the library (`<pre class="rouge highlight">`, plain text).
+* A source block whose text has other nodes than text and callouts (`subs` adding `quotes` or `macros`) is not highlighted.
+
+=== Embeds
+
+`embed.rs` fetches and caches; `html5/embed.rs` writes the HTML; the PDF converter draws a card.
+
+* `+embed::https://...[]+` is a paragraph of one line; the attribute lines, the anchor and the title above it are the block's.
+  With the `embed-links` attribute, a paragraph that is only a URL is one too.
+* `[%card]` asks for the card, `[%link]` for a plain link; `title=` and `description=` replace those of the card; `width`, `height`, `start` and `end` go to a player.
+* What a URL gives, in turn:
+  a player or a post that needs no fetching (YouTube and Vimeo, as `video::` gives them; Instagram, whose `embed.js` renders the post, as Hugo's shortcode does);
+  the embed cache;
+  the HTML of its oEmbed provider (known: X with `dnt`, Bluesky, Reddit, TikTok, Spotify, SoundCloud, CodePen; or the one the page names with `<link rel="alternate" type="application/json+oembed">`, as Mastodon does);
+  a card from the page's Open Graph tags (`og:title`, `og:description`, `og:image`, `og:site_name`, else the Twitter card tags, `<title>`, `description`);
+  a link, with a warning.
+* Fetching (`fetch.rs`, on `ureq`) only with `allow-uri-read`, below the `secure` mode: 15 s, a generic user agent, 5 MB at most.
+* The cache is `embed-cachedir` (relative to `docdir`; empty for none), `.embed-cache` in the document's directory by default (under Hugo, the root of the site): JSON files named by a hash of the URL.
+* HTML: a player is a `videoblock`.
+  oEmbed HTML goes in `<div class="embedblock embed-PROVIDER">` as the provider gives it, its script included: the post renders in the browser.
+  A card is `<div class="embedblock embed-card">`: a link around an image, the site, the title and the description, all escaped, images only over `http` and `https`.
+  A small stylesheet comes before the first card (`embed-nocss` leaves it out).
+* PDF: the site, the title as a link, the description and the URL, in a box; for an oEmbed post, its author and the text of its first paragraph.
+
+=== Hugo
+
+* Hugo (`markup/asciidocext`) runs the program named `asciidoctor` it finds on `PATH`, once a site allows it (`security.exec.allow`), with the page on the standard input and the HTML read from the standard output.
+* Its command line is `asciidoctor --no-header-footer -` and, as `markup.asciidocExt` says: `-b BACKEND`, `-r EXTENSION`, `-a` for each attribute, `--base-dir DIR -a outdir=DIR` (`workingFolderCurrent`), `--section-numbers`, `--verbose`, `--trace`, `--failure-level warn`, `--safe-mode MODE`.
+  For an attribute that is false it passes `-a '!name'`, quotes included, which Ruby takes for an attribute of that name.
+* Hugo takes the table of contents out of the first `div` or `nav` with the id `toc`.
+* `asciidocrs` takes that command line, and the options by unique prefix, as Ruby's option parser.
+  It writes the messages of the parser to the standard error as Asciidoctor does (`asciidoctor: WARNING: <stdin>: line N: ...`, under the name it was run as), and exits with 1 when one is at the failure level.
+* To set it up: link or copy `asciidocrs` as `asciidoctor` ahead of Ruby's on `PATH`.
+  For embeds, set `allow-uri-read` and `embed-links` in `markup.asciidocExt.attributes`.
+* `-r` loads nothing (a warning, and the document converts without the extension), and a back end other than `html5`, `xhtml5`, `docbook5` and `manpage` is an error.
+* `tests/cli.rs` runs Hugo's command lines, each option included.
+  `scripts/compare-hugo-with-ruby.sh` builds `crates/asciidocrs-html/fixtures/hugo-site` with Asciidoctor and with `asciidocrs` as `asciidoctor`, and compares the two sites: front matter, a table of contents Hugo takes out, an include with `workingFolderCurrent`, a listing with callouts, a `video::` macro, and a Hugo shortcode, which Hugo expands before the converter sees the page.
+
+== Man pages (`crates/asciidocrs-html/src/manpage.rs`, `asciidocrs -b manpage`)
+
+* One function for each `convert_*` method of Asciidoctor's `ManPageConverter` (`lib/asciidoctor/converter/manpage.rb`); the output is troff, for groff and mandoc.
+* `asciidocrs -b manpage git-commit.adoc` writes `git-commit.1`: the name from the Name section, the volume from the title, as `parse_manpage_header` sets `docname` and `outfilesuffix`.
+* The doctype must be `manpage` (in the header, or `-d manpage`).
+  Without a conforming `name(volume)` title or Name section, Asciidoctor's fallbacks apply: the title, then `docname`, then `command`.
+* Inline markup becomes troff font escapes marked with `ESC` (`\fB`, `\fI`, `\f(CR`) and the `.URL` and `.MTO` macros of links, which `manify` keeps while it escapes the text.
+* The characters of the model become their troff names (`\(em`, `\(cq`, `\(co`).
+* The document attributes are those the header leaves (`man-linkstyle`, `manmanual`, `mansource`), as Asciidoctor restores them before it converts.
+* A man page carries no colour, only bold, italic and monospace: the pager shows them, with the colours of the reader's settings (`LESS_TERMCAP_*`, `MANPAGER`, groff's `-P -c`).
+  `man-linkstyle` (default `blue R < >`) styles the links where groff's `www.tmac` is loaded.
+* `scripts/compare-manpage-with-ruby.py` converts the documents of the clones that set `:doctype: manpage` and the inputs of `test/manpage_test.rb` (differences in `target/compare-manpage/`).
+
+== DocBook 5 (`crates/asciidocrs-html/src/html5/docbook5.rs`, `asciidocrs -b docbook5`)
+
+* It follows Asciidoctor's `DocBook5Converter` (`lib/asciidoctor/converter/docbook5.rb`).
+* The `docbook` field of the HTML converter sends blocks and inline nodes to the `db_*` methods.
+  The first pass, the titles converted once and the attributes stay those of `html5.rs`.
+* `Options::set_backend` gives the attributes of a back end (Ruby's `update_backend_attributes`), with `toc` and `sectnums` on by default, as in Asciidoctor.
+* The output goes to `<name>.xml`.
+* AsciiMath goes in a `mathphrase` as it is written, as Asciidoctor does without the `asciimath` gem.
+
+== EPUB 3 (`crates/asciidocrs-epub`, command `asciidocrs-epub`)
+
+* `crates/asciidocrs-html/src/html5/epub3.rs` writes the XHTML documents (the chapters, `nav.xhtml`, `toc.xhtml`, `toc.ncx`): the `ep_*` methods, one for each `convert_*` method of `../asciidoctor-epub3/lib/asciidoctor-epub3/converter.rb`.
+  The chapters share a `State`: which chapter each id is in (a cross reference needs it), the footnotes, the images, the icons.
+* `crates/asciidocrs-epub` packs them: the package document (`package.rs`, as the gepub library writes it), the covers, the front matter, the stylesheets, the fonts (`fonts.rs`, embedded, 4.5 MB), the images.
+* The stylesheets are those of asciidoctor-epub3, SCSS compiled by `grass`, so `epub3-stylesdir` works.
+  With `shiki` highlighting there is a `shiki.css` too.
+* AsciiMath becomes MathML with `mathemascii`; LaTeX stays as it is written, as in Ruby.
+  `mathemascii` mistakes characters for bytes and panics on some malformed formulas: `mathml` in `epub3.rs` works around both, and a test runs random formulas.
+* `tests/spec.rs` checks what the specs of asciidoctor-epub3 expect, over its fixtures, the diagrams of asciidoctor-diagram and the colours of the Ruby highlighters aside.
+* `scripts/compare-epub-with-ruby.py [--tests]` compares the publications with Ruby's (differences in `target/compare-epub/`), once `normalize` in the script has made both the same where they differ on purpose or where Ruby is wrong.
+  It hides: section titles escaped twice in `+title="..."+`, elements in `<title>`, character references against characters, the order and repetition of the icon rules, the `dtb:depth` of `toc.ncx`, the landmarks of special sections (ours are written), and the address of an image outside of the publication.
+* `scripts/epubcheck.py` runs EPUBCheck on the publications of this project's documents, its showcase and the fixtures of asciidoctor-epub3.
+  What it reports there comes from the sources: chapters converted without their book, a missing image, a front matter page that is not XML, `width=25em`, a URL with a bracket.
+* A page is well-formed XML except where a passthrough or a front matter page is not (unclosed HTML in a passthrough, for example).
+
+== PDF (`crates/asciidocrs-pdf`, command `asciidocrs-pdf`)
+
+The reference is `../asciidoctor-pdf`: names in parentheses below are methods of its `converter.rb`, of Prawn or of prawn-table.
+
+=== Structure
+
+* `theme.rs` loads asciidoctor-pdf's YAML themes as `theme_loader.rb` does: `extends`, variables, arithmetic, keys flattened to `heading_h2_font_size`.
+  `scripts/compare-pdf-themes-with-ruby.py` loads the bundled themes and those of asciidoctor-pdf's test fixtures with both.
+* `fonts.rs` registers the font catalog of the theme with parley under the theme's family names: the embedded subsets (asciidoctor-pdf's Noto Serif, Noto Sans, M+ 1mn, Noto Emoji: OFL) or files.
+* `text.rs` lays out styled text with parley; `page.rs` keeps a display list for each page and writes it with krilla.
+* `convert.rs` and `convert/*.rs` lay out the model block by block with the keys of the theme.
+* Sections are numbered and titled as in HTML: the first pass of the HTML converter gives the ids, the numbers and the captions.
+* The doctype is the header's, as Ruby fixes `doc.doctype` there: a `:doctype: book` further down does not make a book.
+  The table of contents is decided the same way, from `toc`, `toc-placement` and `toc-position` as the header leaves them.
+* Numeric attributes (`sectnumlevels`, `toclevels`, `start`...) are read as Ruby's `to_i`.
+
+=== The comparison with Ruby
+
+* `scripts/compare-pdf-with-ruby.py [--limit N] [--only PATH] [-a NAME=VALUE]... [FILE...]` converts the corpus, or the files given, with both (asciidoctor-pdf run from the clone, its gems installed as user gems); `-a` sets an attribute in both, such as `pdf-theme`.
+* Both run `unsafe`, as both commands do by default; `-S` chooses another mode.
+* It extracts the text lines of each page and their positions with pdf-reader, and compares the page count, the text of each page, the line positions and where the lines start and end (from their first to their last visible character); differences in `target/compare-pdf/`.
+  The report lists every document with its differing pages and its largest line offset, so two runs can be compared document by document.
+* pdf-reader truncates the widths of the `first last width` form of a `W` array, which krilla writes with fractions (fonts of 2048 units per em): the script keeps them, or the glyphs would seem to drift.
+* For a glyph that no font has, both draw a `.notdef` box; krilla maps that glyph to one character per font and puts the others in `/ActualText` spans, which pdf-reader does not read.
+  So the comparison leaves out the characters the two default text fonts do not both have.
+* The fixtures of `crates/asciidocrs-pdf/fixtures` (`running`, `styles`, `index`, `images`, `tables`) exercise one subject each, and are compared the same way; for the running content, with each theme:
+  `scripts/compare-pdf-with-ruby.py -a pdf-theme=$PWD/crates/asciidocrs-pdf/fixtures/running/header-footer-theme.yml crates/asciidocrs-pdf/fixtures/running/*.adoc` (also `valign`, `start-at`, `start-at-number`).
+
+=== Text measured as Prawn measures it
+
+* Prawn measures text in thousandths of an em: the advance of each glyph, the ascender, the descender and the line gap truncated to whole thousandths (`Integer(w * 1000 / units_per_em)`), kerning only with the pairs of the first subtable of the `kern` table (ttfunk).
+  `fonts.rs` gives parley a copy of each font made so (1000 units per em, `hmtx` truncated, `kern` scaled and cut to its first subtable); the PDF still embeds and draws the original font.
+* A line is the font's height (with its line gap) plus a leading of `(line_height - 1) * size`.
+  The first baseline is under half the leading, the line gap and the ascender (`calc_line_metrics`, `initial_gap`); each next one is below the one before by its own line's height and the leading (`move_baseline_down`).
+* The leading of a line is the block's, whatever the sizes on it.
+  Lines are at least as high as the base font's in list items, captions and the table of contents (`normalize_line_height`); an empty line has the base font's height.
+* A line may break where the formatting changes, as Prawn breaks between fragments: when a fragment does not fit and touches the one before, the last word of that one goes to the next line too (`pull_preceding_fragment_to_join_this_one?`), never before a footnote reference.
+* The text is laid out with breaks at spaces, then again with a break allowed where Prawn would put one (a zero-width space, not drawn), until none is added.
+* Lines break only between Prawn's pieces of a word (`scan_pattern`): characters and the hyphens after them (`foo-` `bar`), or hyphens and the characters after them up to the next hyphen (`--template` `-dir`); and after spaces, tabs, zero-width spaces and soft hyphens, not no-break or thin spaces.
+  Never after `/` as Unicode would: a parley line-break override.
+  A bare URL may break after its `/`, `?`, `&` and `#` (`breakable_uri`).
+* Spaces that end a line without fitting in it are not printed, and their fragment does not count in the line's height (`add_fragment_to_line`).
+* Kerning stops where the formatting changes, as Prawn kerns within a fragment: the text is shaped apart there (parley's `push_shaping_split`).
+* A line that ends with a hard break has the base font's metrics too (Prawn's `\n` is a fragment in the base font), and so does the line after it.
+  A hard break that ends a text has no empty line after it.
+* Prose is normalized as asciidoctor-pdf's formatter does (`normalize_space`): a run of spaces is one space, and a text after a sibling that ends with a space starts without one.
+  Not in table cells, which prawn-table does not normalize.
+* Verbatim text has its tabs as spaces to the next multiple of 4 columns (`expand_tabs`).
+* Justified lines (`word_spacing_for_this_line`) are laid out to the left; then the room between the end of the last visible glyph (by its own advance) and the width is shared by the spaces before it.
+  Not the last line of a paragraph, nor a line that ends with a hard break.
+* When the first line of a text does not fit at the bottom of a page, Prawn tries it there and repacks the fragments that line reached without their zero-width spaces: the text is laid out again for the next page without them (a URL then does not break where it could).
+* Hyphenation (`hyphens`, else the theme's `base_hyphens`; the language from its value, else `lang`, else English): the words of paragraphs, list items, table cells and footnotes get soft hyphens where hypher allows a break, not those of a bare URL.
+  A line that ends at one ends with a hyphen, and may end there only if the hyphen fits too, as Prawn counts it.
+
+=== Pages, margins and keeping together
+
+* A block has its bottom margin only if a block follows it in its enclosure (`next_enclosed_block`): sections, open blocks and list items pass on theirs; examples, sidebars, quotes and admonitions do not.
+* The blocks of the preamble keep their last margin to themselves, and the preamble has a block's margin below it (`convert_preamble`).
+* A line fits on a page when it does down to its descender (`enough_height_for_this_line?`): the leading below it may fall off the page.
+  The last line of a box keeps the bottom padding of the box free (`pad_box`'s `bottom_gutter`).
+* A heading goes to the next page unless it fits with `heading_min_height_after` and its bottom margin below it (`arrange_heading`).
+* A listing, an admonition, an example, a quote and a titled open block start on the next page unless their caption and first line fit (`arrange_block`); the caption of a list or of a table may be left at the bottom of a page.
+* An image goes to the next page unless it fits with its caption, and an example that starts with an image unless its caption and the image do.
+* `%unbreakable` blocks start on the next page when they fit on a page but not on what is left of this one (`keep_together`): they are measured by laying them out on a scratch page.
+* `heading_min_height_after: auto`, `code_orphans_min_height`, `code_breakable_min_lines` and `%breakable` on headings and tables are as in Ruby; `base_orphans` and `base_widows` (default 1) are ours.
+* Where a block box breaks across pages, a dashed line 1.2 times the border wide covers its edge in the colour of the page or of the block (`theme_fill_and_stroke_block`).
+* An empty listing is as high as its padding and the leading and line gap of its font: Prawn typesets no line.
+* `media=prepress`: the pages are laid out with the recto margins, then the content of verso pages is moved by the difference (`page_margin_inner`, `page_margin_outer`).
+  Folios are placed by the physical page number, and the table of contents, the body and the chapters of a book start on a recto page (`nonfacing` keeps a chapter where it is).
+
+=== Inline
+
+* The roles of a span style it as the theme's `role_<name>_*` keys say; without them, `underline` and `line-through` decorate it, and `big` and `small` scale it as `base_font_size_large` and `base_font_size_small` do the base size.
+* Superscripts, subscripts and footnote references are at 0.583 of the size, raised by 0.85 of their ascender or lowered by their descender (Prawn's `Fragment#y_offset`).
+* Keys, buttons, code spans, links and highlights have the box of their category (`<category>_background_color`, `_border_width`, `_border_offset`, `_border_radius`; `TextBackgroundAndBorderRenderer`).
+  The box is `offset` wider on each side, which the line breaking does not count but the alignment of the line does (`Fragment#width`, `Arranger#line_width`).
+* A button is `button_content` in bold; keys are in the kbd font with `kbd_separator_content` between them; the items of a menu are inline markup, separated by `menu_caret_content`.
+* The HTML of a passthrough is read as asciidoctor-pdf's text formatter reads it (`parser.treetop`): `a`, `strong`, `em`, `code`, `font`, `span`, `button`, `kbd`, `sup`, `sub`, `mark`, `menu`, `del`, `br`, `img`.
+  An element opened in one passthrough styles the text up to the one that closes it; a passthrough with any other element or a lone `<` is shown as it is.
+* A passthrough block is shown as it is, in the code font without a box (`convert_pass`); inline stem is set as code.
+* Footnotes are numbered once each (their text may be laid out more than once, to measure it), and end the document at the bottom of its last page (`footnotes_margin_top: auto`).
+  An unresolved footnote reference shows its id in red.
+* Cross references are internal links, with the title of their target when they have no text; a reference to an inline anchor reads its reftext, `[reftext]` or `[id]` for a bibliography entry.
+* Links show their URL after their text with `show-link-uri`, and by default when `media` is not `screen` (in 0.85em; `hide-uri-scheme`).
+* Icons (`:icons: font`): the fonts prawn-icon has (`fas`, `far`, `fab`, `fi`, `mdi`) are embedded (`icons.rs`).
+  An `icon:` macro is its character in the font of its set (`name@set`, `set`, `icon-set`; Font Awesome 4 names through asciidoctor-pdf's `fa-legacy-mapping.yml`), else `[alt]`.
+  An admonition shows its icon in a column `size` wide (`fit_icon_to_bounds`, `convert/admonitions.rs`).
+* Source blocks are highlighted with giallo, with the token colours of `shiki-theme`, whose background the box takes when the document names the theme.
+
+=== Lists and tables
+
+* A list marker is an `x` wide before the text; a callout number is centred in the width of itself and an `x`, in `conum_line_height`.
+* Below the text of a list item: the prose margin if the item is compound, `list_item_spacing` if something follows it, else nothing; no margin below a nested list.
+* A list item goes to the next page unless a line of the list font fits, with its leading and top padding (`allocate_space_for_list_item`).
+  An item without text but with blocks has its marker beside its first block (`traverse_list_item`).
+* A `horizontal` description list puts its terms in a column as wide as the widest, at most half the width.
+* The columns of an `autowidth` table are as Prawn's `ColumnWidthCalculator` makes them: each as wide as its widest cell on one line, at least an `M` wide, shrunk towards those minimums in proportion, or stretched.
+  A cell is as wide as its widest line between hard breaks (`styled_width_of`).
+* A table row goes to the next page unless it fits with the whole of the cells that start in it and span the rows below (`height_with_span`).
+  The header stays with the first row of the body and is repeated on each page.
+* The text of a cell is in a text box a point taller than the content (`FPTolerance`), which starts without the half leading above the first line.
+  The line gap of the cell's font is above its text, and counts again in its height.
+* The blocks of an AsciiDoc cell are laid out on a scratch page, then moved into place (`Cell::AsciiDoc#natural_content_width` for its width).
+* Borders are drawn as `Cell#draw_borders` does, each cell its four: the grid inside, the frame on the edges, the line under the header (2.5 times the grid's rows by default).
+  `dashed` and `dotted` are a dash and a gap of four times the width, or of the width; `double`, which prawn-table refuses, is solid.
+* A table with a cell narrower than a character of its text is left out, as Prawn raises `CannotFit`.
+
+=== Images and fonts
+
+* Block images (PNG, JPEG, GIF, WebP, SVG) are sized as `resolve_explicit_width` says: `pdfwidth`, `scale`, `scaledwidth`, the theme's `image_width`, `width` in pixels at 96 dpi or in `%`, else their own size.
+* An SVG is sized as prawn-svg's `DocumentSizing` does (a pixel is a point) and drawn with krilla-svg, its text in the system's fonts.
+* An inline image (`InlineImageArranger`) takes the place of a private use character spaced to its width, which breaks lines as Prawn's does.
+  One more than 1.5 times as high as the font of the line makes the line as high as itself; else it is centred in the line.
+* An image that cannot be read shows `[alt] | target` (`image_alt_content`); a `data:` URI is decoded.
+* A floated image narrower than the column has the next paragraphs beside it while their lines fit (`init_float_box`, `ink_paragraph_in_float_box`).
+* PDF files are imported as pages (krilla's `pdf` feature): covers, and `image::file.pdf[page=2]` or `[pages=1;3..4]`, without running content.
+* Remote images are read with `allow-uri-read` (`crates/asciidocrs-html/src/fetch.rs`).
+* The PDF base fonts (`Helvetica`, `Times-Roman`, `Courier`: those of the base theme and of a theme without `extends`) are drawn with TeX Gyre Heros, Termes and Cursor (GUST Font License), which have the same widths, with the line metrics of Prawn's AFM files.
+
+=== Running content, title page, table of contents, index
+
+* The table of contents is laid out once to measure it (`allocate_toc`), then inked once the pages of the sections are known (`ink_toc_level`): entries wrap short of a placeholder for the page number (`toc-max-pagenum-digits`).
+* The running content (`convert/running.rs`; `ink_running_content`, `allocate_running_content_layout`): each side (`recto`, `verso`) in three columns (`columns`: `<40% =20% >40%`), inside the margins and the padding of the theme.
+* The content of a column is converted with the normal substitutions, the lines with an attribute that is not set left out (`drop_lines_with_unresolved_attributes`).
+  It is laid out as Prawn's `formatted_text_box`: the first baseline an ascender below the top, the leading of the base font, the lines that do not fit left out.
+* Text with a font style of its own takes its style from it alone (`Arranger#font_style`): `+_it_+` in a bold header is italic, not bold italic.
+* The titles (`chapter-title`, `section-title`...) are indexed by page up to `<periphery>_sectlevels`, and keep their markup: placeholders stand for them until the content is converted.
+* `running_content_start_at` and `page_numbering_start_at` (`title`, `toc`, `after-toc`, `body`, `cover` or a number) choose where they start; page numbers before that are lower case roman numerals.
+* The front cover is the first page, which the running content and the page numbers count as Ruby's `num_front_matter_pages` does.
+  Backgrounds and the foreground image are fitted to the page (`fit`, else `contain`) and placed by `position` (`convert/covers.rs`).
+* A title page shows the title partitioned at the last `title-separator`; an article with a title page numbers its pages from its body.
+* The subtitle of a section (`separator`) is on a line of its own, italic and still bold: Ruby's `update_fragment` deletes `:normal` from the theme's own set of styles the first time it applies, in the dry run of the heading.
+* The index (`convert/index.rs`; `convert_index_section`, `IndexCatalog`): the terms by category (their first letter, upper case; else `@`), sorted ignoring ASCII case, each with its pages (`index-pagenum-sequence-style`), in `index_columns` columns.
+  An `[index]` section without terms is left out, with its entry in the table of contents.
+* Output (`convert/output.rs`): the metadata as Ruby's; `pdf-version` (1.4 to 2.0); `optimize=PDF/A` or a level (`PDF/A-1b`, `-2b`, `-2u`, `-3b`, `-3u`, `-4`) writes a PDF/A file, checked while it is written: a document that cannot be one is an error that says why.
+
+== The formatter (`crates/asciidocrs-format`)
+
+* The configuration is the nearest `asciidoc.toml` (or `.asciidoc.toml`) above the file (`config.rs`): `line-width` at the top level, `[format]` (`prose-wrap`, `ignore`) and `[lint]` (`select`, `extend-select`, `ignore`, `attributes`, `per-file-ignores`).
+* The rules are in `rules.rs`, with the codes and names both tools share; `asciidocrs-lint --list-rules` lists them.
+* It prints the syntax tree back, and changes only what Asciidoctor reads the same:
+** AD001, whitespace at the end of lines (`prepare_source_array` strips it from every line);
+** AD002, AD003, AD005, AD006, blank lines: none at the start and the end, one between blocks (not in verbatim content or tables), a final line terminator; a callout list may stay right under its block;
+** AD004, titles in the `=` form; a setext document title stays, because it turns on `compat-mode`, which changes how the body parses;
+** AD009, delimiters of four characters, more only where a line of the content would read as the shorter delimiter (Asciidoctor ends a block at the first line equal to its opening delimiter), worked out innermost first; the `--` of an open block and Markdown fences stay;
+** AD010, list markers: `+*+`, `+**+`... by depth among unordered lists; `.` for an ordered list numbered 1, 2, 3 without `start`, not nested in another ordered list; other ordered markers stay, as the number of dots gives a list its style;
+** AD011, tables whose lines each hold the same number of plain cells are aligned in columns, unless a line would get wider than 120 characters; not with a cell spec, a cell over several lines, a comment, or a column style `a`, `l` or `v`.
+* Prose is the text of paragraphs and list items.
+  `sentence` breaks after a word ending with `.`, `!` or `?` before one starting with a capital or a digit, abbreviations and words with an inner period aside.
+* Lines break only at the whitespace of plain text and spans, never inside a macro, a link, a cross reference or a passthrough.
+* A paragraph keeps its lines when its style keeps line breaks (`verse`, `literal`, `listing`, `source`, `pass`, `stem`...), with `hardbreaks`, or when it holds a comment line, a directive, a hard line break, the `>` of a Markdown blockquote or a macro over several lines.
+* No line may start as a line the block parser or the preprocessor recognizes (the recognizers of `lines.rs`): the break moves.
+  A first line that would read as a description list term keeps the prose as written.
+  Lines starting with a preprocessor directive are never joined: the formatter does not expand includes.
+* Left alone: front matter, and what is between `// asciidocrs-format off` and `// asciidocrs-format on` (to the end of the document without `on`).
+* The verification (`verify.rs`): the result is parsed again, and its semantic model and its verbatim lines must equal the source's.
+  The model is compared in its debug form, without the offsets (`location`, `marks`) nor the `delimiter` and `marker` fields as written, each run of whitespace in a string as one space.
+  When they differ, the formatter retries with the prose kept as written, then also without AD009 to AD011, and failing that leaves the file as it is, with an error.
+* `cargo run -p asciidocrs-format --example check -- FILE [MODE] [WIDTH]` shows where the unchecked result of a file parts from the source.
+* `changes()` records the changes of AD009 to AD011, which the linter reports.
+* `tests/corpus.rs` formats the corpus and the inputs of Asciidoctor's test suite in each mode, and formats each result again.
+
+== The linter (`crates/asciidocrs-lint`)
+
+* Output: `+file:line:column: CODE [*] message+`, where `+[*]+` says that the formatter fixes it; the exit status is 1 when something is found.
+  `--fix` formats the files first, with their configuration.
+* Style rules (`style.rs`, AD0xx) run on the syntax tree of the file alone.
+  AD009 to AD011 are what the formatter's `changes()` gives; AD007 `line-too-long` (off by default) is the only one the formatter does not fix.
+* Rules about meaning (`meaning.rs`, AD1xx) run on the document as Asciidoctor reads it: the attributes of `-a` and of `attributes` in the configuration, the includes expanded from the file's directory.
+  They report only what is in the file: expanded offsets are mapped back past the inclusions.
+* AD104 `unresolved-xref` knows the ids Asciidoctor generates (the first pass of the HTML converter).
+* AD105 `undefined-attribute` knows the attribute timeline, the intrinsic attributes, those Asciidoctor sets at run time and those of the configuration.
+* AD116 `unused-attribute` leaves the attributes that Asciidoctor, asciidoctor-pdf or Antora read (`builtin.rs`, from the attributes reference of asciidoc-lang).
+* AD119 `overlapping-markup`: the parser never makes overlapping spans, so `asciidocrs_parser::overlaps` runs the quote passes a second time, over the tags of the earlier ones, as Asciidoctor does.
+* AD106 `unterminated-block`: Asciidoctor only sees the last block without its end, at the bottom of the page.
+  `asciidocrs_format::fences` looks for the place: the delimiters of a kind, in the same parent, for which doing without one makes the blocks look right by what they hold (a section title between blank lines, the attributes or the title of a block just before a closing delimiter, blank lines at both ends).
+  The rule is reported there, and the style rules say nothing of what follows; the formatter leaves such a document as it is, with that message as its error, unless AD106 is off.
+  When a second mistake, or an example of AsciiDoc, puts the delimiters back in step, it asks for stronger evidence (two blocks ending with the attributes of the next).
+* `cargo run --release -p asciidocrs-format --example fence_mutations -- DIR...` measures this, adding and removing each `----` of the documents in turn.
+* Suppression: `// asciidocrs-lint-disable [RULES]` to `// asciidocrs-lint-enable [RULES]`, `// asciidocrs-lint-disable-next-line [RULES]`, `// asciidocrs-lint-disable-file [RULES]` (no rules: all of them).
+  Between `asciidocrs-format off` and `on`, the rules the formatter fixes are not reported.
+* `[lint.per-file-ignores]` takes globs relative to the configuration file: `+*+` and `?` in a path component, `+**+` across them.
+* `tests/formatted.rs`: formatting any document of the corpus leaves nothing for the rules the formatter fixes.
+
+== The language server (`crates/asciidocrs-lsp`)
+
+* The server is a library (`Session` in `lib.rs`: a message in, messages out) with two shells: `main.rs` (the standard input and output, with `lsp-server`) and `wasm.rs` (`wasm32-wasip1`, in a worker).
+* Positions are in UTF-8 when the client offers it, else UTF-16; documents are synchronized whole.
+* Diagnostics: the linter on each open, change and save, with the settings of the file's `asciidoc.toml` (`asciidocrs_lint::settings_for`).
+  Severity: error for what Asciidoctor reports as errors (AD106, AD107, AD111), warning for the other rules about meaning, information for style.
+* Formatting is the formatter with the file's options, checked as on the command line: an error response when it would change the meaning.
+* Code actions: `source.fixAll` (format); on a diagnostic, a fix with the formatter, and a comment that disables the rule for the line (not offered in verbatim content, tables or the header, where it would be content) or for the file (after any front matter).
+* Definitions, completion and links (`completion.rs`, `links.rs`, `outline.rs`) use the ids Asciidoctor generates; the snippets of macros and blocks are in `constructs.rs`.
+* `.asciidoctorconfig` and `.asciidoctorconfig.adoc` files, from the root of the workspace down to the document, set attributes for the diagnostics and the conversions (`workspace.rs`).
+* Antora (`antora.rs`, when the client turns it on): the components of the workspace (`antora.yml`, `modules/`) and those of an Antora Atlas site manifest; resource ids in references, includes and images.
+* `asciidoc/render`, for previews (`convert.rs`): the whole HTML document, the first element of each block with its source line (`data-line`, from 0; none for the blocks of included files).
+* Diagrams (`diagrams.rs`): `[mermaid]` and `[plantuml]` blocks are images that hold their source, for a script of the client to draw; with Kroki, images of its server.
+* `asciidoc/export` writes HTML, PDF, DocBook 5 or a man page; `asciidoc/images` says where the images of a document go.
+  All in the `unsafe` mode, as the command lines.
+* `asciidoc/context` and `asciidoc/resolve` are for a client that converts the documents itself: the attributes given to a document, and what a resource id of Antora names.
+* `tests/lsp.rs` drives the program as an editor does.
+
+== The VS Code extension (`editors/vscode`)
+
+* A setting that is not set takes the value of its `+asciidoc.*+` namesake (`settings.ts`); the `+asciidoc.*+` commands are aliases when the Asciidoctor extension is not installed.
+  The grammar, the stylesheets, the cheat sheet and most translations are from that extension (MIT, `THIRD-PARTY-NOTICES`).
+* The previews: `preview.ts` (which document each shows, and when it renders), `page.ts` (the page around the HTML), `media/preview.js` (the script in the page).
+* What Asciidoctor loads from the web is replaced with local copies (`tasks/copy-assets.mjs`, not in git): Font Awesome, highlight.js, and MathJax 4 with a configuration equivalent to that for MathJax 2.
+* An edit does not load the page again, unless what surrounds the document changes, the document has scripts, or its equations are numbered.
+  The script compares the new HTML with the source of each element (not with the page, which formulas, diagrams and highlighting have changed) and replaces the blocks that differ.
+  An image or a diagram stays until its new version is ready; if it cannot be drawn, the old one stays, dimmed.
+* The content security policy (`security.ts`) lets the scripts of the extension run (a nonce), and those the documents load over `https:` only in a trusted workspace; the levels are those of VS Code's Markdown preview.
+  In a workspace that is not trusted, its settings cannot name commands or a Kroki server.
+* PDF export (`export.ts`): `asciidocrs-pdf` through the server by default; `asciidoctor-pdf` and `wkhtmltopdf` as programs, run without a shell.
+* Asciidoctor.js (`asciidoctor.ts`) can convert for the previews and the HTML and DocBook exports.
+  It gives what `asciidoc/render` gives, so the page is the same: `data-line` comes from a wrapper around the `convert` of the document's converter, which also gives the images and the references of Antora their files; includes by resource id are written again with their path.
+  Its highlighter is highlight.js, also when the document asks for another.
+  It runs in the extension host, one conversion at a time; `trust.ts` asks before the code of a workspace runs.
+* The web build: the files of a workspace can only be read asynchronously there, and the server reads them synchronously.
+  `src/web/wasi.ts` is a small WASI over files in memory; a file that is not there yet is noted, fetched with `vscode.workspace.fs`, and the message is handled again, until nothing is missing.
+  A panic ends the instance: another starts, with the open documents.
+* `platform.ts` and `src/web/platform.ts` hold what differs between the two; `tasks/build-web.mjs` builds the web one (profile `web`; 25 MB, 12 compressed, mostly the fonts of the PDF and the grammars of the highlighter).
+  No requests to the web from there (`ureq` is not built), and no Asciidoctor.js.
+* `npm test` runs `src/test/suite.ts` in an isolated VS Code (`@vscode/test-electron`) and looks into the previews through its debugging port (`src/test/webview.ts`); `npm run test:web` runs `src/test/web.ts` in a headless Chromium.

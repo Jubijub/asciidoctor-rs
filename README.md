@@ -53,7 +53,7 @@ Each command explains its options with `--help`. The formatter and the linter re
 | [docs/highlighting.adoc](docs/highlighting.adoc) | Highlighting code, choosing a theme, adding one of VS Code |
 | [editors/vscode/README.md](editors/vscode/README.md) | The VS Code extension |
 | [docs/design.adoc](docs/design.adoc) | Goals, decisions and dependencies, differences with Asciidoctor and with the specification, open work |
-| [docs/parser.adoc](docs/parser.adoc), [docs/converters.adoc](docs/converters.adoc) | Implementation notes |
+| [docs/parser.adoc](docs/parser.adoc), [docs/internals.adoc](docs/internals.adoc) | Implementation notes: the parser; the converters and the tools |
 | [docs/setup.adoc](docs/setup.adoc) | A workspace to work on the project: the reference implementations next to it, the comparison scripts |
 | [tck/README.adoc](tck/README.adoc) | The AsciiDoc TCK, run against this project and the reference implementations |
 

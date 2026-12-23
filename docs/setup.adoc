@@ -55,7 +55,7 @@ for repo in asciidoc-lang asciidoc-tck asciidoctor asciidoctor-pdf asciidoctor-e
 done
 ----
 
-When upstream changes, rerun the TCK (see <<tck>>), and check whether one of the bugs we share with Ruby is fixed ("Bugs of Asciidoctor we have too" in `docs/converters.adoc`).
+When upstream changes, rerun the TCK (see <<tck>>), and check whether one of the bugs we share with Ruby is fixed ("Bugs of Asciidoctor we have too, on purpose" in `docs/design.adoc`).
 A result that differs from the one recorded in `tck/README.adoc` is something to investigate:
 the TCK may have gained tests or changed its adapter contract, and the adapters, the baseline, or both then need updating.
 `tck/README.adoc` records the revisions the current baseline was taken at.
@@ -90,7 +90,7 @@ sudo pacman -S --needed nodejs npm ruby rustup
 rustup default stable
 ----
 
-Checked 2026-12-23: the six commands build with `cargo install --locked --path crates/asciidocrs-html` (and so on; `~/.cargo/bin` on the `PATH`: in fish, `fish_add_path ~/.cargo/bin`), and the HTML, the EPUB and the PDF of `docs/converters.adoc` are those of macOS, dates apart.
+Checked 2026-12-23: the six commands build with `cargo install --locked --path crates/asciidocrs-html` (and so on; `~/.cargo/bin` on the `PATH`: in fish, `fish_add_path ~/.cargo/bin`), and the HTML, the EPUB and the PDF of the project's design notes are those of macOS, dates apart.
 The PDF has the same content, compressed to another size (the same on Linux and Windows, x86-64, than on the Mac, ARM): the files aren't the same byte for byte across processors.
 
 === macOS
@@ -147,13 +147,13 @@ asciidocrs --version
 <1> the same for `asciidocrs-pdf`, `asciidocrs-epub`, `asciidocrs-format`, `asciidocrs-lint` and `asciidocrs-lsp`.
 
 Checked 2026-12-23 (Windows 11): `asciidocrs`, `asciidocrs-pdf`, `asciidocrs-epub`, `asciidocrs-format` and `asciidocrs-lint` build and run.
-The HTML, the EPUB and the PDF of `docs/converters.adoc` are those of macOS (the PDF: same text and pages, a few pages compared as pictures), dates apart.
+The HTML, the EPUB and the PDF of the project's design notes are those of macOS (the PDF: same text and pages, a few pages compared as pictures), dates apart.
 Not checked yet there: `cargo test`, the TCK, the VS Code extension.
 
 * `.gitattributes` makes git check the files out with LF on Windows too: the stylesheets and PDF themes are compiled into the programs, and with CRLF they came out in the HTML.
 * Smart App Control (Windows 11) may block the programs a build makes and runs (`An Application Control policy has blocked this file`, error 4551, seen for the build of `asciidocrs-lsp`).
 It has no list of exceptions: it had to be turned off to build (2026-12-23).
-So Windows users should get programs that are built and signed for them, not build them: see "Next steps" in `docs/converters.adoc`.
+So Windows users should get programs that are built and signed for them, not build them: see "Open todo" in `docs/design.adoc`.
 For commits signed with a FIDO2 key on Windows, see the user's `08.SSH-FIDO2` wiki page.
 
 === The extension for the browser

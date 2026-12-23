@@ -86,7 +86,7 @@ and the lines they exclude.
 === The semantic model and the ASG
 
 `model.rs` lowers the tree to the semantic model the converters read (see
-`docs/converters.adoc`): blocks with their attributes resolved, and inline nodes with the
+`docs/design.adoc`): blocks with their attributes resolved, and inline nodes with the
 substitutions applied.
 It keeps what HTML needs and the ASG has no node for: superscript and subscript, curved
 quotes, custom spans, footnotes, inline images, index terms, keyboard shortcuts, buttons,

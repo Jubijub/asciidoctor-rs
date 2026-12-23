@@ -1,7 +1,7 @@
 //! Converts AsciiDoc to HTML 5, following Asciidoctor (Ruby)'s `html5` converter.
 //!
 //! The converter reads the semantic model of [`asciidocrs_parser::model`]; see
-//! `docs/converters.adoc` for the architecture.
+//! `docs/design.adoc` for the architecture.
 //!
 //! ```
 //! let html = asciidocrs_html::convert("Some *strong* text.", &asciidocrs_html::Options::default());

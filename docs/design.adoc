@@ -3,7 +3,7 @@
 :toclevels: 2
 
 This is the short version of the design: what the project is for, the decisions that shape it, where it differs from the references, and what is still open.
-The implementation notes are in `docs/parser.adoc` (the parser) and `docs/converters.adoc` (the converters, the formatter, the linter, the language server).
+The implementation notes are in `docs/parser.adoc` (the parser) and `docs/internals.adoc` (the converters, the formatter, the linter, the language server).
 How to install and build is in `docs/install.adoc`; how to set up a workspace to work on the project is in `docs/setup.adoc`.
 
 == Goals
@@ -92,7 +92,7 @@ So what a line means is defined by the order of those passes, not by a grammar.
 The inline parser reproduces the passes one by one, in the same order, with hand-written matchers (no regular expression engine); each names the expression of Asciidoctor's `rx.rb` it mirrors.
 Rejected: one left-to-right scan with a stack of delimiters, as CommonMark parsers do.
 It is the design one would choose without Asciidoctor (one pass, a grammar, no overlapping spans), but it gives other results in the many cases where the order of the passes shows, and matching Asciidoctor comes first.
-The cost is contained: a pass is skipped when the text has none of the characters it needs, so most text sees one or two (`docs/converters.adoc`, "Speed").
+The cost is contained: a pass is skipped when the text has none of the characters it needs, so most text sees one or two (<<speed>>).
 To revisit if the specification settles on a grammar for inline markup and Asciidoctor follows it.
 
 Includes are expanded into the text of the tree::
@@ -123,19 +123,20 @@ As Ruby ships `asciidoctor-pdf` and `asciidoctor-epub3` as separate gems.
 A native PDF converter that reads asciidoctor-pdf's themes::
 The layout is done here, following asciidoctor-pdf's architecture, and themes are its YAML theme files, read as its theme loader reads them, so existing themes and the `pdf-theme` attributes keep working.
 The default fonts (asciidoctor-pdf's, under the OFL) are embedded, so it works with nothing installed.
-To agree with Ruby line by line, text is measured as Prawn measures it (`docs/converters.adoc`, "PDF").
-Rejected: headless Chrome, XSL-FO with FOP (Java), Typst as an intermediate format, and the HTML-to-PDF crates available today (too immature).
+To agree with Ruby line by line, text is measured as Prawn measures it (`docs/internals.adoc`, "PDF").
+Rejected: headless Chrome, XSL-FO with FOP (Java), Typst as an intermediate format, and the HTML-to-PDF crates available today (too immature; `fulgur` is the one to look at again).
 
 Highlighting with giallo, not with the highlighters of Asciidoctor::
 Each Asciidoctor implementation uses its own highlighters, from the libraries of its ecosystem (Rouge, CodeRay and Pygments in Ruby, highlight.js in the browser).
 We chose not to support any of those, and to use `giallo`, a Shiki-like implementation in Rust, which gives advanced highlighting, as VS Code's: the same TextMate grammars and the same themes.
 As with Asciidoctor, code is highlighted only when the document asks (`:source-highlighter: shiki`); the VS Code preview highlights without being asked.
 `highlight.js` and `prettify`, which run in the reader's browser, work as with Ruby.
+The markup is Asciidoctor's around Shiki's, and the highlighter is configured with document attributes of its own (`+shiki-*+`); the options of Rouge and Pygments are not read.
 Rejected: Shiki itself in an embedded JavaScript engine, and Shiki in a headless Chrome (see <<dependencies>>).
 
 `asciidocrs` takes the command line of `asciidoctor`::
 It takes Asciidoctor's options and writes its messages in Asciidoctor's form.
-Linked as `asciidoctor` ahead of Ruby's on `PATH`, it stands in for it: Hugo, which runs the program of that name, builds the same site with either.
+Linked as `asciidoctor` ahead of Ruby's on `PATH`, it stands in for it: Hugo, which runs the program of that name (the name cannot be configured), builds the same site with either.
 
 `unsafe` by default on the command line, `allow-uri-read` only from the command line::
 The safe mode is `unsafe` unless `-S` says otherwise, as with Asciidoctor's commands; from `safe` on, includes and images stay within the base directory.
@@ -144,7 +145,10 @@ Nothing is fetched from the web unless `allow-uri-read` is set, which a document
 Embeds, the one extension to the language::
 `embed::URL[]` shows rich content from a URL (a player, a post, a card).
 Asciidoctor has no such macro and shows the line as text.
+A URL gives, in turn: a player that needs no fetching, the HTML of its oEmbed provider, a card from the Open Graph tags of the page, a plain link with a warning.
+Fetching needs `allow-uri-read`, as the remote content Asciidoctor reads.
 What is fetched goes to a cache meant to be committed, so that a build needs no network.
+A PDF cannot play or run anything: there an embed is a card in a box.
 
 === Tools: the formatter, the linter, the editor
 
@@ -152,6 +156,15 @@ The formatter checks that the meaning is unchanged::
 It prints the syntax tree back and changes only what Asciidoctor reads the same.
 Every result is parsed again, and its semantic model must equal the source's; if not, it retries with fewer changes, and failing that leaves the file as it is, with an error.
 mdformat and Black do the same check at run time; the AsciiDoc formatter `adocfmt` checks it in its tests only.
+
+What the style is, and where it comes from::
+Existing formatters and linters were surveyed first (`adocfmt`, Prettier, mdformat, dprint, Black; Vale, markdownlint, rumdl, remark-lint).
+The style takes from Asciidoctor's recommended practices: titles in the `=` form without a closing marker, delimiters of the shortest length, `+*+` for nested unordered lists (here at the top level too).
+Not their sentence per line: prose is wrapped at a width by default, where the Markdown formatters keep the lines as written by default.
+Prose layout is an option (`prose-wrap`), not a rule.
+Lines of the form `// asciidocrs-format off` and `on` mark what the formatter leaves alone, as `adocfmt` and Prettier have.
+The linter is configured as Ruff and rumdl are (`select`, `extend-select`, `ignore`, `per-file-ignores`, comments that disable a rule for a line, a region or a file).
+Its rules about meaning are first the warnings of Asciidoctor, each checked to come with the same input; the others, off by default, are from markdownlint, remark-lint and Vale.
 
 Rules numbered for both tools::
 Every rule has a code and a name shared by the formatter and the linter, and each can be turned off.
@@ -372,18 +385,39 @@ Measured on 2026-12-22 and 2026-12-23, against the Ruby implementations, with th
 |TCK (129 tests)
 |asciidoctor-rs and Ruby pass the same 91, Asciidoctor.js 85; the 38 common failures are all in `preprocessor/ifeval`
 
-|Speed, HTML (a 2,290-line document, Apple M-series)
-|8 ms; Ruby 49 ms
-
-|Speed, PDF (the same)
-|35 ms; Ruby 651 ms
-
-|Speed, EPUB (the same)
-|18 ms; Ruby 242 ms
+|Speed
+|Faster than Ruby and Asciidoctor.js in every case measured; see <<speed>>
 
 |Platforms
 |Builds and gives the same output on macOS, Arch Linux and Windows 11; CI runs the tests on Linux and Windows
 |===
+
+[#speed]
+=== Speed
+
+`scripts/benchmark.py` times asciidoctor-rs, Asciidoctor (Ruby 4.0, without and with YJIT) and Asciidoctor.js (Node.js 26) as commands: the best of several runs, on an Apple M-series, without highlighting.
+"Each more" is one more conversion in a process that is already warm.
+Rerun it after changes to the inline parser or to the model.
+
+[cols="3,2,2,2,2"]
+|===
+|Case |asciidoctor-rs |Ruby |Ruby, YJIT |Asciidoctor.js
+
+|HTML, 3 lines |6 ms |39 ms |42 ms |51 ms
+|HTML, 2,290 lines |8 ms |49 ms |138 ms |94 ms
+|the same, each more |4.5 ms |9.2 ms |11.3 ms |6.3 ms
+|HTML, 22,433 lines |44 ms |129 ms |225 ms |146 ms
+|HTML, 100 files |41 ms |108 ms |295 ms |147 ms
+|PDF, 2,290 lines |35 ms |651 ms |1.11 s |-
+|the same, each more |29 ms |485 ms |386 ms |-
+|EPUB, 2,290 lines |18 ms |242 ms |506 ms |-
+|===
+
+* A substitution pass runs only if the text has the characters it looks for (`Chars` in `inline.rs`, `PATTERNS` in `subs.rs`; Ruby does so too), and changes the text in place.
+  When every pass ran on every text and rebuilt it, each more conversion took 21 ms, more than Ruby's.
+* What is left is spread out: the inline substitutions and the lowering of the tree are each about a quarter.
+* Link-time optimization gains 3%: not worth the build time.
+* Highlighting (`:source-highlighter: shiki`) adds 13 ms to load the grammars and the themes, once for each document that has code.
 
 === Not supported, by decision
 
@@ -427,30 +461,48 @@ Man pages::
 
 EPUB 3::
 * On purpose, nothing is lost: Ruby drops the blocks of a preamble after an abstract, a preamble that is only an image or a list, and the footnotes of table cells.
-* On purpose, the publication is valid where Ruby's is not: images outside of the document's directory are packed, addresses and ids are encoded, named character references are written by number, chapters have the properties the EPUB specification asks for.
-* On purpose, the archive is the same each time for the same files.
-* On purpose, `ebook-extract` does not delete a directory that is not an extracted publication, and the program `ebook-validate` runs never comes from the document.
-* AsciiMath becomes MathML without a Ruby gem; `shiki` highlighting works.
-* Left: the title of the table of contents set in the body, a `title` attribute in the header, a cell with `:doctype: inline`, and the differences of HTML.
-* The full list is in `docs/converters.adoc`, "EPUB 3".
+* On purpose, the publication is valid where Ruby's is not.
+  An image outside of the document's directory (`../a.png`) is packed in `media/`, where Ruby gives it an address outside of the publication.
+  Spaces in addresses are encoded, and the ids of the manifest have only the characters they may have.
+  Named character references that XML does not have (`+&nbsp;+`) are written by number, and MathML is in the default namespace, not with the prefix `mml:`.
+  A chapter has the properties `scripted`, `mathml` and `remote-resources` when they apply, as the EPUB specification asks, not only `svg`.
+* On purpose, the 12 icons that Font Awesome 4 and 6 name the same (`eye`, `clone`, `copyright`...) are shown: Ruby's lookup gives them no character.
+* On purpose, a revision date without a time stays a date.
+* On purpose, the archive is the same each time for the same files; `:reproducible:` fixes the dates.
+* On purpose, `ebook-extract` does not delete a directory that is not an extracted publication, and the program `ebook-validate` runs comes from the command line or from `EPUBCHECK`, never from the document.
+* AsciiMath becomes MathML without a Ruby gem; `shiki` highlighting works (`rouge`, `coderay` and `pygments` give their markup without colours, as in HTML).
+* A cover that is a PDF file is left out, with a warning.
+* Left: the title of the table of contents set in the body (Ruby writes it last), a `title` attribute in the header, a cell with `:doctype: inline`, a macro in `kbd:`, and the differences of HTML.
 
 PDF::
+* The differences of the parser above: the corpus documents whose text differs have a macro target that holds a passthrough, overlapping spans, or the time of the conversion in them.
 * Hyphenation breaks a few words elsewhere (5 of 1801 English words of the corpus), because of the patterns.
 * Keep-together and orphan rules of section titles and blocks differ in places.
 * Prawn breaks before a hyphen that no longer fits on a line; parley only after one.
 * In a table cell, a wrapped line that holds only a code span is as high as the code font here, as the cell's font in Ruby.
-* The PDF base fonts are drawn with embedded clones (TeX Gyre), where Prawn embeds nothing; a line in a few pages breaks elsewhere.
+* A table cell with an enlarged `fi` or `mdi` icon is about 1 pt less high than Ruby's.
+* List markers are not drawn with Ruby's character spacing of -0.5.
+* The PDF base fonts are drawn with embedded clones (TeX Gyre), where Prawn embeds nothing; a line in a few pages breaks elsewhere (the kerning pairs of the clones are not exactly those of Adobe's metrics files).
+  The characters the clones lack (Cyrillic, most of Greek), which asciidoctor-pdf cannot show, are drawn with the default fonts.
+* When the first line of a text does not fit at the bottom of a page, Ruby keeps the `[` before a shown URL on the line above; not here.
+* In the index, the page of a term is the page its block starts on, where Ruby has the page of its line.
+* Not done: a PDF file as a page background (as a cover it works), and the theme's `admonition_icon_<type>_image`.
 * A paragraph whose passthrough holds HTML the text formatter of asciidoctor-pdf cannot read: Ruby prints the paragraph's raw markup, which is not copied.
 * On purpose: local images stay within the base directory from the `safe` mode on (asciidoctor-pdf lets absolute paths out), and a border whose first width is 0 keeps its other sides.
-* Additions: `base_orphans` and `base_widows` in a theme, `hyphens-min-before` and `hyphens-min-after`, `shiki` highlighting, embeds.
-* The full list is in `docs/converters.adoc`, "PDF", "Known differences left".
+* Additions: `base_orphans` and `base_widows` in a theme (asciidoctor-pdf has no orphans and widows for text), `hyphens-min-before` and `hyphens-min-after` (3 by default, which is what Ruby does in effect), `shiki` highlighting, embeds.
 
 Bugs of Ruby that are not copied::
-Besides those above: the man page converter of Asciidoctor fails on an empty table; asciidoctor-epub3 escapes section titles twice in `+title="..."+`, gives a book without chapters an empty table of contents, and links a footnote used again in another chapter to nowhere.
+Besides those above: the man page converter of Asciidoctor fails on an empty table.
+asciidoctor-epub3 escapes section titles twice in `+title="..."+`, writes elements in `<title>`, gets the `dtb:depth` of `toc.ncx` wrong, does not write the landmarks of special sections it means to write, gives a back cover as the cover, and writes a list in a preamble as a Ruby object.
+It gives a book without chapters an empty table of contents, links a footnote used again in another chapter to nowhere, and does not escape the CSS selector of an icon written with its set (`heart@fas`).
 `scripts/showcase.py --differences` renders a page with each known difference, side by side with Ruby's output.
 
-Bugs of Ruby that are shared, on purpose::
-These stay until upstream fixes them; look at the list after each sync of the clones (`docs/converters.adoc`, "Bugs of Asciidoctor we have too, on purpose").
+[#ruby-bugs]
+=== Bugs of Asciidoctor we have too, on purpose
+
+We follow Ruby, so these stay until upstream fixes them; then we fix them too.
+Look at this list after each sync of the clones.
+
 * https://github.com/asciidoctor/asciidoctor/issues/4875[asciidoctor#4875]: nested fonts in man pages, where the end of an inner span goes back to the wrong font.
 
 === Against the specification (asciidoc-lang)

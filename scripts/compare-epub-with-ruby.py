@@ -11,7 +11,7 @@ the metadata, the media types and the reading order of the package document.
     scripts/compare-epub-with-ruby.py doc.adoc     # these files
 
 Needs the gems gepub, mime-types and sass. Before comparing, both sides are made the same where
-they differ on purpose or in writing only (docs/converters.adoc, "EPUB 3"): see `normalize`.
+they differ on purpose or in writing only (docs/design.adoc, "Against Asciidoctor (Ruby)", and docs/internals.adoc, "EPUB 3"): see `normalize`.
 Differences go to target/compare-epub/<set>.json, each with the first differing line.
 """
 import argparse
