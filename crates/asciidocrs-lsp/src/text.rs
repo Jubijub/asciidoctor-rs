@@ -154,9 +154,15 @@ mod tests {
 
     #[test]
     fn uris() {
-        let path = Path::new("/tmp/a b/é.adoc");
+        // on Windows a path has a drive, which the URI keeps
+        let (path, expected) = if cfg!(windows) {
+            (r"C:\tmp\a b\é.adoc", "file:///C%3A/tmp/a%20b/%C3%A9.adoc")
+        } else {
+            ("/tmp/a b/é.adoc", "file:///tmp/a%20b/%C3%A9.adoc")
+        };
+        let path = Path::new(path);
         let uri = path_to_uri(path);
-        assert_eq!(uri, "file:///tmp/a%20b/%C3%A9.adoc");
+        assert_eq!(uri, expected);
         assert_eq!(uri_to_path(&uri).unwrap(), path);
     }
 }
