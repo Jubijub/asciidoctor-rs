@@ -137,7 +137,7 @@ winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passi
 <1> Rust links with Microsoft's linker, and zstd and the TLS library are C: both need the C++ tools.
 Without `--override`, winget installs the Build Tools without them, and the build fails with ``linker `link.exe` not found``; add them then from the Visual Studio Installer (*Modify*, then *Desktop development with C++*).
 
-Open a new terminal, then install the commands from the clone:
+Open a new terminal, then install the commands from the clone (`docs/install.adoc` is the guide for users):
 
 [source,powershell]
 ----

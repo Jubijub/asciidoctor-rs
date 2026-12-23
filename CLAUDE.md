@@ -33,6 +33,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 
 ## Tooling
 - the project can use >= Rust 1.99
+- `.github/workflows/ci.yml` runs the tests on Linux and Windows at each push; `.github/workflows/release.yml` builds the six commands (profile `dist`) for Windows, Linux and macOS at a tag `v<version>` and drafts a GitHub release (`about.toml`: the licences of the dependencies, with `cargo about`).
 - `docs/setup.adoc` explains how to set up the workspace (clones, toolchains on Arch and macOS) and how to drive Claude Code on the Mac mini from the iPhone via Remote Control. Keep it current when setup steps change.
 - Node.js (>= 25.8, for the TCK harness and Asciidoctor.js) and Ruby (for Asciidoctor) are installed system-wide (Arch: `nodejs`, `npm`, `ruby`). Installing system packages needs `sudo`, which asks for a password: ask the user to run it.
 
@@ -41,6 +42,7 @@ Sync them regularly so the work incorporates the latest upstream changes: `scrip
 - Names (decided 2026-12-21, for publishing): crates and commands are `asciidocrs-*` (`asciidoc-parser` and `asciidoctor` are taken on crates.io): crates `asciidocrs-parser`, `asciidocrs-html`, `asciidocrs-pdf`, `asciidocrs-epub`, `asciidocrs-format`, `asciidocrs-lint`, `asciidocrs-lsp`; commands `asciidocrs` (HTML, Asciidoctor's options), `asciidocrs-pdf`, `asciidocrs-epub`, `asciidocrs-format`, `asciidocrs-lint`, `asciidocrs-lsp`. The project stays asciidoctor-rs; the configuration file stays `asciidoc.toml`.
 
 - `crates/asciidocrs-parser`: the lossless parser (rowan syntax tree, typed AST in `ast.rs`, ASG lowering in `asg.rs`). `crates/asciidocrs-tck-adapter`: its TCK adapter. Design, the Asciidoctor behaviours it follows, status and gaps are in `docs/parser.adoc`; keep that file current when the parser changes.
+- `docs/design.adoc` is the short design document: goals, decisions (dependencies included), the measured differences with Ruby and with the spec, the open todo. Keep it current: a new decision, a new known difference, a remeasured number or a todo done goes there. `docs/install.adoc` is the user's install and build guide; `README.md` the front page.
 - The architecture of the converters (HTML 5, PDF) and of the formatter/linter, and the decisions behind it (semantic model, giallo for highlighting, native krilla+parley PDF as a separate binary), are in `docs/converters.adoc`; keep it current.
 - `cargo test` runs unit tests, `tests/asg.rs` (block structure of tricky cases, checked against the Ruby adapter) and `tests/lossless.rs` (tree text == source over hand-written cases, every `.adoc` of the sibling clones (also with their includes expanded), the AsciiDoc inputs of Asciidoctor's test suite, and random line sequences). `cargo clippy --all-targets` and `cargo fmt` must be clean.
 - Every behaviour should match Asciidoctor (Ruby). To check one, run the Rust and Ruby adapters on the same request and compare without `location` (see "Checking against Asciidoctor" in `docs/parser.adoc`). Each recognizer in `lines.rs` names the `rx.rb` regex it mirrors.

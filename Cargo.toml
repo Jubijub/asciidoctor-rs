@@ -28,3 +28,10 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# the programs of a release (.github/workflows/release.yml)
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

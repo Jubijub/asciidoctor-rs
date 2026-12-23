@@ -3,7 +3,10 @@
 
 `crates/asciidocrs-parser` parses AsciiDoc into a lossless syntax tree, gives a typed view of it,
 and lowers it to the AsciiDoc ASG that the TCK checks.
-The future CLIs (converter, formatter, linter) are meant to build on it.
+The converters, the formatter and the linter build on it.
+
+NOTE: These are the implementation notes of the parser.
+The goals, the decisions, the current measures and the open work are in `docs/design.adoc`: where a dated number here differs, that file is right.
 
 toc::[]
 

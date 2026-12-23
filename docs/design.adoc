@@ -1,0 +1,444 @@
+= asciidoctor-rs: design
+:toc:
+:toclevels: 2
+
+This is the short version of the design: what the project is for, the decisions that shape it, where it differs from the references, and what is still open.
+The implementation notes are in `docs/parser.adoc` (the parser) and `docs/converters.adoc` (the converters, the formatter, the linter, the language server).
+How to install and build is in `docs/install.adoc`; how to set up a workspace to work on the project is in `docs/setup.adoc`.
+
+== Goals
+
+asciidoctor-rs is an AsciiDoc toolchain written in Rust.
+It exists because the AsciiDoc toolchain has no formatter and no linter, and because its code highlighting is behind what https://shiki.style[Shiki] gives.
+
+It provides one library and six commands:
+
+[cols="2,5"]
+|===
+|Name |What it does
+
+|`asciidocrs-parser` (library)
+|Parses AsciiDoc into a lossless syntax tree: the text of the tree is the source, byte for byte.
+
+|`asciidocrs`
+|Converts to HTML 5 (and XHTML 5), DocBook 5 and man pages, with the options of the `asciidoctor` command.
+
+|`asciidocrs-pdf`
+|Converts to PDF, with the themes of asciidoctor-pdf.
+
+|`asciidocrs-epub`
+|Converts to EPUB 3, as asciidoctor-epub3 does.
+
+|`asciidocrs-format`
+|Formats a document, as Prettier, mdformat or Ruff do for other languages.
+
+|`asciidocrs-lint`
+|Reports problems of style and of meaning, as ESLint, markdownlint or Ruff do.
+
+|`asciidocrs-lsp`
+|A language server on the linter and the formatter; `editors/vscode` is a VS Code extension that uses it.
+|===
+
+What drives the decisions:
+
+* Single, self-contained programs: no Node.js, Chrome, Java or Ruby at run time.
+* Output that matches Asciidoctor (Ruby) as closely as possible.
+* Code highlighting as good as Shiki's.
+* A syntax tree complete enough for a formatter and a linter to work on.
+
+=== The rule: follow Asciidoctor
+
+Asciidoctor (Ruby) is the reference, not the AsciiDoc Language specification.
+When the specification is silent, vague or contradicts Asciidoctor, asciidoctor-rs does what Asciidoctor does.
+The one exception: where following Asciidoctor would stop the syntax tree from being complete, the tree keeps what Asciidoctor throws away, and the difference is recorded.
+asciidoctor-pdf and asciidoctor-epub3 are the references for PDF and EPUB in the same way.
+
+=== What "done" means
+
+A behaviour is done when it gives what the Ruby implementation gives, and a script measures that over two sets of documents: the corpus (every `.adoc` file of the upstream repositories cloned next to this one) and the AsciiDoc inputs of Asciidoctor's own test suite.
+The parser is also checked with the AsciiDoc TCK, and the tree must stay lossless over the same documents and over random line sequences.
+The measures are in <<numbers>>.
+
+== Architecture decisions
+
+=== Overall structure
+
+[source]
+----
+source ──parse──▶ lossless syntax tree (rowan)   ← formatter, linter
+                         │ lower
+                         ▼
+                   semantic model                 ≈ Asciidoctor's AST
+            ┌────────┬───┴──────────┬───────┐
+           ASG     HTML 5           PDF    (linter: rules about meaning)
+        (TCK JSON) DocBook 5
+                   man pages
+                   EPUB 3 XHTML
+----
+
+A lossless syntax tree::
+The tree keeps every byte of the source: each construct keeps its markup as tokens, and what carries no meaning (trailing whitespace, comments, preprocessor directives and the lines they exclude) is trivia.
+Reason: a formatter and a linter need the comments, the whitespace and the directives, which Asciidoctor discards as it reads.
+
+Three stages in the parser::
+A preprocessor splits the source into lines and evaluates the conditionals without ever rewriting text; a block parser decides the structure and emits tokens by source range; an inline parser works on the text of each block.
+A tree builder (the sink) puts the trivia back between the tokens, so the block parser never deals with line terminators or excluded lines, and the tree is lossless by construction.
+
+The inline parser emulates Asciidoctor's substitutions::
+Asciidoctor does not parse inline markup: it rewrites the text with a sequence of regular expression substitutions, and which spans come out depends on their order.
+So the inline parser reproduces those passes one by one, in the same order.
+Each line recognizer names the regular expression of Asciidoctor's `rx.rb` it mirrors.
+
+Includes are expanded into the text of the tree::
+With includes, the text of the tree is the source with the lines of each included file spliced in, and a source map records where each range comes from; taking the ranges out gives the source back.
+Reason: a tree cannot hold two files and stay the text of one, and the parser must see exactly the lines Asciidoctor's reader returns.
+The formatter and the linter's style rules work on one file, with the include lines left as they are.
+
+One semantic model for every back end::
+The converters read a typed semantic model (`model.rs` in `asciidocrs-parser`), which holds what Asciidoctor's own AST holds once a document is parsed: attributes resolved, substitutions applied, cross references resolved.
+Reason: the semantics (references, numbering, callouts, footnotes) are worked out once.
+The ASG that the TCK checks is one serialization of the model.
+Rejected: converting from the syntax tree (each converter would redo the semantics), and converting from the ASG JSON (untyped, and it lacks what HTML needs).
+
+One function for each `convert_*` method of Ruby::
+The HTML converter follows Asciidoctor's `html5.rb` element for element, the man page converter its `manpage.rb`, and the PDF converter the layout rules of asciidoctor-pdf's `converter.rb`.
+So a difference in the output leads to the Ruby method it should match.
+
+DocBook 5 and the XHTML of EPUB are written by the HTML converter::
+Both are the HTML converter with other elements (its `db_*` and `ep_*` methods).
+The first pass (ids, captions, references), the titles and the attributes stay those of the HTML converter.
+`asciidocrs-epub` only packs the publication.
+
+PDF and EPUB are separate commands::
+As Ruby ships `asciidoctor-pdf` and `asciidoctor-epub3` as separate gems.
+
+A native PDF converter that reads asciidoctor-pdf's themes::
+The layout is done here, following asciidoctor-pdf's architecture, and themes are its YAML theme files, read as its theme loader reads them, so existing themes and the `pdf-theme` attributes keep working.
+The default fonts (asciidoctor-pdf's, under the OFL) are embedded, so it works with nothing installed.
+To agree with Ruby line by line, text is measured as Prawn measures it (`docs/converters.adoc`, "PDF").
+Rejected: headless Chrome, XSL-FO with FOP (Java), Typst as an intermediate format, and the HTML-to-PDF crates available today (too immature).
+
+The formatter checks that the meaning is unchanged::
+It prints the syntax tree back and changes only what Asciidoctor reads the same.
+Every result is parsed again, and its semantic model must equal the source's; if not, it retries with fewer changes, and failing that leaves the file as it is, with an error.
+mdformat and Black do the same check at run time; the AsciiDoc formatter `adocfmt` checks it in its tests only.
+
+Rules numbered for both tools::
+Every rule has a code and a name shared by the formatter and the linter, and each can be turned off.
+`AD0xx` are style rules: the formatter makes their changes and the linter reports what is left.
+`AD1xx` are about meaning and belong to the linter; they run on the document as Asciidoctor reads it, includes expanded.
+
+One configuration file, `asciidoc.toml`::
+The formatter and the linter share it (TOML, as Ruff and rustfmt), and the language server reads it for each file.
+The formatter is configurable with good defaults; by default it wraps prose at 80 columns (`prose-wrap` also has `sentence`, `never` and `keep`).
+
+The language server is a library with two shells::
+The server takes a message and gives messages back.
+One shell speaks over the standard input and output; the other is WebAssembly (`wasm32-wasip1`) and runs in a worker, for VS Code for the Web.
+Reason: the same server in the desktop and in the browser.
+
+The VS Code extension stands in for the Asciidoctor extension::
+It has that extension's settings, commands, menus and keys under `+asciidocrs.*+`, and a setting that is not set takes the value of its `+asciidoc.*+` namesake.
+Asciidoctor.js can take the place of the converter for the previews, to run what asciidoctor-rs cannot: extensions and templates in JavaScript.
+
+The names are `asciidocrs-*`::
+The crates and the commands are named `asciidocrs-*`, because `asciidoc-parser` and `asciidoctor` are taken on crates.io.
+The project stays asciidoctor-rs.
+
+`asciidocrs` takes the command line of `asciidoctor`::
+It takes Asciidoctor's options and writes its messages in Asciidoctor's form.
+Linked as `asciidoctor` ahead of Ruby's on `PATH`, it stands in for it: Hugo, which runs the program of that name, builds the same site with either.
+
+`unsafe` by default on the command line, `allow-uri-read` only from the command line::
+The safe mode is `unsafe` unless `-S` says otherwise, as with Asciidoctor's commands; from `safe` on, includes and images stay within the base directory.
+Nothing is fetched from the web unless `allow-uri-read` is set, which a document cannot do for itself.
+
+Embeds, the one extension to the language::
+`embed::URL[]` shows rich content from a URL (a player, a post, a card).
+Asciidoctor has no such macro and shows the line as text.
+What is fetched goes to a cache meant to be committed, so that a build needs no network.
+
+=== Dependencies
+
+[cols="2,3,5"]
+|===
+|Crate |Used for |Why
+
+|`rowan`
+|The syntax tree
+|The green/red tree of rust-analyzer: lossless, with typed views on top.
+
+|`giallo`
+|Syntax highlighting
+|Pure Rust, with the TextMate grammars and the themes of VS Code and Shiki; measured 99.7% identical to Shiki on the corpus.
+Its licence, EUPL-1.2 (weak copyleft: changes to giallo itself must be published), was accepted.
+It sits behind an interface of our own, so that another highlighter can take its place (`irosashi`, MIT, was the other candidate).
+Rejected: Shiki in an embedded JavaScript engine (QuickJS has no WebAssembly and its regular expression engine differs: 97.5 to 98.9%).
+
+|`krilla`
+|Writing PDF
+|Its `pdf` feature imports the pages of PDF files, for covers and `image::file.pdf[]`.
+
+|`parley`
+|Text layout in PDF
+|Shaping (with harfrust) and line breaking.
+
+|`hypher`
+|Hyphenation in PDF
+|The TeX patterns of hyph-utf8.
+Not the patterns of the `text-hyphen` gem Ruby uses: their licence is limited to non-commercial use.
+A few words break elsewhere as a result.
+
+|`krilla-svg`, `usvg`
+|SVG images in PDF
+|
+
+|`skrifa`
+|Reading font data in PDF
+|
+
+|`saphyr`
+|YAML
+|The themes of asciidoctor-pdf, and Antora's `antora.yml` in the language server.
+
+|`ureq`
+|HTTP
+|What `allow-uri-read` fetches: embeds, images, includes.
+Not built for WebAssembly: a browser has no sockets.
+
+|`mathemascii`
+|AsciiMath as MathML, for EPUB
+|Ruby needs the `asciimath` gem for this.
+It panics on some malformed formulas, which the converter works around.
+
+|`grass`
+|Compiling SCSS, for EPUB
+|The stylesheets of asciidoctor-epub3 are SCSS, and `epub3-stylesdir` replaces them.
+
+|`zip`
+|The EPUB archive
+|Only with `deflate`.
+
+|`lsp-server`
+|The Language Server Protocol
+|The messages, as JSON, over the standard input and output.
+
+|`flate2`
+|Compression in the language server
+|Diagram sources in the URLs of a Kroki server.
+
+|`toml`, `serde`
+|`asciidoc.toml`
+|
+
+|`jiff`
+|Dates and times
+|`docdate` and the like in the system's time zone; the dates of an EPUB.
+
+|`encoding_rs`
+|Reading source files
+|
+
+|`clap`, `clap_complete`
+|Command lines and shell completions
+|
+|===
+
+== Known gaps and differences
+
+[#numbers]
+=== Where it stands
+
+Measured on 2026-12-22 and 2026-12-23, against the Ruby implementations, with the scripts of `scripts/`.
+
+[cols="3,5"]
+|===
+|Measure |Result
+
+|Block structure, corpus
+|1002 of 1003 documents identical
+
+|Block structure, Asciidoctor's test inputs
+|1890 of 1892 identical
+
+|HTML, corpus (embedded and standalone)
+|997 of 1003 identical
+
+|HTML, Asciidoctor's test inputs
+|1881 of 1892 identical
+
+|DocBook 5, corpus
+|994 of 1003 identical
+
+|Man pages
+|210 of 210 identical
+
+|EPUB, corpus
+|1158 of 1184 identical
+
+|EPUB, Asciidoctor's test inputs
+|1770 of 1818 identical
+
+|EPUBCheck
+|93 of 106 books without a problem; the others have problems of their source documents
+
+|PDF, 590 documents
+|The same page counts for all 590, the same text for 586
+
+|PDF themes
+|28 of 28 loaded identically
+
+|TCK (129 tests)
+|asciidoctor-rs and Ruby pass the same 91, Asciidoctor.js 85; the 38 common failures are all in `preprocessor/ifeval`
+
+|Speed, HTML (a 2,290-line document, Apple M-series)
+|8 ms; Ruby 49 ms
+
+|Speed, PDF (the same)
+|35 ms; Ruby 651 ms
+
+|Speed, EPUB (the same)
+|18 ms; Ruby 242 ms
+
+|Platforms
+|Builds and gives the same output on macOS, Arch Linux and Windows 11; CI runs the tests on Linux and Windows
+|===
+
+=== Not supported, by decision
+
+* Ruby extensions (`-r`, the extension API, include and docinfo processors, inline macro extensions): a warning, and the document converts without them.
+  So no asciidoctor-diagram either; in the VS Code extension, Asciidoctor.js can run JavaScript extensions.
+* The highlighters that are Ruby libraries (`rouge`, `coderay`, `pygments`) and their options (`console?prompt=$>`): the block gets Asciidoctor's markup without the colours.
+  `highlight.js` and `prettify` work in the browser as with Ruby; `shiki` highlights while converting.
+* Back ends other than `html5`, `xhtml5`, `docbook5` and `manpage` (`html5s`, `docbook45`): an error.
+* A fence of four backticks or more is a paragraph, as in Asciidoctor; the linter reports it (AD120).
+* Tagged PDF, and so the accessible PDF/A levels (`-1a`, `-2a`, `-3a`), and PDF/X.
+
+=== Against Asciidoctor (Ruby)
+
+The parser, and so every output::
+* Overlapping spans (`+*a _b* c_+`): Asciidoctor writes badly nested HTML, which a tree cannot hold.
+  The parser never makes them; the linter reports them (AD119).
+  This is the main cause of the corpus documents whose HTML differs.
+* A macro that Asciidoctor's regular expression would match across the boundary of a span, or partly in an attribute value and partly in the text around it, is not found.
+* A link whose target holds brackets is not found.
+* Spans and macros made before the special characters are escaped (`subs="quotes+"`) stay spans, where Asciidoctor shows their tags as text.
+* A span that crosses a line dropped by a missing attribute goes with the line, where Asciidoctor keeps the rest of its text.
+* What the cells of a table do to the attributes (a counter, `+{set:...}+`) stays in the table, where Asciidoctor carries it on.
+* Source files are read as UTF-8, invalid bytes replaced.
+* The other effects of `compat-mode` (attributes in link text, cross references) are not followed.
+* Smaller ones are listed in `docs/parser.adoc`, "Not implemented yet".
+
+HTML::
+* The differences above.
+* Only the messages of the parser are reported, not those Asciidoctor logs while converting, so `--failure-level warn` fails a build less often.
+* Footnotes are numbered as they are converted, not as they are parsed.
+* Character references are written as characters (`’` where Ruby writes `\&#8217;`).
+
+DocBook 5::
+* The differences of HTML, and four in the header: `+{name}+` in a title set by a later entry, the `separator` of a title, an attribute entry between the header and the first block, and the column numbers of a first row with repeated cells (off by one in Ruby).
+* On purpose: a role on marked text is added to the element's own `role`, where Asciidoctor writes the attribute twice, which is not XML.
+
+Man pages::
+* None known in the output.
+  The characters of the model become their troff names directly, where Asciidoctor gets there from character references: groff shows both the same.
+
+EPUB 3::
+* On purpose, nothing is lost: Ruby drops the blocks of a preamble after an abstract, a preamble that is only an image or a list, and the footnotes of table cells.
+* On purpose, the publication is valid where Ruby's is not: images outside of the document's directory are packed, addresses and ids are encoded, named character references are written by number, chapters have the properties the EPUB specification asks for.
+* On purpose, the archive is the same each time for the same files.
+* On purpose, `ebook-extract` does not delete a directory that is not an extracted publication, and the program `ebook-validate` runs never comes from the document.
+* AsciiMath becomes MathML without a Ruby gem; `shiki` highlighting works.
+* Left: the title of the table of contents set in the body, a `title` attribute in the header, a cell with `:doctype: inline`, and the differences of HTML.
+* The full list is in `docs/converters.adoc`, "EPUB 3".
+
+PDF::
+* Hyphenation breaks a few words elsewhere (5 of 1801 English words of the corpus), because of the patterns.
+* Keep-together and orphan rules of section titles and blocks differ in places.
+* Prawn breaks before a hyphen that no longer fits on a line; parley only after one.
+* In a table cell, a wrapped line that holds only a code span is as high as the code font here, as the cell's font in Ruby.
+* The PDF base fonts are drawn with embedded clones (TeX Gyre), where Prawn embeds nothing; a line in a few pages breaks elsewhere.
+* A paragraph whose passthrough holds HTML the text formatter of asciidoctor-pdf cannot read: Ruby prints the paragraph's raw markup, which is not copied.
+* On purpose: local images stay within the base directory from the `safe` mode on (asciidoctor-pdf lets absolute paths out), and a border whose first width is 0 keeps its other sides.
+* Additions: `base_orphans` and `base_widows` in a theme, `hyphens-min-before` and `hyphens-min-after`, `shiki` highlighting, embeds.
+* The full list is in `docs/converters.adoc`, "PDF", "Known differences left".
+
+Bugs of Ruby that are not copied::
+Besides those above: the man page converter of Asciidoctor fails on an empty table; asciidoctor-epub3 escapes section titles twice in `+title="..."+`, gives a book without chapters an empty table of contents, and links a footnote used again in another chapter to nowhere.
+`scripts/showcase.py --differences` renders a page with each known difference, side by side with Ruby's output.
+
+Bugs of Ruby that are shared, on purpose::
+These stay until upstream fixes them; look at the list after each sync of the clones (`docs/converters.adoc`, "Bugs of Asciidoctor we have too, on purpose").
+* https://github.com/asciidoctor/asciidoctor/issues/4875[asciidoctor#4875]: nested fonts in man pages, where the end of an inner span goes back to the wrong font.
+
+=== Against the specification (asciidoc-lang)
+
+Each of these follows Ruby (`docs/parser.adoc`, "Where the spec disagrees with Asciidoctor").
+
+[cols="2,4,4"]
+|===
+|Subject |The specification |Asciidoctor and asciidoctor-rs
+
+|The operands of `ifeval` (SDR-9)
+|Compares an unquoted word as a string, matches the quotes of an operand before it looks for the operator, and excludes the lines when the comparison makes no sense.
+|Split at the first operator, even in quotes, and coerce an unquoted word to a number, so `+{level} == low+` holds for any word.
+This is why 38 tests of the TCK fail, the same ones as with Ruby.
+
+|A malformed `ifeval` (SDR-9)
+|Ignores a target, evaluates an empty expression to false, and opens a block in both cases.
+|Log an error, drop the directive and open no block, so the matching `endif` is unmatched.
+
+|Empty lines in the header (SDR-12)
+|Empty lines may separate the attribute entries below the title.
+|The first empty line below the title ends the header.
+
+|Characters that count as spaces (SDR-13)
+|The space, the tab and the line ending.
+|The set of each regular expression of Ruby (`+\s+`, `+[ \t]+` or `+\p{Blank}+`), by construct.
+|===
+
+Asciidoctor produces no ASG, so where the TCK has no case, the shape of the ASG comes from the specification, with the content Ruby gives (`docs/parser.adoc`, "Where the ASG shape comes from the spec").
+One point there contradicts the ASG schema: a paragraph styled as a parent block (`[quote]`, `[sidebar]`...) has `form: paragraph`, as SDR-3 says, which the schema does not allow.
+ASG locations cannot be checked against Ruby, which tracks no columns or end positions: the reference adapters emit none.
+
+== Open todo
+
+=== Release
+
+* Clean public APIs: one documented entry point for each crate, fewer public internals.
+* Crate documentation and examples, and user documentation of each tool.
+* Man pages of the commands, written in AsciiDoc.
+* crates.io metadata; the crates are not published yet.
+* A first release: `.github/workflows/release.yml` builds the programs for Windows, Linux and macOS and drafts a GitHub release at a tag; it has not run yet.
+* Signed programs for Windows (Smart App Control blocks unsigned programs, those a build makes included).
+  To choose: a certificate, Azure's signing service, or SignPath's free signing for open source; maybe winget.
+  Signed and notarized programs for macOS (an Apple developer account).
+* Tests by hand still to do: the build of `asciidocrs-lsp` on Windows, and the VS Code extension on Windows and Linux.
+* macOS in the CI, once the repository is public (its minutes are counted ten times in a private one).
+* An annotated copy of the specification, with each disagreement above marked in it.
+
+=== Parser
+
+* Includes: tab expansion for `indent`, the `secure` mode (where Asciidoctor turns an include into a link), `skip-front-matter` for the document itself.
+* Inline: macros partly in an attribute value, links whose target holds brackets, the effects of `compat-mode` on link text and cross references, a character reference in brackets at the start of a list item.
+* Tables: nested tables, `tableabswidth`, the locations of cell content, cell paragraphs split after the substitutions.
+* `[%reversed]` on ordered lists in the model.
+* `Break` nodes in the tree for the `hardbreaks` option (the HTML converter adds the line breaks itself).
+* Section ids, numbers and captions in the model, with Ruby's order of id registration (a first pass of the HTML converter works them out today).
+* The attributes the header derives (author, revision) in the attribute timeline.
+* `+\p{Word}+` is approximated with `char::is_alphanumeric`.
+
+=== Converters
+
+* HTML: hand-written cases checked against Ruby (the corpus comparison is the only check today); the messages of the documents in AsciiDoc table cells; footnote numbering by parse order.
+* Highlighting: CSS classes and a generated stylesheet rather than inline styles; a command that fetches a theme from the VS Code Marketplace (or from an installed VS Code) into the themes folder.
+* Embeds: Meta's oEmbed with an access token, the images of cards copied next to the output, click-to-load players, the provider registry of oembed.com, a cache lifetime.
+* PDF: the differences listed above; tagged PDF; a check of the PDF/A output with veraPDF.
+* EPUB: the differences listed above; a macro in `kbd:`.
+
+=== Editor tooling
+
+* Formatter: spacing in attribute lists.
+* Language server: rename of ids, incremental synchronization, semantic highlighting from the parser.
+* VS Code extension: publishing it.
+  Not carried over from the Asciidoctor extension: the installation of asciidoctor-pdf with Bundler, the deprecated settings, and the _Paste Image_ command.

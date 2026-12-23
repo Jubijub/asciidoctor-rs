@@ -1,6 +1,9 @@
 = Converters, formatter and linter: architecture
 :toc: macro
 
+NOTE: These are the implementation notes of the converters, the formatter, the linter and the language server.
+The goals, the decisions, the current measures and the open work are in `docs/design.adoc`: where a dated number here differs, that file is right.
+
 This file records the architectural decisions for everything built on top of the parser
 (`docs/parser.adoc`): the HTML 5 converter, the PDF converter, and the formatter and linter.
 Keep it current when a decision changes.
@@ -279,44 +282,7 @@ highlighting. "Each more" is another conversion in a process already warm.
 
 === Next steps
 
-. The remaining HTML differences above, none worth matching.
-. The PDF converter (`crates/asciidocrs-pdf`): done, apart from the edge cases listed in
-  its section.
-. The formatter and the linter: first versions done (sections below).
-. A language server (`crates/asciidocrs-lsp`) on the linter and the formatter, and a VS Code
-  extension using it (asked 2026-12-20).
-. Whether Hugo can use this tooling in place of Asciidoctor (asked 2026-12-20): yes, see
-  "Hugo" above, checked with Hugo itself.
-. Release (asked 2026-12-20: to be published): clean public APIs (one documented entry point
-  per crate, fewer public internals), crate documentation and examples, user
-  documentation of each tool, shell completions (bash, zsh, fish) for the command lines,
-  man pages written in AsciiDoc (the `manpage` backend: done, section "Man pages"; DocBook 5
-  done, section "DocBook 5"; EPUB 3 done, section "EPUB 3"), crates.io metadata, a published VS Code extension.
-. Release, Windows (2026-12-23): Smart App Control blocks programs that aren't signed, those a
-  build makes included, so the release needs programs built for Windows and signed (a
-  certificate, Azure's signing service, or SignPath's free signing for open source: to choose),
-  in a GitHub release, and maybe winget.
-. Tests on other systems (asked 2026-12-23): Windows by hand, first results in
-  `docs/setup.adoc`; Linux (Arch) too, the same output; then automatically: `.github/workflows/ci.yml` runs
-  `cargo test`, without the sibling clones, on the three systems at each push (written
-  2026-12-23; its first run is still to see).
-. The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): done
-  (2026-12-22), section "The language server"; what isn't carried over is listed there.
-. A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:`: done, AD118.
-. Themes of the highlighter (asked 2026-12-22): done (2026-12-23), section "Syntax highlighting"
-  and the user's how-to, `docs/highlighting.adoc`.
-. On the user's own documents (`arch-config.wiki`, `arch-config`, 2026-12-20): HTML the same
-  as Ruby's in 16 of 18 (the 2 others are overlapping spans, where Ruby's HTML is broken);
-  PDF: 15 of 18 the same text. Fixed (2026-12-20): an inline image in a section title lost
-  its image in the table of contents (the link span over the title replaced its brush),
-  and the dots and page number weren't on the title's baseline; the whitespace of table
-  cells wasn't collapsed (`inline_format: [normalize: true]` for a one-paragraph cell,
-  `tr_s` for one of several). Left (edge cases): Prawn breaks *before* a hyphen that no longer
-  fits on a line (`block—-enable` / `-pretty-printing`), parley only after one; a justified
-  line followed by a line with a key (`kbd:`) ends 2 pt short of the margin in Ruby.
-  Ruby draws one of the user's PNGs garbled (Prawn); asciidoctor-pdf-rs draws it right.
-. `scripts/showcase.py` renders `docs/showcase` (HTML, man pages and PDF next to Ruby's, the
-  formatter, the linter) into `target/showcase/index.html`: what works and what doesn't, to see.
+The open work is in `docs/design.adoc`, "Open todo".
 
 == Man pages (`crates/asciidocrs-html/src/manpage.rs`, `asciidocrs -b manpage`)
 

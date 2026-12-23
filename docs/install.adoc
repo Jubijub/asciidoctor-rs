@@ -1,0 +1,176 @@
+= Installing asciidoctor-rs
+:toc:
+
+asciidoctor-rs is six commands, each a single program with nothing to install beside it (the fonts, the themes and the stylesheets are inside):
+
+[cols="2,5"]
+|===
+|Command |What it does
+
+|`asciidocrs`
+|Converts AsciiDoc to HTML 5, DocBook 5 and man pages, with the options of `asciidoctor`.
+
+|`asciidocrs-pdf`
+|Converts to PDF, with the themes of asciidoctor-pdf.
+
+|`asciidocrs-epub`
+|Converts to EPUB 3.
+
+|`asciidocrs-format`
+|Formats documents.
+
+|`asciidocrs-lint`
+|Reports problems in documents.
+
+|`asciidocrs-lsp`
+|The language server that editors run.
+|===
+
+There are two ways to get them: the programs of a release, or a build from the source.
+Nothing is on crates.io or in the VS Code Marketplace yet.
+
+== From a release
+
+Each release has one archive per system, with the six programs, the licences, and a `SHA256SUMS` file to check the download against.
+
+[cols="1,3"]
+|===
+|System |Archive
+
+|Windows (x86-64)
+|`asciidocrs-<version>-x86_64-pc-windows-msvc.zip`
+
+|Linux (x86-64, glibc 2.35 or later)
+|`asciidocrs-<version>-x86_64-unknown-linux-gnu.tar.gz`
+
+|macOS (Apple silicon)
+|`asciidocrs-<version>-aarch64-apple-darwin.tar.gz`
+|===
+
+. Download the archive of your system from the https://github.com/Jubijub/asciidoctor-rs/releases[releases page] and unpack it.
+. Put its folder on the `PATH`, or copy the programs to a folder that is on it (`~/.local/bin` on Linux and macOS).
+. Check: `asciidocrs --version`.
+
+On Windows, in PowerShell, for a folder unpacked to `C:\Tools\asciidocrs`:
+
+[source,powershell]
+----
+[Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\Tools\asciidocrs", "User")
+----
+
+Open a new terminal afterwards.
+
+[IMPORTANT]
+====
+The programs are not signed yet.
+
+* Windows: SmartScreen asks before the first run (*More info*, then *Run anyway*), and Smart App Control, where it is on, refuses them: it has no list of exceptions.
+* macOS: a program downloaded with a browser is quarantined. Remove the mark from the unpacked folder: `xattr -dr com.apple.quarantine asciidocrs-<version>-aarch64-apple-darwin`.
+====
+
+== From the source
+
+You need git and Rust 1.99 or later; nothing else, and none of the sibling clones of `docs/setup.adoc`, which are for working on the project.
+
+=== The prerequisites
+
+Linux::
+Rust from https://rustup.rs[rustup] or from your distribution (Arch: `sudo pacman -S --needed git rustup && rustup default stable`), and a C compiler (`gcc` or `clang`: `base-devel` on Arch, `build-essential` on Debian and Ubuntu).
+
+macOS::
+The command line tools (`xcode-select --install`) and Rust from https://rustup.rs[rustup].
+
+Windows::
+In PowerShell:
++
+[source,powershell]
+----
+winget install Git.Git
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+----
++
+Rust links with Microsoft's linker, and two dependencies are written in C: both need the C++ tools, which the last line installs.
+Without `--override`, winget installs the Build Tools without them, and the build fails with ``linker `link.exe` not found``; add them then from the Visual Studio Installer (*Modify*, then *Desktop development with C++*).
+Open a new terminal afterwards.
++
+Smart App Control, where it is on, blocks the programs that a build makes and runs (`An Application Control policy has blocked this file`, error 4551).
+It has no list of exceptions: to build, it has to be off.
+
+=== Build and install
+
+[source,sh]
+----
+git clone https://github.com/Jubijub/asciidoctor-rs.git
+cd asciidoctor-rs
+cargo install --locked --path crates/asciidocrs-html     # asciidocrs
+cargo install --locked --path crates/asciidocrs-pdf
+cargo install --locked --path crates/asciidocrs-epub
+cargo install --locked --path crates/asciidocrs-format
+cargo install --locked --path crates/asciidocrs-lint
+cargo install --locked --path crates/asciidocrs-lsp
+----
+
+Install only those you want.
+`cargo install` puts the programs in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows), which rustup adds to the `PATH`; if your shell does not find them, add it (fish: `fish_add_path ~/.cargo/bin`).
+
+To build without installing: `cargo build --release`, and the programs are in `target/release`.
+`cargo test` runs the tests; those over the documents of the sibling clones skip themselves when the clones are not there.
+
+To update: `git pull`, then the same `cargo install` lines.
+To remove: `cargo uninstall asciidocrs-html` and so on.
+
+== First steps
+
+[source,sh]
+----
+asciidocrs doc.adoc                 # doc.html
+asciidocrs -b docbook5 doc.adoc     # doc.xml
+asciidocrs-pdf doc.adoc             # doc.pdf
+asciidocrs-epub doc.adoc            # doc.epub
+asciidocrs-format --check .         # the files that the formatter would change
+asciidocrs-format .                 # format them
+asciidocrs-lint .                   # report problems
+----
+
+Each command explains its options with `--help`.
+The formatter and the linter read the nearest `asciidoc.toml`; `asciidocrs-lint --list-rules` lists the rules.
+`docs/highlighting.adoc` explains how to highlight code and how to add a theme.
+
+=== Shell completions
+
+Each command prints its completion script (`bash`, `zsh`, `fish`, `elvish`, `powershell`):
+
+[source,sh]
+----
+asciidocrs --completions fish > ~/.config/fish/completions/asciidocrs.fish
+asciidocrs --completions zsh > ~/.zfunc/_asciidocrs      # a folder of your fpath
+asciidocrs --completions bash > ~/.local/share/bash-completion/completions/asciidocrs
+----
+
+=== In place of Asciidoctor
+
+A tool that runs `asciidoctor` (Hugo, for one) runs `asciidocrs` when a link of that name comes first on the `PATH`:
+
+[source,sh]
+----
+ln -s "$(command -v asciidocrs)" ~/.local/bin/asciidoctor
+----
+
+== The VS Code extension
+
+The extension is not in the Marketplace yet: it is built from the source, with Node.js and npm.
+On the desktop it runs `asciidocrs-lsp`, which must be installed as above (on the `PATH`, or named by the setting `asciidocrs.server.path`).
+
+[source,sh]
+----
+rustup target add wasm32-wasip1      # the language server for VS Code for the Web,
+rustup component add llvm-tools      # which the package holds too
+cd editors/vscode
+npm install
+npm run package                      # asciidocrs-<version>.vsix
+code --install-extension asciidocrs-*.vsix
+----
+
+Disable the Asciidoctor extension if you have it: both would preview, complete and highlight.
+`editors/vscode/README.md` says what the extension does and how it differs.

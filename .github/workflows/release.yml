@@ -1,0 +1,107 @@
+# Builds the six commands for Windows, Linux and macOS, and puts them in a draft release.
+#
+# Started by a tag `v<version>` (the version of Cargo.toml), or by hand from the Actions tab
+# (then nothing is released: the archives are artifacts of the run, to try them).
+# The release is a draft: it is published by hand, once the archives are checked.
+# Nothing goes to crates.io or to the VS Code Marketplace.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  BINARIES: asciidocrs asciidocrs-pdf asciidocrs-epub asciidocrs-format asciidocrs-lint asciidocrs-lsp
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # the oldest Ubuntu of GitHub: the programs then run with any glibc from 2.35
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --no-self-update --target ${{ matrix.target }} && rustup default stable
+
+      - name: Version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "asciidocrs-html"))')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not v$version, the version of Cargo.toml"
+            exit 1
+          fi
+          echo "NAME=asciidocrs-$version-${{ matrix.target }}" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          packages=$(for binary in $BINARIES; do [ $binary = asciidocrs ] && echo "-p asciidocrs-html" || echo "-p $binary"; done)
+          cargo build --profile dist --locked --target ${{ matrix.target }} $packages
+        env:
+          # Windows: no Visual C++ runtime to install next to the programs
+          RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
+
+      - name: Licences of the dependencies
+        run: |
+          cargo install --locked cargo-about --features cli
+          mkdir "$NAME"
+          cargo about generate --locked --target ${{ matrix.target }} -o "$NAME/THIRD-PARTY-LICENSES.html" about.hbs
+
+      - name: Archive
+        run: |
+          exe=${{ runner.os == 'Windows' && '.exe' || '' }}
+          for binary in $BINARIES; do cp "target/${{ matrix.target }}/dist/$binary$exe" "$NAME/"; done
+          cp LICENSE README.md "$NAME/"
+          # the fonts and the data inside the programs, and their licences
+          for crate in pdf epub; do
+            mkdir -p "$NAME/licenses/$crate"
+            (cd crates/asciidocrs-$crate/data && find . -type f \( -name 'LICENSE*' -o -name 'ABOUT-*' -o -name 'MANIFEST-*' -o -name README.adoc \) -print0 | tar -cf - --null -T -) | tar -xf - -C "$NAME/licenses/$crate"
+          done
+          cp crates/asciidocrs-lsp/NOTICE "$NAME/licenses/lsp-NOTICE"
+          cp editors/vscode/THIRD-PARTY-NOTICES "$NAME/licenses/asciidoctor-vscode-NOTICES"
+          "$NAME/asciidocrs$exe" --version
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -bso0 "$NAME.zip" "$NAME"
+          else
+            tar -czf "$NAME.tar.gz" "$NAME"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            ${{ env.NAME }}.zip
+            ${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Draft release
+        run: |
+          sha256sum asciidocrs-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "asciidoctor-rs ${GITHUB_REF_NAME#v}" --generate-notes asciidocrs-* SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,21 @@
+# cargo-about: the licences of the Rust dependencies, for the file that goes with the released
+# programs (.github/workflows/release.yml):
+#   cargo about generate --locked -o THIRD-PARTY-LICENSES.html about.hbs
+# A dependency with a licence that is not here fails the release: look at it, then add it.
+accepted = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    # webpki-roots: the certificate authorities, for allow-uri-read
+    "CDLA-Permissive-2.0",
+    # giallo, the highlighter: weak copyleft, accepted 2026-12-14 (docs/design.adoc)
+    "EUPL-1.2",
+]
+# the programs are not built for these
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
