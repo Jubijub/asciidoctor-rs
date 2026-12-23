@@ -386,7 +386,7 @@ Measured on 2026-12-22 and 2026-12-23, against the Ruby implementations, with th
 |asciidoctor-rs and Ruby pass the same 91, Asciidoctor.js 85; the 38 common failures are all in `preprocessor/ifeval`
 
 |Speed
-|Faster than Ruby and Asciidoctor.js in every case measured; see <<speed>>
+|Cold, 3 to 19 times faster than Ruby; warm, 2 times for HTML (level with Asciidoctor.js) and 7 to 18 times for PDF and EPUB; see <<speed>>
 
 |Platforms
 |Builds and gives the same output on macOS, Arch Linux and Windows 11; CI runs the tests on Linux and Windows
@@ -395,24 +395,32 @@ Measured on 2026-12-22 and 2026-12-23, against the Ruby implementations, with th
 [#speed]
 === Speed
 
-`scripts/benchmark.py` times asciidoctor-rs, Asciidoctor (Ruby 4.0, without and with YJIT) and Asciidoctor.js (Node.js 26) as commands: the best of several runs, on an Apple M-series, without highlighting.
-"Each more" is one more conversion in a process that is already warm.
-Rerun it after changes to the inline parser or to the model.
+`scripts/benchmark.py` times asciidoctor-rs, Asciidoctor (Ruby 4.0, without and with YJIT) and Asciidoctor.js (Node.js 26) as commands: the best of five runs, on an Apple M6, without highlighting.
+Each case is timed cold (the command run once, start-up included) and warm (what one more conversion costs in a process that has already done ten: the same document given 30 times, less the time for 10 times, over 20), so that the just-in-time compilers of Ruby and Node.js get their due.
+Rerun it after changes to the inline parser or to the model, and update the table of `README.md` with it.
+Measured 2026-12-23.
 
 [cols="3,2,2,2,2"]
 |===
 |Case |asciidoctor-rs |Ruby |Ruby, YJIT |Asciidoctor.js
 
-|HTML, 3 lines |6 ms |39 ms |42 ms |51 ms
-|HTML, 2,290 lines |8 ms |49 ms |138 ms |94 ms
-|the same, each more |4.5 ms |9.2 ms |11.3 ms |6.3 ms
-|HTML, 22,433 lines |44 ms |129 ms |225 ms |146 ms
-|HTML, 100 files |41 ms |108 ms |295 ms |147 ms
-|PDF, 2,290 lines |35 ms |651 ms |1.11 s |-
-|the same, each more |29 ms |485 ms |386 ms |-
-|EPUB, 2,290 lines |18 ms |242 ms |506 ms |-
+|HTML, 3 lines, cold |3 ms |38 ms |41 ms |49 ms
+|HTML, 2,290 lines, cold |8 ms |48 ms |137 ms |91 ms
+|the same, warm |4.1 ms |9.2 ms |8.1 ms |5.0 ms
+|HTML, 22,433 lines, cold |43 ms |128 ms |224 ms |142 ms
+|the same, warm |37 ms |94 ms |72 ms |38 ms
+|HTML, 100 files, cold |41 ms |108 ms |297 ms |145 ms
+|the same, warm |35 ms |70 ms |54 ms |34 ms
+|PDF, 2,290 lines, cold |35 ms |659 ms |1.11 s |-
+|the same, warm |28 ms |502 ms |388 ms |-
+|EPUB, 2,290 lines, cold |18 ms |241 ms |527 ms |-
+|the same, warm |14 ms |98 ms |90 ms |-
+|Peak memory, HTML, 2,290 lines |10 MB |26 MB |32 MB |66 MB
 |===
 
+* Warm, Asciidoctor.js converts HTML as fast as asciidoctor-rs: V8 compiles the regular expressions of the substitutions well.
+  The advantage for HTML is in starting (nothing to load) and in memory; for PDF and EPUB it holds warm too.
+* The warm time of the 3-line document is under a millisecond for all, too small to compare.
 * A substitution pass runs only if the text has the characters it looks for (`Chars` in `inline.rs`, `PATTERNS` in `subs.rs`; Ruby does so too), and changes the text in place.
   When every pass ran on every text and rebuilt it, each more conversion took 21 ms, more than Ruby's.
 * What is left is spread out: the inline substitutions and the lowering of the tree are each about a quarter.

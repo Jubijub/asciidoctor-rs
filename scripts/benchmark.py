@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Times asciidoctor-rs next to Asciidoctor (Ruby) and Asciidoctor.js, from the sibling clones.
 
-Each case is a command run RUNS times (after one run that doesn't count); the best time is
-kept, with the peak memory. "each more" is what a further conversion costs in a process that is
-already warm: the same document given 11 times, less the time for once, over 10.
+Each case is timed twice, the best of RUNS runs (after one that doesn't count):
+- cold: the command run once on the document, as from a shell: starting the program (and, for
+  Ruby and Node.js, loading the converter) is part of it;
+- warm: what one more conversion costs in a process that has already done ten (the same document
+  given 30 times, less the time for 10 times, over 20): what a long-running process pays, with
+  the code loaded and compiled by the just-in-time compilers.
+The peak memory is that of the cold run.
 
     scripts/benchmark.py [--runs N] [--no-pdf] [--no-epub]
 
@@ -104,27 +108,32 @@ def main():
     lines = {n: (work / f"{n}.adoc").read_text().count("\n") for n in ("guide", "long")}
     off = ["-a", "source-highlighter!"]
 
-    def table(title, tools, files, more=False):
+    def table(title, tools, files):
         print(f"\n{title}")
-        first = None
+        print(f"  {'':16}{'cold':>12}{'':>9}{'memory':>11}{'warm':>12}")
+        first = first_warm = None
         for name, command in tools.items():
             command = [*command, *off, "-D", str(out)]
             seconds, memory = best([*command, *files], work, args.runs)
-            first = first or seconds
-            line = f"  {name:16}{ms(seconds):>12}{seconds / first:>8.1f}x{memory:>8.0f} MB"
-            if more:
-                again, _ = best([*command, *(files * 11)], work, args.runs)
-                line += f"   each more: {ms((again - seconds) / 10)}"
-            print(line, flush=True)
+            # warm: what one more conversion costs once the process has done ten
+            ten, _ = best([*command, *(files * 10)], work, args.runs)
+            thirty, _ = best([*command, *(files * 30)], work, args.runs)
+            warm = (thirty - ten) / 20
+            first, first_warm = first or seconds, first_warm or warm
+            print(
+                f"  {name:16}{ms(seconds):>12}{seconds / first:>8.1f}x{memory:>8.0f} MB"
+                f"{ms(warm):>12}{warm / first_warm:>8.1f}x",
+                flush=True,
+            )
 
     table("HTML, 3 lines", HTML, ["hello.adoc"])
-    table(f"HTML, {lines['guide']:,} lines", HTML, ["guide.adoc"], more=True)
+    table(f"HTML, {lines['guide']:,} lines", HTML, ["guide.adoc"])
     table(f"HTML, {lines['long']:,} lines", HTML, ["long.adoc"])
     table(f"HTML, the {len(docs)} files of Asciidoctor's documentation", HTML, [str(d) for d in docs])
     if not args.no_pdf:
-        table(f"PDF, {lines['guide']:,} lines", PDF, ["guide.adoc"], more=True)
+        table(f"PDF, {lines['guide']:,} lines", PDF, ["guide.adoc"])
     if not args.no_epub:
-        table(f"EPUB, {lines['guide']:,} lines", EPUB, ["guide.adoc"], more=True)
+        table(f"EPUB, {lines['guide']:,} lines", EPUB, ["guide.adoc"])
     shutil.rmtree(work)
 
 

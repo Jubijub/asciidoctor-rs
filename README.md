@@ -13,7 +13,7 @@ An AsciiDoc toolchain in Rust: converters that give the output of [Asciidoctor](
 
 - Each command is one program: no Ruby, Node.js or Java to install, and the fonts and themes are inside.
 - Asciidoctor (Ruby) is the reference: over about a thousand documents of the Asciidoctor projects, the HTML is the same for 997 of 1003, and the PDFs have the same pages.
-- Fast: a 2,290-line document becomes HTML in 8 ms (Ruby: 49 ms) and a PDF in 35 ms (Ruby: 651 ms).
+- Fast to start and light: see [Speed](#speed).
 - Code is highlighted with the grammars and themes of VS Code (`:source-highlighter: shiki`), in HTML, PDF and EPUB.
 - Underneath, a parser that keeps every byte of the source in its syntax tree, which is what makes the formatter and the linter possible.
 
@@ -44,6 +44,36 @@ asciidocrs-lint .                   # report problems
 ```
 
 Each command explains its options with `--help`. The formatter and the linter read the nearest `asciidoc.toml`.
+
+## Speed
+
+Measured with `scripts/benchmark.py` on an Apple M6, against Asciidoctor on Ruby 4.0 (without and with its YJIT compiler) and Asciidoctor.js on Node.js 26, each from its upstream `main`; the best of five runs, without code highlighting.
+
+Every case is timed twice, because the two answer different questions:
+
+- **cold**: the command run once on the document, as from a shell or a build script. Starting the program and loading the converter are part of it.
+- **warm**: what one more conversion costs in a process that has already done ten, once the just-in-time compilers of Ruby and Node.js have done their work. This is what a server or a site generator that keeps the converter loaded pays.
+
+| | asciidoctor-rs | Ruby | Ruby, YJIT | Asciidoctor.js |
+| --- | ---: | ---: | ---: | ---: |
+| **HTML**, 3 lines, cold | 3 ms | 38 ms | 41 ms | 49 ms |
+| **HTML**, 2,290 lines, cold | 8 ms | 48 ms | 137 ms | 91 ms |
+| the same, warm | 4.1 ms | 9.2 ms | 8.1 ms | 5.0 ms |
+| **HTML**, 22,433 lines, cold | 43 ms | 128 ms | 224 ms | 142 ms |
+| the same, warm | 37 ms | 94 ms | 72 ms | 38 ms |
+| **HTML**, 100 files, cold | 41 ms | 108 ms | 297 ms | 145 ms |
+| the same, warm | 35 ms | 70 ms | 54 ms | 34 ms |
+| **PDF**, 2,290 lines, cold | 35 ms | 659 ms | 1.11 s | - |
+| the same, warm | 28 ms | 502 ms | 388 ms | - |
+| **EPUB**, 2,290 lines, cold | 18 ms | 241 ms | 527 ms | - |
+| the same, warm | 14 ms | 98 ms | 90 ms | - |
+| Peak memory, HTML, 2,290 lines | 10 MB | 26 MB | 32 MB | 66 MB |
+
+What this says:
+
+- From the command line, asciidoctor-rs is 3 to 12 times faster than Asciidoctor for HTML, and about 19 times for PDF and 14 for EPUB: it has nothing to load.
+- Warm, the gap for HTML narrows to about 2 times against Ruby, and **Asciidoctor.js is as fast**: V8 compiles Asciidoctor's regular expressions very well. The PDF and EPUB converters stay 7 to 18 times faster warm.
+- It uses less than half the memory of Ruby, and a sixth of Node.js's.
 
 ## Documentation
 
