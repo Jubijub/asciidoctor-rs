@@ -5,17 +5,11 @@
 //! asciidocrs-pdf -a pdf-theme=my.yml doc.adoc
 //! ```
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use asciidocrs_pdf::convert::{Options, convert};
 use clap::{CommandFactory, Parser};
-
-fn safe_mode(name: &str) -> Result<asciidocrs_html::SafeMode, String> {
-    asciidocrs_html::SafeMode::from_name(name)
-        .ok_or_else(|| format!("{name}: expected unsafe, safe, server or secure"))
-}
 
 /// Converts AsciiDoc files to PDF (`-` reads the standard input), with asciidoctor-pdf's
 /// themes, fonts and layout.
@@ -42,7 +36,7 @@ struct Cli {
     attribute: Vec<String>,
     /// unsafe (the default), safe, server or secure: from safe on, includes stay in the base
     /// directory
-    #[arg(short = 'S', long = "safe-mode", value_name = "MODE", value_parser = safe_mode)]
+    #[arg(short = 'S', long = "safe-mode", value_name = "MODE", value_parser = asciidocrs_html::cli::safe_mode)]
     safe_mode: Option<asciidocrs_html::SafeMode>,
     /// The theme: a name (default, base, default-for-print, default-sans...), or a .yml file
     #[arg(long, value_name = "THEME")]
@@ -93,44 +87,14 @@ fn run_cli() -> ExitCode {
 
 fn run(input: &str, cli: &Cli, options: &Options) -> Result<(), String> {
     let mut options = options.clone();
-    let (src, dir) = if input == "-" {
-        let mut src = String::new();
-        std::io::stdin()
-            .read_to_string(&mut src)
-            .map_err(|e| e.to_string())?;
-        (src, PathBuf::from("."))
-    } else {
-        let path = Path::new(input);
-        options.parse.path = Some(input.to_owned());
-        let dir = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_owned(),
-            _ => PathBuf::from("."),
-        };
-        (
-            asciidocrs_parser::source::read(path).map_err(|e| e.to_string())?,
-            dir,
-        )
-    };
-    let dir = cli.base_dir.clone().unwrap_or(dir);
-    options.parse.base_dir = Some(dir.canonicalize().map_err(|e| e.to_string())?);
+    let src = asciidocrs_html::cli::read_input(input, cli.base_dir.as_deref(), &mut options.parse)
+        .map_err(|e| e.to_string())?;
     let pdf = convert(&src, &options)?;
-    let out = match (&cli.out_file, input) {
-        (Some(out), _) => out.clone(),
-        (None, "-") => "-".to_owned(),
-        (None, _) => {
-            let name = Path::new(input).with_extension("pdf");
-            match &cli.destination_dir {
-                Some(dir) => dir.join(name.file_name().unwrap_or_default()),
-                None => name,
-            }
-            .to_string_lossy()
-            .into_owned()
-        }
-    };
-    if out == "-" {
-        use std::io::Write;
-        std::io::stdout().write_all(&pdf).map_err(|e| e.to_string())
-    } else {
-        std::fs::write(out, pdf).map_err(|e| e.to_string())
-    }
+    let out = asciidocrs_html::cli::output(
+        input,
+        cli.out_file.as_deref(),
+        cli.destination_dir.as_deref(),
+        || Path::new(input).with_extension("pdf"),
+    );
+    asciidocrs_html::cli::write(&out, &pdf).map_err(|e| e.to_string())
 }

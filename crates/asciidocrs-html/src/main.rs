@@ -43,11 +43,6 @@ fn level(name: &str) -> Result<Level, String> {
     }
 }
 
-fn safe_mode(name: &str) -> Result<asciidocrs_html::SafeMode, String> {
-    asciidocrs_html::SafeMode::from_name(name)
-        .ok_or_else(|| format!("{name}: expected unsafe, safe, server or secure"))
-}
-
 /// Converts AsciiDoc files to HTML 5 (`-` reads the standard input), with the options of
 /// Asciidoctor's command line.
 #[derive(Parser)]
@@ -92,7 +87,7 @@ struct Cli {
     section_numbers: bool,
     /// unsafe (the default), safe, server or secure: from safe on, includes stay in the
     /// base directory
-    #[arg(short = 'S', long = "safe-mode", value_name = "MODE", value_parser = safe_mode)]
+    #[arg(short = 'S', long = "safe-mode", value_name = "MODE", value_parser = asciidocrs_html::cli::safe_mode)]
     safe_mode: Option<asciidocrs_html::SafeMode>,
     /// A Ruby library to load: none is (asciidocrs runs no Ruby extensions), with a warning
     #[arg(short = 'r', long = "require", value_name = "LIBRARY")]
@@ -229,7 +224,6 @@ fn run_cli() -> ExitCode {
 
 /// Converts one input; the worst level of the messages reported.
 fn run(input: &str, run_options: &Run, options: &Options) -> io::Result<Option<Level>> {
-    let out_file = run_options.out_file.as_deref();
     let mut options = options.clone();
     let src = if input == "-" {
         let mut src = String::new();
@@ -242,16 +236,7 @@ fn run(input: &str, run_options: &Run, options: &Options) -> io::Result<Option<L
         let path = Path::new(input);
         let dir = match &run_options.base_dir {
             Some(dir) => dir.clone(),
-            None => path
-                .parent()
-                .map(|p| {
-                    if p.as_os_str().is_empty() {
-                        PathBuf::from(".")
-                    } else {
-                        p.to_owned()
-                    }
-                })
-                .unwrap_or_default(),
+            None => asciidocrs_html::cli::directory(path),
         };
         options.base_dir = Some(dir.canonicalize()?);
         options.path = Some(input.to_owned());
@@ -288,28 +273,20 @@ fn run(input: &str, run_options: &Run, options: &Options) -> io::Result<Option<L
         Backend::Docbook => asciidocrs_html::html5::docbook5::convert(&parse, options.standalone),
         Backend::Html => asciidocrs_html::html5::convert(&parse, options.standalone),
     };
-    let out = match out_file {
-        Some(out) => out.to_owned(),
-        None if input == "-" => "-".to_owned(),
-        None => {
+    let out = asciidocrs_html::cli::output(
+        input,
+        run_options.out_file.as_deref(),
+        run_options.destination_dir.as_deref(),
+        || match run_options.backend {
             // a man page goes to `name.volume`, in the input's directory
-            let name = match run_options.backend {
-                Backend::Manpage => match asciidocrs_html::manpage::file_name(&parse) {
-                    Some(file) => Path::new(input).with_file_name(file),
-                    None => Path::new(input).with_extension("html"),
-                },
-                Backend::Docbook => Path::new(input).with_extension("xml"),
-                Backend::Html => Path::new(input).with_extension("html"),
-            };
-            match &run_options.destination_dir {
-                Some(dir) => dir
-                    .join(name.file_name().unwrap_or_default())
-                    .to_string_lossy()
-                    .into_owned(),
-                None => name.to_string_lossy().into_owned(),
-            }
-        }
-    };
+            Backend::Manpage => match asciidocrs_html::manpage::file_name(&parse) {
+                Some(file) => Path::new(input).with_file_name(file),
+                None => Path::new(input).with_extension("html"),
+            },
+            Backend::Docbook => Path::new(input).with_extension("xml"),
+            Backend::Html => Path::new(input).with_extension("html"),
+        },
+    );
     if out == "-" {
         let mut stdout = io::stdout().lock();
         stdout.write_all(html.as_bytes())?;
