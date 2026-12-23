@@ -143,8 +143,12 @@ asciidocrs --version
 ----
 <1> the same for `asciidocrs-pdf`, `asciidocrs-epub`, `asciidocrs-format`, `asciidocrs-lint` and `asciidocrs-lsp`.
 
-Checked 2026-12-23 (Windows 11, `asciidocrs`): it builds and runs.
-Not checked yet there: the other commands, `cargo test`, the TCK, the VS Code extension.
+Checked 2026-12-23 (Windows 11): `asciidocrs`, `asciidocrs-pdf`, `asciidocrs-epub`, `asciidocrs-format` and `asciidocrs-lint` build and run.
+Not checked yet there: `cargo test`, the TCK, the VS Code extension.
+
+* `.gitattributes` makes git check the files out with LF on Windows too: the stylesheets and PDF themes are compiled into the programs, and with CRLF they came out in the HTML.
+* Smart App Control (Windows 11) may block the programs a build makes and runs (`An Application Control policy has blocked this file`, error 4551, seen for the build of `asciidocrs-lsp`).
+It has no list of exceptions.
 For commits signed with a FIDO2 key on Windows, see the user's `08.SSH-FIDO2` wiki page.
 
 === The extension for the browser

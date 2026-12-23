@@ -1,0 +1,12 @@
+# Text files are checked out with LF on every system: some are compiled into the programs
+# (the stylesheets, the PDF themes), and the tests compare files byte for byte.
+* text=auto eol=lf
+
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.png binary
+*.jpg binary
+*.pdf binary
+*.zst binary
