@@ -114,7 +114,8 @@ pub fn folding(text: &str, index: &LineIndex) -> Value {
     }
     // runs of line comments
     let mut run: Option<(usize, usize)> = None;
-    for (k, l) in text.lines().enumerate() {
+    // an empty line after the last one ends a run at the end of the document
+    for (k, l) in text.lines().chain([""]).enumerate() {
         let comment = l.starts_with("//") && !l.starts_with("////");
         match (&mut run, comment) {
             (Some((_, end)), true) => *end = k,
@@ -129,4 +130,19 @@ pub fn folding(text: &str, index: &LineIndex) -> Value {
         }
     }
     Value::Array(ranges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comment_runs_fold_to_the_end_of_the_document() {
+        let text = "text\n\n// one\n// two\n// three";
+        let ranges = folding(text, &LineIndex::new(text, true));
+        assert_eq!(
+            ranges,
+            json!([{ "startLine": 2, "endLine": 4, "kind": "comment" }])
+        );
+    }
 }

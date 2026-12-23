@@ -172,6 +172,8 @@ pub fn glob_match(glob: &str, path: &str) -> bool {
     fn matches(g: &[u8], p: &[u8]) -> bool {
         match g.first() {
             None => p.is_empty(),
+            // a last `**` takes all that is left
+            Some(b'*') if g == b"**" => true,
             Some(b'*') if g.get(1) == Some(&b'*') => {
                 // `**/` also matches nothing
                 let rest = if g.get(2) == Some(&b'/') {
@@ -190,4 +192,29 @@ pub fn glob_match(glob: &str, path: &str) -> bool {
         }
     }
     matches(glob.as_bytes(), path.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob_match;
+
+    #[test]
+    fn globs() {
+        for (glob, path, expected) in [
+            ("docs/legacy/**", "docs/legacy/a.adoc", true),
+            ("docs/legacy/**", "docs/legacy/sub/a.adoc", true),
+            ("docs/legacy/**", "docs/other/a.adoc", false),
+            ("**", "a/b.adoc", true),
+            ("**/*.adoc", "a.adoc", true),
+            ("**/*.adoc", "a/b/c.adoc", true),
+            ("sub/**/*.adoc", "sub/b.adoc", true),
+            ("sub/*", "sub/b.adoc", true),
+            ("sub/*", "sub/c/b.adoc", false),
+            ("*.adoc", "a/b.adoc", false),
+            ("a?.adoc", "ab.adoc", true),
+            ("a?.adoc", "a/.adoc", false),
+        ] {
+            assert_eq!(glob_match(glob, path), expected, "{glob} on {path}");
+        }
+    }
 }
