@@ -188,13 +188,10 @@ It also records the baseline results and the details worth knowing when running 
 
 == Committing
 
-Commits are signed, and the remote authenticates with the same hardware security key.
-Every commit and every push needs a PIN and a physical touch on the key.
-That works from Claude Code on the machine itself.
-On Linux this needs the `SSH_ASKPASS` setup described in the global `~/.claude/CLAUDE.md`; a Mac needs an equivalent for ssh to prompt for the PIN.
-
-When you drive the Mac remotely, nobody is there to touch the key.
-Have Claude prepare the work and the commit message during the day, then commit and push when you're back at the Mac.
+The owner's commits are signed with a hardware security key, and the remote authenticates with the same key: a PIN and a physical touch each time.
+Claude Code signs its commits with a key of its own, which needs no touch, so it commits as it works (`CLAUDE.md`, "Workflow").
+That key only signs: a push still goes through the hardware key.
+When you drive the Mac remotely, nobody is there to touch it, so pushes wait until you are back at the Mac.
 
 == Driving the Mac mini from an iPhone
 

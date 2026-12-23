@@ -10,7 +10,7 @@ and as inline requests), the AsciiDoc inputs of Asciidoctor's test suite and the
 """
 import json, pathlib, subprocess, sys, importlib.util
 from concurrent.futures import ThreadPoolExecutor
-REPO = pathlib.Path("/Users/jubi/Projects/asciidoc-next-gen/asciidoctor-rs")
+REPO = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("cmp", REPO / "scripts/compare-with-ruby.py")
 cmp = importlib.util.module_from_spec(spec); spec.loader.exec_module(cmp)
 rev = sys.argv[1]
