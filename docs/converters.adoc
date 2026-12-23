@@ -292,6 +292,13 @@ highlighting. "Each more" is another conversion in a process already warm.
   documentation of each tool, shell completions (bash, zsh, fish) for the command lines,
   man pages written in AsciiDoc (the `manpage` backend: done, section "Man pages"; DocBook 5
   done, section "DocBook 5"; EPUB 3 done, section "EPUB 3"), crates.io metadata, a published VS Code extension.
+. Release, Windows (2026-12-23): Smart App Control blocks programs that aren't signed, those a
+  build makes included, so the release needs programs built for Windows and signed (a
+  certificate, Azure's signing service, or SignPath's free signing for open source: to choose),
+  in a GitHub release, and maybe winget.
+. Tests on other systems (asked 2026-12-23): Windows by hand, first results in
+  `docs/setup.adoc`; Linux to do; then the same automatically (GitHub Actions on the three
+  systems).
 . The VS Code extension in place of the Asciidoctor extension (asked 2026-12-20): done
   (2026-12-22), section "The language server"; what isn't carried over is listed there.
 . A lint rule for `kbd:`, `btn:` and `menu:` without `:experimental:`: done, AD118.
