@@ -246,6 +246,49 @@ It panics on some malformed formulas, which the converter works around.
 
 == Known gaps and differences
 
+=== How it is tested
+
+Nothing here is tested against expected outputs written by hand alone: the documents come from the upstream projects, and the expected output is what the Ruby implementations give for them, on the same machine, at the revision of the clones.
+The clones sit next to this repository (`docs/setup.adoc`), track upstream `main`, and are read locally.
+
+The documents and where they come from:
+
+[cols="2,5"]
+|===
+|Source |What it is
+
+|The corpus
+|Every `.adoc`, `.asciidoc` and `.asc` file of the clones of `asciidoc-lang` (the specification), `asciidoc-tck`, `asciidoctor`, `asciidoctor.js` and `asciidoctor.org` (its `docs` are the documentation of AsciiDoc itself): 1003 documents, written by others, for people.
+For EPUB, also those of `asciidoctor-epub3` and `asciidoctor-pdf` (1184); for PDF, the `.adoc` files of `asciidoc-lang`, `asciidoctor` and `asciidoctor.org` (590).
+
+|Asciidoctor's test inputs
+|The AsciiDoc that Asciidoctor's own test suite feeds it: the string literals of `../asciidoctor/test/*_test.rb`, extracted with Ruby's parser by `scripts/extract-ruby-test-inputs.rb` (1892 inputs).
+These are the edge cases that Asciidoctor's authors found worth a test.
+
+|The AsciiDoc TCK
+|The 129 tests of `asciidoc-tck`, the compatibility kit of the specification, with their expected ASG.
+
+|The fixtures of the Ruby converters
+|The themes of asciidoctor-pdf (bundled and of its tests), and the documents and expectations of the specs of asciidoctor-epub3 (`crates/asciidocrs-epub/tests/spec.rs`).
+
+|Hand-written cases
+|The unit tests, `tests/asg.rs` (tricky block structures, checked against Ruby when written), the formatter's and the linter's tests, and `docs/showcase`, one snippet for each known difference.
+|===
+
+How each output is compared:
+
+* Block structure and ASG: the TCK adapter of this project and the adapter written for Asciidoctor (`tck/adapters`) get the same request; the block kinds, nesting, levels, forms, delimiters and markers must be equal (`scripts/compare-with-ruby.py`).
+  Asciidoctor tracks no columns, so locations are checked by the TCK and by the lossless tests only.
+* HTML, DocBook and man pages: the output must be Ruby's, character for character, after the few normalizations the scripts name (`scripts/compare-html-with-ruby.py`, `scripts/compare-manpage-with-ruby.py`).
+* EPUB: each XHTML document, the navigation, the list of files, the metadata and the reading order (`scripts/compare-epub-with-ruby.py`); and EPUBCheck, the validator, on the result (`scripts/epubcheck.py`).
+* PDF: the number of pages, the text of each page line by line, and how far each line is from where Ruby puts it (`scripts/compare-pdf-with-ruby.py`); the themes, key by key (`scripts/compare-pdf-themes-with-ruby.py`).
+* Lossless: for every document above, with and without its includes expanded, and for random sequences of lines, the text of the syntax tree is the source (`tests/lossless.rs`).
+* The formatter: every corpus document is formatted, and must mean the same afterwards and not change when formatted again (`tests/corpus.rs`); the linter must find nothing the formatter should have fixed (`tests/formatted.rs`).
+* Refactorings: `scripts/snapshot.py` records what every command gives for every document, and nothing may change.
+
+A document counts as identical only when the whole output is; one differing character makes it one of the others.
+The CI runs the unit and hand-written tests on Linux and Windows; the comparisons need the clones and the Ruby implementations, and run on the developer's machine.
+
 [#numbers]
 === Where it stands
 
